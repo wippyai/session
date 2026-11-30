@@ -93,7 +93,7 @@ describe('textarea field', () => {
     expect(mountField(field).find('textarea').attributes('aria-required')).toBeUndefined()
   })
 
-  // The Web Host theme styles the form's long text box by this class (`@wippy-fe/theme/primevue/wippy-form.css`).
+  // A theme styles the form's long text box apart from the other inputs by this class.
   it('names the textarea as the textarea state of the input part and class', () => {
     const textarea = mountField(field).find('textarea')
     expect(textarea.attributes('part')?.split(' ')).toEqual(['field-input', 'field-input-textarea'])
