@@ -27,8 +27,8 @@ so stored offset timestamps and new UTC timestamps retain chronological order.
 
 ## Tool call details
 
-The P1 [call details protocol](docs/call-details-protocol.md) filters history,
-session reads and live tool events on the server. Set the Session dependency
+Phase 1 (P1) of the [call details protocol](docs/call-details-protocol.md)
+filters history, session reads and live tool events on the server. Set the Session dependency
 requirement `session_show_tool_details`, or `SESSION_SHOW_TOOL_DETAILS`, to
 `none` (default), `summary` or `full`. Boolean `true` and the string
 `"true"` mean full; false means none. Invalid values mean none and log a warning.

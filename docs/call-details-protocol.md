@@ -1,16 +1,16 @@
 # Call details protocol (wire contract)
 
-This contract defines the target behavior for Session, wippy/llm and clients,
-including the Wippy Web Host and headless clients. It is a build contract,
-not a claim that the released Session 0.7.3 already implements these fields.
+The contract defines the target behavior for Session, wippy/llm and clients,
+including the Wippy Web Host and headless clients. It defines what to build;
+it does not claim that the released Session 0.7.3 implements these fields.
 Check `call_details: 1` before using details. JSON fixtures are in
 [`test/details/fixtures/`](../test/details/fixtures/).
 
-Phase 1 (P1) adds tool parts, filtered history, metadata allow lists, stamps,
-capabilities and revision invalidation. Phase 2 (P2) adds thinking and stream
-settings. Phase 3 (P3) adds the viewer check and history-read audit.
+Phase 1 (P1) adds tool parts, filtered history, metadata allow lists, saved
+visibility stamps, capabilities and revision invalidation. Phase 2 (P2) adds
+thinking and stream settings. Phase 3 (P3) adds the viewer check and history-read audit.
 Tables mark the phase that adds each field. "Existing" means the field
-already exists; its filtering rules take effect in P1.
+already exists. Its filtering rules take effect in P1.
 
 Fixture `_case` is a test-only string describing the case and its setup.
 Remove it before comparing with a wire response. It is never sent by Session.
@@ -59,7 +59,7 @@ Add `{entry: wippy.session.env:<name>, path: ".storage"}` to the existing
   default: "none"
 ```
 
-These are registration instructions, not changes to the registry in this task.
+The registration instructions define the required setup, not its implementation status.
 Invalid stream mode uses `after_step` with a warning. An invalid viewer-check
 value enables the check with a warning, so it cannot silently disable it.
 
@@ -321,10 +321,10 @@ allow list for call and assistant rows is:
 | Assistant | `agent_id`, `model`, `finish_reason`, `usage` | Existing, allow list P1 |
 | Assistant | Content-free `reasoning` | P2 |
 
-Before Block 1 ships, the implementer lists every `metadata.*` read in the
+Before Block 1 ships, check every `metadata.*` read in the
 Web Host (`src/features/chat/model/session-manager.ts`) and in the
-Session's own UI bundles, and adds any call or assistant field that a
-client reads. The list above holds the reads found on 2026-11-25.
+Session's own UI bundles. Add any call or assistant field that a
+client reads. The list above reflects the reads found on 2026-11-25.
 
 Keep only `prompt_tokens`, `completion_tokens` and `total_tokens`
 as nonnegative integers in an assistant's optional `usage` object.
@@ -593,12 +593,11 @@ with Retry and does not change the tool's outcome.
 
 ## 13. Contract choices
 
-The source spec leaves some exact encodings open. Version 1 makes the
-following choices so independent implementations have concrete test data.
-All of them were accepted at gate C0 on 2026-11-25. The call and assistant
-allow list gained `artifact_id` and the delegation fields at the same gate
-(section 5.4). The B3e correction also applies an allow list to non-call
-rows to exclude internal checkpoint metadata.
+Version 1 uses the following choices for encodings left open in the source
+spec, so independent implementations have concrete test data. The choices
+were accepted at gate C0 on 2026-11-25, along with `artifact_id` and the
+delegation fields in the call and assistant allow list (section 5.4).
+Non-call rows also use an allow list to exclude internal checkpoint metadata.
 
 | Point | Choice and reason |
 | --- | --- |
