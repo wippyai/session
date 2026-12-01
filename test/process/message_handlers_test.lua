@@ -23,6 +23,8 @@ local notice_writer = require("writer")
 local notice_fixtures = require("gate_fixtures")
 local message_repo = require("message_repo")
 local wait_for_boot = require("wait_for_boot")
+local activation = require("activation")
+local tool_meta = require("tool_meta")
 
 local THRESHOLD = 100000
 local PROMPT_TOKENS_OVER_THRESHOLD = 150000
@@ -230,6 +232,59 @@ local function round(report: any, args: any?): any
 end
 
 local function define_tests()
+
+    describe("Private tools at the model boundary", function()
+        local saved
+        before_all(function() wait_for_boot.run() end)
+        before_each(function()
+            saved = { enforcement = activation._enforcement,
+                registry = tool_meta._registry_get, schema = tool_meta._schema }
+            activation._enforcement = function() return "enforce" end
+            tool_meta._registry_get, tool_meta._schema = function() return nil end, function() return nil end
+        end)
+        after_each(function()
+            activation._enforcement = saved.enforcement
+            tool_meta._registry_get, tool_meta._schema = saved.registry, saved.schema
+            notice_fixtures.cleanup()
+        end)
+
+        it("S2.2 FR-008 removes required private tools on marked bind and rebind", function()
+            local agent = fake_agent(nil)
+            agent.agent_options.tool_approval = {}
+            agent.tools = {
+                required = { registry_id = "required", meta = { private = true, approval = "required" } },
+                private = { registry_id = "private", meta = { private = true } },
+                public = { registry_id = "public", meta = { approval = "required" } },
+            }
+            local ctx, captured = mock_ctx(agent)
+            ctx.session_id = notice_fixtures.new_session()
+            local persisted = assert(notice_writer.new(ctx.session_id))
+            ctx.writer.update_tool_approval = function(_, update)
+                return persisted:update_tool_approval(update)
+            end
+            ctx.agent_ctx.active_traits = { { id = activation.TRAIT_ID, context = { require = "marked" } } }
+            local model_steps = 0
+            agent.step = function(self)
+                model_steps = model_steps + 1
+                test.is_true(self ~= agent)
+                test.is_nil(self.tools.required, "the model must never receive the contradictory private tool")
+                test.not_nil(self.tools.private)
+                test.not_nil(self.tools.public)
+                test.eq(ctx.tool_approval_policy.require, "marked")
+                return { result = "Continue." }
+            end
+            for index = 1, 2 do
+                local result, err = message_handlers.agent_step(ctx, {
+                    message_id = "marked-user-" .. index, request_id = "marked-request-" .. index, from_user = true,
+                })
+                test.is_nil(err)
+                test.not_nil(result)
+                test.not_nil(agent.tools.required, "rebinding checks the intact cached agent")
+            end
+            test.eq(model_steps, 2)
+            test.eq(#captured.session_errors, 0)
+        end)
+    end)
 
     describe("Attention notice delivery failures", function()
         local original_logger = attention_availability._logger

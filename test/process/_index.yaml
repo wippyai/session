@@ -285,6 +285,8 @@ entries:
       command_bus: wippy.session.process:command_bus
       consts: wippy.session:consts
       control_handlers: wippy.session.process:control_handlers
+      activation: wippy.session.approval:activation
+      tool_meta: wippy.session.approval:tool_meta
       llm: wippy.llm:llm
       message_handlers: wippy.session.process:message_handlers
       output: wippy.llm:output

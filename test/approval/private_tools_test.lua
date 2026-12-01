@@ -26,7 +26,8 @@ local function define_tests()
         before_all(function() wait_for_boot.run() end)
         before_each(function()
             saved = { registry = tool_meta._registry_get, schema = tool_meta._schema,
-                enforcement = activation._enforcement, wait = approval_gate._wait, find = message_repo.find }
+                enforcement = activation._enforcement, wait = approval_gate._wait, find = message_repo.find,
+                gate = message_handlers._approval_gate }
             clock, logs = 1000, {}
             sink = {}
             for _, level in ipairs({ "error", "info", "warn" }) do
@@ -42,6 +43,7 @@ local function define_tests()
             tool_meta._registry_get, tool_meta._schema = saved.registry, saved.schema
             activation._enforcement, approval_gate._wait = saved.enforcement, saved.wait
             message_repo.find = saved.find
+            message_handlers._approval_gate = saved.gate
             private_tools._logger, private_tools._now, private_tools._find = nil, nil, nil
             approval_gate._logger, recovery._logger = nil, nil
             private_tools.reset_logs()
@@ -164,6 +166,217 @@ local function define_tests()
             activation._enforcement = function() return "enforce" end
             test.eq(activation.bind(ctx, agent), agent)
             test.not_nil(activation.bind(ctx, agent).tools.added, "no trait also runs contradictory tools")
+        end)
+
+        it("E03 FR-015 FR-016 warns once without exposing registry errors", function()
+            local reads = 0
+            private_tools._find = function(query)
+                reads = reads + 1
+                test.eq(query["meta.type"], "tool")
+                return nil, "registry access denied: SECRET registry payload"
+            end
+            local conflicts, err, scanned = private_tools.startup()
+            test.eq(reads, 1)
+            test.is_nil(conflicts, "a failed scan must not report zero conflicts")
+            test.eq(err, "registry access denied: SECRET registry payload")
+            test.is_nil(scanned, "a failed scan has no verified tool count")
+            test.eq(#logs, 1, "no clean-scan INFO may be emitted")
+            test.eq(logs[1].level, "warn")
+            test.eq(logs[1].message, "private tool scan could not read the registry")
+            test.eq(logs[1].fields.phase, "startup")
+            -- FR-015 forbids raw errors, which can include private registry data.
+            test.is_nil((json.encode(logs):find("SECRET registry payload", 1, true)))
+            for key in pairs(logs[1].fields) do
+                test.is_true(key == "phase" or key == "reason", "no private payload field: " .. key)
+            end
+        end)
+
+        for _, mode in ipairs({ "off", "no_trait" }) do
+            it("S2.6 FR-004 logs startup and bind errors while private calls run " .. mode, function()
+                private_tools._find = function() return {
+                    { id = fx.PRIVATE, meta = { private = true, approval = "required" } },
+                } end
+                local conflicts, err, scanned = private_tools.startup()
+                test.is_nil(err)
+                test.eq(conflicts, 1)
+                test.eq(scanned, 1)
+                test.eq(#logs, 1)
+                test.eq(logs[1].level, "error")
+                test.eq(logs[1].fields.phase, "startup")
+                test.eq(logs[1].fields.tool_id, fx.PRIVATE)
+                test.eq(logs[1].message, private_tools.MESSAGES[private_tools.REQUIRED])
+                activation._enforcement = function() return mode == "off" and "off" or "enforce" end
+                local ctx, captured = fx.new_ctx({ protected = mode ~= "no_trait",
+                    policy = { require = "marked", enforcement = mode == "off" and "off" or "enforce" } })
+                ctx.agent_ctx = { active_traits = mode == "off" and { activation.TRAIT_ID } or {} }
+                local agent = { agent_options = mode == "off" and { tool_approval = {} } or {}, tools = {
+                    private = { registry_id = fx.PRIVATE, meta = { private = true, approval = "required" } },
+                } }
+                test.eq(activation.bind(ctx, agent), agent)
+                test.eq(#logs, 2)
+                test.eq(logs[2].level, "error")
+                test.eq(logs[2].fields.phase, "bind")
+                test.eq(logs[2].fields.tool_id, fx.PRIVATE)
+                test.eq(logs[2].message, private_tools.MESSAGES[private_tools.REQUIRED])
+                local op = fx.round(ctx, { { id = "private", registry_id = fx.PRIVATE, type = "private_function" } })
+                op.validated_tools.private.meta = agent.tools.private.meta
+                local result, process_err = message_handlers.process_tools(ctx, op)
+                test.is_nil(process_err)
+                test.is_true(fx.has_continue(result))
+                test.is_true(op.caller.launches.private)
+                test.eq(fx.row(op.call_message_ids.private).metadata.status, "success")
+                test.is_nil(projection.row(fx.row(op.call_message_ids.private), {}))
+                test.eq(#captured.updates, 0)
+                test.eq(fx.count("session_tool_approvals", ctx.session_id), 0)
+            end)
+        end
+
+        it("S3.3 FR-014 logs one INFO list of private IDs per agent use under all", function()
+            tool_meta._registry_get, tool_meta._schema = function() return nil end, function() return nil end
+            activation._enforcement = function() return "enforce" end
+            local agent = { agent_options = { tool_approval = {} }, tools = {
+                z = { registry_id = "private:z", meta = { private = true, title = "SECRET title" } },
+                a = { registry_id = "private:a", meta = { private = true, description = "SECRET description" } },
+                public = { registry_id = "public", meta = { title = "SECRET public title" } },
+            } }
+            for index = 1, 3 do
+                local ctx = { session_id = "all-session-" .. index, config = { agent_id = "all-agent-" .. index },
+                    arguments = { secret = "SECRET arguments" },
+                    agent_ctx = { active_traits = { { id = activation.TRAIT_ID, context = { require = "all" } } } } }
+                test.eq(activation.bind(ctx, agent), agent)
+                test.eq(#logs, index, "exactly one combined line per agent use")
+                local line = logs[index]
+                test.eq(line.level, "info")
+                test.eq(line.message, "require: all lets these private tools run without approval: private:a, private:z. Use require: all_strict to forbid private tools in this agent.")
+                test.is_nil((line.message:find("\n", 1, true)))
+                test.eq(line.fields.tool_id, "private:a, private:z")
+                test.eq(line.fields.agent_id, ctx.config.agent_id)
+                test.eq(line.fields.session_id, ctx.session_id)
+                test.eq(line.fields.phase, "bind")
+                test.eq(line.fields.require, "all")
+                test.eq(line.fields.suppressed, 0)
+            end
+            test.is_nil((json.encode(logs):find("SECRET", 1, true)))
+        end)
+
+        it("E02 settles duplicate blocked private calls in one response and ends the turn", function()
+            local ctx, captured = fx.new_ctx({ live = 1, policy = { require = "marked" } })
+            local op = fx.round(ctx, {
+                { id = "first", registry_id = fx.PRIVATE, type = "private_function", args = { secret = "SECRET one" } },
+                { id = "second", registry_id = fx.PRIVATE, type = "private_function", args = { secret = "SECRET two" } },
+                { id = "public", registry_id = fx.PLAIN },
+            })
+            for _, id in ipairs({ "first", "second" }) do
+                op.validated_tools[id].meta = { private = true, approval = "required" }
+            end
+            local result, err = message_handlers.process_tools(ctx, op)
+            test.is_nil(err)
+            test.is_false(fx.has_continue(result), "the second call in this response is a repeat")
+            test.eq(fx.launches(op.caller), 1)
+            test.is_true(op.caller.launches.public, "public peers still settle normally")
+            for _, id in ipairs({ "first", "second" }) do
+                test.is_nil(op.caller.launches[id])
+                local row = fx.row(op.call_message_ids[id])
+                test.eq(row.metadata.status, "error")
+                test.eq(row.metadata.outcome, "not_approved")
+                test.is_false(row.metadata.result.executed)
+                test.eq(row.metadata.result.reason, "private_approval_config_invalid")
+                test.eq(row.metadata.result.instruction, "This tool cannot run here. Do not call it again. Continue with the other tools.")
+                test.is_nil(projection.row(row, {}))
+                for _, update in ipairs(captured.updates) do test.is_true(update.id ~= id) end
+            end
+            test.eq(#captured.notices, 1)
+            test.eq(captured.notices[1].message, "I could not complete this request.")
+            test.eq(fx.count("session_tool_approvals", ctx.session_id), 0)
+            test.is_nil(assert(approval_repo.read_activity(nil, ctx.session_id)).activity)
+            test.is_nil((json.encode(captured):find("SECRET", 1, true)))
+        end)
+
+        it("FR-002 warns through the registry call path and treats malformed approval as required", function()
+            local ctx, captured = fx.new_ctx({ live = 1, policy = { require = "marked" } })
+            local tool_id = "app.approval:malformed_tool"
+            local waits = 0
+            approval_gate._wait = function()
+                waits = waits + 1
+                return { close_reason = "finish" }
+            end
+            local op, batch = fx.round(ctx, { { id = "malformed", registry_id = tool_id } })
+            local result, err = message_handlers.process_tools(ctx, op)
+            test.is_nil(err)
+            test.eq(waits, 1, "a malformed mark must ask even under marked")
+            test.eq(fx.launches(op.caller), 0, "the tool cannot run without approval")
+            test.is_false(fx.has_continue(result))
+            local record = assert(fx.records_by_call(ctx.session_id, batch.batch_id).malformed)
+            test.eq(record.state, "interrupted")
+            test.eq(record.disposition, "not_run")
+            local pending = 0
+            for _, update in ipairs(captured.updates) do
+                if update.type == approval_events.TOOL_APPROVAL and update.payload.approval.state == "pending" then
+                    pending = pending + 1
+                    test.eq(update.id, "malformed")
+                end
+            end
+            test.eq(pending, 1)
+            local warnings = {}
+            for _, entry in ipairs(logs) do
+                if entry.message == "tool approval meta warning" then warnings[#warnings + 1] = entry end
+            end
+            test.eq(#warnings, 1, "one meta warning through the gate's call path")
+            local line = warnings[1]
+            test.eq(line.level, "warn")
+            test.eq(line.fields.session_id, ctx.session_id)
+            test.eq(line.fields.call_id, "malformed")
+            test.eq(line.fields.registry_id, tool_id)
+            test.eq(line.fields.warning, "meta.approval must be a string or an object; the tool is treated as required")
+        end)
+
+        it("FR-017 keeps call decisions unchanged when both log limits are saturated", function()
+            local function dispatch(agent_id, blocked)
+                local ctx, captured = fx.new_ctx({ policy = { require = "marked" } })
+                if agent_id then ctx.config.agent_id = agent_id end
+                local id = blocked and fx.PRIVATE or fx.PLAIN
+                local op = fx.round(ctx, { { id = "call", registry_id = id,
+                    type = blocked and "private_function" or "function" } })
+                if blocked then op.validated_tools.call.meta = { private = true, approval = "required" } end
+                local result, err = message_handlers.process_tools(ctx, op)
+                test.is_nil(err)
+                test.is_true(fx.has_continue(result))
+                if blocked then
+                    test.is_nil(op.caller.launches.call)
+                    local row = fx.row(op.call_message_ids.call)
+                    test.eq(row.metadata.outcome, "not_approved")
+                    test.eq(row.metadata.result.reason, "private_approval_config_invalid")
+                    test.is_false(row.metadata.result.executed)
+                    test.is_nil(projection.row(row, {}))
+                    test.eq(#captured.updates, 0)
+                else
+                    test.is_true(op.caller.launches.call)
+                    test.eq(fx.row(op.call_message_ids.call).metadata.status, "success")
+                end
+                return ctx
+            end
+            local baseline = dispatch(nil, true)
+            test.eq(#logs, 1)
+            test.eq(logs[1].fields.suppressed, 0)
+            for _ = 1, 2 do dispatch(nil, true) end
+            test.eq(#logs, 1, "two per-key lines were dropped without allowing the calls")
+            for index = 1, 99 do
+                private_tools.log("bind", private_tools.REQUIRED, baseline, "fill-" .. index, nil, nil)
+            end
+            test.eq(#logs, 100)
+            for _ = 1, 2 do dispatch("capped-agent", true) end
+            dispatch(nil, false)
+            dispatch("capped-agent", false)
+            test.eq(#logs, 100, "two new-key lines were dropped at the process cap")
+            clock = clock + 60
+            dispatch(nil, true)
+            test.eq(#logs, 101)
+            test.eq(logs[101].fields.suppressed, 4, "two per-key plus two per-process suppressed lines")
+            test.eq(logs[101].fields.phase, "dispatch")
+            test.eq(logs[101].fields.tool_id, fx.PRIVATE)
+            dispatch("capped-agent", true)
+            test.eq(#logs, 102)
+            test.eq(logs[102].fields.suppressed, 0, "reported process suppressions must not be counted twice")
         end)
 
         it("B8 logs exact errors fields startup scan and rate limits without content", function()
