@@ -166,6 +166,11 @@ local function freeze_calls(ctx: any, op: any, env: any): ({any}?, string?)
         end
         local quarantine_id = item.registry_id or item.name or item.call_id
         local blocked = quarantine.tools[quarantine_id]
+        local entry = tool_meta.entry(item.registry_id)
+        if tool_meta.read(entry and entry.meta).tool_asks_user then
+            blocked = nil
+            quarantine.tools[quarantine_id] = nil
+        end
         if reason or blocked then
             reason = reason or blocked.reason
             private_tools.log("dispatch", reason, ctx, item.registry_id, item.call_id, effective)
@@ -312,7 +317,8 @@ local function session_scope_tools(ctx: any): {any}
                 local tool_fingerprint = entry and fingerprint.of_entry(entry) or nil
                 local required = ctx.tool_approval_policy and ctx.tool_approval_policy.require
                 local can_ask = required == "all" or required == "all_strict" or tool_meta.read(entry and entry.meta).required
-                if tool_fingerprint and can_ask and tool_meta.approve_all(entry) ~= false
+                if tool_fingerprint and can_ask and not tool_meta.read(entry and entry.meta).tool_asks_user
+                    and not tool_meta.read(tool.meta).tool_asks_user and tool_meta.approve_all(entry) ~= false
                     and not tool_meta.private("function", registry_id, tool.meta) then
                     tools[#tools + 1] = { registry_id = registry_id, title = tool_meta.title(entry, registry_id),
                         fingerprint = tool_fingerprint }

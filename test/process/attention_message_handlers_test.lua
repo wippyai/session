@@ -121,6 +121,10 @@ local function generic_ui_action_tool()
 end
 
 local function effective_context(context)
+    context.turn_state = { ui_action_runtime = { attention_snapshot = { browser = true, conn_pid = "conn-1", groups = {
+        reads = { available = true }, ui_actions = { available = true },
+        visual_capture = { available = true }, context_control = { available = true },
+    } } } }
     context.config = context.config or { agent_id = "agent-1" }
     context.agent_ctx = { get_current_agent = function()
         return { id = "agent-1", tools = {

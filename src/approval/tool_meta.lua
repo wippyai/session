@@ -1,6 +1,7 @@
 -- Reads the `approval` field of a tool's registry meta. Two forms:
 --
 --   approval: required                       short form
+--   approval: tool_asks_user                 the tool's own consent UI
 --   approval: { required: true, approve_all: true | false }   object form
 --
 -- read() never fails: tool metadata belongs to the tool author, and a mistake
@@ -13,7 +14,8 @@
 --   - unknown object keys are ignored, so a tool written for a later phase
 --     still asks on this Session.
 -- `approval: true` marks the tool and `approval: false` does not.
--- The field does nothing unless the session is protected (the gate decides).
+-- Native approval requirements apply only in protected sessions. The
+-- tool_asks_user UI condition also applies while approval is inactive.
 local registry = require("registry")
 local tools = require("tools")
 
@@ -48,7 +50,7 @@ end
 
 local KNOWN_KEYS = { required = true, approve_all = true }
 
--- Returns { required = boolean, approve_all = true | false | nil, warnings = {string} }.
+-- Returns { required, approve_all, tool_asks_user?, warnings }.
 -- approve_all nil means "tool option absent" (the combination table column).
 function tool_meta.read(meta: any)
     local out = { required = false, approve_all = nil, warnings = {} }
@@ -62,6 +64,10 @@ function tool_meta.read(meta: any)
     if approval == false then return out end
 
     if type(approval) == "string" then
+        if approval == "tool_asks_user" then
+            out.tool_asks_user = true
+            return out
+        end
         out.required = true
         if approval ~= tool_meta.SHORT_REQUIRED then
             out.warnings[#out.warnings + 1] = "meta.approval '" .. approval
@@ -77,6 +83,11 @@ function tool_meta.read(meta: any)
     end
 
     local unknown = {}
+    if approval.tool_asks_user ~= nil or approval.type == "tool_asks_user" then
+        out.required = true
+        out.warnings[#out.warnings + 1] = "meta.approval tool_asks_user accepts only the short string; the tool is treated as required"
+        return out
+    end
     for key in pairs(approval) do
         if not KNOWN_KEYS[key] then unknown[#unknown + 1] = tostring(key) end
     end

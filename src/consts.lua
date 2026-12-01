@@ -277,6 +277,7 @@ local consts = {
         TURN_LIMIT = "turn_limit",
         TURN_FAILED = "turn_failed",
         TURN_CONTEXT = "turn_context",
+        ATTENTION_AVAILABILITY = "attention_availability",
         LIFECYCLE_NOTE = "lifecycle_note"
     },
 

@@ -640,6 +640,10 @@ local function define_tests()
                 op.ui_action_runtime = { session_id = ctx.session_id, host_instance_id = "host-1",
                     delivery_handle = "handle-1", agent_actions_authorized = true,
                     bound_at = case.bound_at, expires_at = case.expires_at }
+                ctx.turn_state.ui_action_runtime = { attention_snapshot = { browser = true, conn_pid = "conn-1", groups = {
+                    reads = { available = true }, ui_actions = { available = true },
+                    visual_capture = { available = true }, context_control = { available = true },
+                } } }
                 local handle = start(ctx, op)
                 pending(ctx, batch.batch_id, 1)
                 approve(ctx, batch.batch_id, "call-ui")

@@ -280,6 +280,7 @@ entries:
       - json
       - time
     imports:
+      attention_availability: wippy.session.process:attention_availability
       checkpoint: wippy.session.funcs:checkpoint
       command_bus: wippy.session.process:command_bus
       consts: wippy.session:consts
@@ -296,6 +297,10 @@ entries:
       session_handlers: wippy.session.process:session_handlers
       test: wippy.test:test
       tool_caller: wippy.agent.tools:caller
+      writer: wippy.session.persist:writer
+      gate_fixtures: app.approval:gate_fixtures
+      message_repo: wippy.session.persist:message_repo
+      wait_for_boot: app:wait_for_boot
     method: run_tests
 
   - name: command_bus_test

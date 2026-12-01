@@ -1,0 +1,10 @@
+{
+  "message_id": "notice-3",
+  "session_id": "session-1",
+  "type": "system",
+  "date": "2026-12-01T10:02:00Z",
+  "data": "{\"state\":\"partial\",\"unavailable_groups\":[\"visual_capture\"],\"reasons\":{\"visual_capture\":\"capture_off\"}}",
+  "metadata": {
+    "system_action": "attention_availability"
+  }
+}

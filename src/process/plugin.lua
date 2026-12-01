@@ -19,6 +19,7 @@ local reader = require("reader")
 local writer = require("writer")
 local upstream = require("upstream")
 local approval_surfaces = require("approval_surfaces")
+local attention_availability = require("attention_availability")
 
 type PluginArgs = {
     user_id: string,
@@ -302,10 +303,23 @@ local function run(args)
         logger:warn("session plugin registry name unavailable", { user_id = state.user_id, error = tostring(name_err) })
     end
 
+    local notify_attention_loss
     local broker: any = ui_action_broker.new({
         ttl_seconds = base_config.ui_action_ttl_seconds,
         send = function(pid, topic, payload)
             return process.send(pid, topic, payload)
+        end,
+        terminate_receiver = function(pid)
+            local terminated, terminate_err = process.terminate(pid)
+            return terminated or terminate_err and errors.is(terminate_err, errors.NOT_FOUND)
+        end,
+        on_loss = function(session_id, conn_pid, groups)
+            if notify_attention_loss then notify_attention_loss(session_id, conn_pid, groups) end
+        end,
+        warn = function(action)
+            logger:warn("Attention terminal result delivery failed", {
+                session_id = action.session_id, call_id = action.request_id,
+            })
         end,
         monitor = function(pid)
             return process.monitor(pid)
@@ -339,6 +353,44 @@ local function run(args)
     -- Session process on every change and when a Session process for it
     -- starts.
     local surfaces: any = approval_surfaces.new()
+    local availability: any = attention_availability.new()
+
+    local function push_availability(session_id, conn_pid, groups, revision)
+        local settled = broker:force_loss(session_id, conn_pid, groups)
+        if settled == false and broker.bindings[session_id] then
+            logger:warn("Attention terminal settlement awaits receiver death", { session_id = session_id })
+        end
+        local active = state.active_sessions[session_id]
+        if active and active.pid then
+            local update = {
+                session_id = session_id, conn_pid = conn_pid, groups = groups, revision = revision,
+            }
+            local sent = process.send(active.pid, "attention_availability", update)
+            if not sent then
+                logger:warn("Attention availability update not delivered", { session_id = session_id })
+                process.send(active.pid, "attention_availability", update)
+            end
+        end
+    end
+    notify_attention_loss = push_availability
+
+    local function record_availability(session_id, conn_pid, value, live)
+        local ok, code = availability:input(session_id, conn_pid, value, live)
+        local current = availability.sessions[session_id][conn_pid]
+        if not current.monitored then
+            local monitored = broker:retain_monitor(conn_pid)
+            if not monitored then
+                current.invalid = "disconnected"
+                return false, "invalid_attention_availability"
+            end
+            current.monitored = true
+        end
+        if ok then
+            local snapshot = availability:snapshot(session_id, conn_pid, true)
+            push_availability(session_id, conn_pid, snapshot.groups, snapshot.revision)
+        end
+        return ok, code
+    end
 
     -- Messages, commands and opens from the user's clients reach the plugin
     -- through the authenticated relay: the user hub that started this plugin,
@@ -384,6 +436,10 @@ local function run(args)
     end
 
     local function drop_connection_surfaces(conn_pid: any)
+        for _, session_id in ipairs(availability:drop_connection(conn_pid)) do
+            push_availability(session_id, conn_pid, attention_availability.off("disconnected"))
+            broker:release_monitor(conn_pid)
+        end
         for _, session_id in ipairs(surfaces:drop_connection(conn_pid)) do
             broker:release_monitor(conn_pid)
             push_surfaces(session_id)
@@ -971,7 +1027,7 @@ local function run(args)
         end
     end
 
-    local action_intents: any = require('attention_action_intents').new(broker, process.pid())
+    local action_intents: any = require('attention_action_intents').new(broker, process.pid(), availability)
 
     local function handle_message_or_command(payload_data, topic_type, relay: boolean?)
         -- Keep pending Host identity private until the accepted message starts its agent step.
@@ -983,12 +1039,10 @@ local function run(args)
         }
 
         local function resolve_ui_action_runtime(message_data, resolved_session_id, resolved_session_info)
+            if not relay then return nil end
             local runtime_context = type(message_data.runtime_context) == "table" and message_data.runtime_context or nil
             local attention = runtime_context and runtime_context.attention
-            if type(attention) ~= "table" then
-                broker:cancel_session(resolved_session_id, "unavailable", "agent actions unavailable for this turn")
-                return nil
-            end
+            attention = type(attention) == "table" and attention or {}
             local runtime = broker:bind_turn({
                 user_id = state.user_id,
                 session_id = resolved_session_id,
@@ -996,7 +1050,7 @@ local function run(args)
                 ingress_pid = state.user_hub_pid,
                 conn_pid = payload_data.conn_pid,
                 host_instance_id = attention.host_instance_id,
-                agent_actions_enabled = attention.agent_actions_enabled,
+                agent_actions_enabled = attention.agent_actions_enabled == true,
                 request_id = payload_data.request_id,
             })
             if runtime then
@@ -1009,6 +1063,7 @@ local function run(args)
             if cmd_data.command ~= "attention_prepare_ui_action_turn" then
                 return false
             end
+            if not relay then return true end
             local message_request_id = cmd_data.message_request_id
             local host_instance_id = cmd_data.host_instance_id
             local valid = type(payload_data.conn_pid) == "string" and payload_data.conn_pid ~= ""
@@ -1046,6 +1101,28 @@ local function run(args)
             return
         end
         if topic_type == consts.HANDLER_TYPES.COMMAND and type(payload_data.data) == "table"
+            and payload_data.data.command == "attention_availability" then
+            if not relay then return end
+            local sid, command = payload_data.session_id, payload_data.data
+            local valid = type(sid) == "string" and #sid > 0 and #sid <= 128
+                and type(payload_data.request_id) == "string" and #payload_data.request_id > 0 and #payload_data.request_id <= 128
+            for key in pairs(command) do if key ~= "command" and key ~= "availability" then valid = false end end
+            local ok, code = false, "invalid_attention_availability"
+            if type(sid) == "string" and #sid > 0 and #sid <= 128 then
+                ok, code = record_availability(sid, payload_data.conn_pid, valid and command.availability or false, true)
+            end
+            local texts = {
+                invalid_attention_availability = "attention_availability needs a valid session_id and availability declaration",
+                stale_attention_availability = "Attention availability revision must increase",
+                attention_surface_mismatch = "Attention surface belongs to a different connection binding",
+            }
+            if payload_data.request_id then process.send(payload_data.conn_pid, "session:" .. tostring(sid or ""), {
+                type = "command_response", session_id = sid, request_id = payload_data.request_id,
+                success = ok, code = code, message = code and texts[code],
+            }) end
+            return
+        end
+        if topic_type == consts.HANDLER_TYPES.COMMAND and type(payload_data.data) == "table"
             and payload_data.data.command == consts.COMMANDS.TOOL_APPROVAL_SURFACE then
             handle_surface_command(payload_data, relay == true)
             return
@@ -1072,6 +1149,11 @@ local function run(args)
                 -- stripped, and recorded before the message is forwarded.
                 local runtime_context = type(message_data.runtime_context) == "table"
                     and message_data.runtime_context or nil
+                if relay and not (payload_data.request_id and message_repo.get_by_request_id(session_id, payload_data.request_id)) then
+                    local attention = runtime_context and runtime_context.attention
+                    record_availability(session_id, payload_data.conn_pid,
+                        type(attention) == "table" and attention.availability or nil, false)
+                end
                 if relay and runtime_context and approval_surfaces.declares(runtime_context.tool_approval_ui) then
                     declare_surface(session_id, payload_data.conn_pid)
                 end
@@ -1348,7 +1430,8 @@ local function run(args)
                 local request = payload:data()
                 local active = type(request) == 'table' and state.active_sessions[request.session_id]
                 if active and active.pid == msg:from() then
-                    local accepted = require('message_repo').get_by_request_id(request.session_id, request.request_id)
+                    local accepted = request.request_id and require('message_repo').get_by_request_id(request.session_id, request.request_id)
+                        or require('message_repo').get(request.message_id)
                     local runtime = action_intents:activate(msg:from(), accepted, request)
                     process.send(msg:from(), 'session_attention_activated', {
                         nonce = request.nonce, request_id = request.request_id, runtime = runtime,
@@ -1373,7 +1456,10 @@ local function run(args)
                 -- now, whatever the grace period does with the sessions.
                 for session_id, _ in pairs(state.active_sessions) do
                     if type(session_id) == "string" then
-                        broker:cancel_session(session_id, "disconnected", "client transport disconnected")
+                        for conn_pid in pairs(availability.sessions[session_id] or {}) do
+                            push_availability(session_id, conn_pid, attention_availability.off("disconnected"))
+                        end
+                        broker:cancel_session(session_id, "unavailable", "disconnected")
                     end
                 end
                 -- An auto-started plugin may never have opened a session.

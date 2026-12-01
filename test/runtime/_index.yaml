@@ -2,6 +2,30 @@ version: "1.0"
 namespace: app.runtime
 
 entries:
+  - name: attention_worker
+    kind: process.lua
+    source: file://attention_worker.lua
+    method: run
+    modules: [time, uuid]
+    imports:
+      ui_action_broker: wippy.session.process:ui_action_broker
+      attention_availability: wippy.session.process:attention_availability
+
+  - name: approval_runtime_attention
+    kind: function.lua
+    meta:
+      type: test
+      suite: session-approval-runtime
+      timeout: 180s
+    source: file://attention_runtime_test.lua
+    method: run
+    modules: [uuid, time, hash]
+    imports:
+      test: wippy.test:test
+      consts: wippy.session:consts
+      availability_test: app.attention:availability_test
+      wait_for_boot: app:wait_for_boot
+
   - name: benchmark_output
     kind: fs.directory
     directory: /tmp/wippy-session-tests/benchmarks
@@ -623,6 +647,61 @@ entries:
           require: marked
           approve_all: tool
 
+  - name: attention_agent
+    kind: registry.entry
+    meta:
+      type: agent.gen1
+      name: Attention availability fixture
+    model: gpt-4o
+    prompt: Test only.
+    tools:
+      - wippy.agent.tools:attention_get_tree
+      - wippy.agent.tools:ui_action_confirm
+
+  - name: own_ui_agent
+    kind: registry.entry
+    meta:
+      type: agent.gen1
+      name: Own UI approval fixture
+    model: gpt-4o
+    prompt: Test only.
+    tools: [app.runtime:approval_own_ui_tool]
+
+  - name: approval_own_ui_tool
+    kind: function.lua
+    meta:
+      type: tool
+      private: true
+      approval: tool_asks_user
+      input_schema: '{"type":"object","properties":{"n":{"type":"integer"}},"additionalProperties":false}'
+    source: file://approval_fixtures.lua
+    method: own_ui
+    modules: [ctx, store, time, sql]
+    imports:
+      consts: wippy.session:consts
+
+  - name: approval_runtime_attention_turns
+    kind: function.lua
+    meta:
+      type: test
+      suite: session-approval-runtime
+      timeout: 180s
+    source: file://approval_runtime_test.lua
+    method: attention
+    modules: [security, store, uuid, time, json, sql]
+    imports:
+      test: wippy.test:test
+      consts: wippy.session:consts
+      session_repo: wippy.session.persist:session_repo
+      context_repo: wippy.session.persist:context_repo
+      message_repo: wippy.session.persist:message_repo
+      approval_repo: wippy.session.persist:approval_repo
+      session_service: wippy.session:service
+      wait_for_boot: app:wait_for_boot
+      details_policy: wippy.session.details:policy
+      session_messages: wippy.session.api:session_messages
+      availability_test: app.attention:availability_test
+
   - name: approval_connection
     kind: process.lua
     source: file://approval_fixtures.lua
@@ -677,6 +756,7 @@ entries:
       wait_for_boot: app:wait_for_boot
       details_policy: wippy.session.details:policy
       session_messages: wippy.session.api:session_messages
+      availability_test: app.attention:availability_test
 
   - name: approval_runtime_recovery
     kind: function.lua
@@ -698,6 +778,7 @@ entries:
       wait_for_boot: app:wait_for_boot
       details_policy: wippy.session.details:policy
       session_messages: wippy.session.api:session_messages
+      availability_test: app.attention:availability_test
 
   - name: approval_runtime_surfaces
     kind: function.lua
@@ -719,6 +800,7 @@ entries:
       wait_for_boot: app:wait_for_boot
       details_policy: wippy.session.details:policy
       session_messages: wippy.session.api:session_messages
+      availability_test: app.attention:availability_test
 
   - name: approval_runtime_injection
     kind: function.lua
@@ -740,3 +822,4 @@ entries:
       wait_for_boot: app:wait_for_boot
       details_policy: wippy.session.details:policy
       session_messages: wippy.session.api:session_messages
+      availability_test: app.attention:availability_test

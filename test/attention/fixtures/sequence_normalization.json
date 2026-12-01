@@ -1,0 +1,17 @@
+{
+  "steps": [
+    { "event": "normalize", "id": "config-precedence", "availability": { "surface_id": "host-chat-1", "revision": 1, "groups": { "reads": { "available": false, "reason": "config_off" }, "ui_actions": { "available": false, "reason": "actions_off" }, "visual_capture": { "available": true }, "context_control": { "available": true } } } },
+    { "event": "normalize", "id": "actions-on-any-group", "availability": { "surface_id": "host-chat-1", "revision": 2, "groups": { "reads": { "available": false, "reason": "actions_off" }, "ui_actions": { "available": true }, "visual_capture": { "available": true }, "context_control": { "available": true } } } },
+    { "event": "normalize", "id": "capture-depends-on-actions", "availability": { "surface_id": "host-chat-1", "revision": 3, "groups": { "reads": { "available": true }, "ui_actions": { "available": false, "reason": "no_action_host" }, "visual_capture": { "available": false, "reason": "capture_off" }, "context_control": { "available": true } } } },
+    { "event": "normalize", "id": "capture-only", "availability": { "surface_id": "host-chat-1", "revision": 4, "groups": { "reads": { "available": true }, "ui_actions": { "available": true }, "visual_capture": { "available": false, "reason": "capture_off" }, "context_control": { "available": true } } } }
+  ],
+  "expect": {
+    "normalized": [
+      { "id": "config-precedence", "availability": { "surface_id": "host-chat-1", "revision": 1, "groups": { "reads": { "available": false, "reason": "config_off" }, "ui_actions": { "available": false, "reason": "config_off" }, "visual_capture": { "available": false, "reason": "config_off" }, "context_control": { "available": false, "reason": "config_off" } } } },
+      { "id": "actions-on-any-group", "availability": { "surface_id": "host-chat-1", "revision": 2, "groups": { "reads": { "available": false, "reason": "actions_off" }, "ui_actions": { "available": false, "reason": "actions_off" }, "visual_capture": { "available": false, "reason": "actions_off" }, "context_control": { "available": true } } } },
+      { "id": "capture-depends-on-actions", "availability": { "surface_id": "host-chat-1", "revision": 3, "groups": { "reads": { "available": true }, "ui_actions": { "available": false, "reason": "no_action_host" }, "visual_capture": { "available": false, "reason": "no_action_host" }, "context_control": { "available": true } } } },
+      { "id": "capture-only", "availability": { "surface_id": "host-chat-1", "revision": 4, "groups": { "reads": { "available": true }, "ui_actions": { "available": true }, "visual_capture": { "available": false, "reason": "capture_off" }, "context_control": { "available": true } } } }
+    ],
+    "availability_granted_by_normalization": false
+  }
+}

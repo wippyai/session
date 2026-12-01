@@ -823,6 +823,33 @@ answers, and how an answer is admitted into the conversation, and
 for the `wippy-form` / `wippy-form-answers` components and the HTTP contract
 from the browser side.
 
+## Attention availability
+
+Attention needs Web Host 1.0.74 and `attention.enabled: true` in the app
+configuration. Missing configuration, `{}`, and values other than the boolean
+`true` leave Attention off. UI actions also need `agentActions.enabled: true`.
+Visual capture also needs `visualCapture.enabled: true` and a capture provider.
+
+The Host declares `reads`, `ui_actions`, `visual_capture`, and `context_control`
+for each chat connection when the Session advertises `attention.availability: 1`.
+A turn uses only its sending surface's declaration. Unavailable groups lose
+their tools, and the model receives a temporary note at every model step.
+A change produces one informational system row and WARN. The stored comparison
+survives Session restarts. Automatic context attachment settings do not disable
+explicit reads or change availability.
+
+A hidden but mounted chat keeps an action that is already waiting. Hiding
+affects interactive tools on the next turn. Configuration losses and disconnects
+end affected calls immediately as unavailable. Reconnecting restores tools only
+on a new turn. Turns without a browser have no Attention tools or user notice.
+
+Hosts 1.0.72 and 1.0.73 send no declaration, so the Session hides Attention.
+Those Hosts do not display the informational notice. They also cannot prevent
+a child relay from declaring availability; Host 1.0.74 closes that route.
+Release Host first, Session second, and the agent module with the new marks last.
+See [the availability contract](docs/attention-availability-protocol.md) for the
+wire shapes, reasons, consent rules, and compatibility limits.
+
 ## Tool approval
 
 Tool approval asks the user before a tool call runs. The user approves the
@@ -857,8 +884,19 @@ traits:
   `require: all`, every public call needs approval, delegation calls included, but an
   Approve all grant can cover a call, and a repeat of a call denied earlier in
   the turn settles without a card. Unmarked private tools run invisibly.
-  `require: all_strict` forbids private tools. A private tool marked as required
+  `require: all_strict` forbids unmarked private tools. A private tool marked as required
   is a configuration error under every mode while approval is active.
+- A tool with `approval: tool_asks_user` asks for consent in its own UI under
+  every requirement mode. It creates no native card or Approve all grant.
+  Attention tools need an available group for the turn. Other tools with this
+  mark need a mounted approval surface on the turn's own connection, including
+  a hidden but mounted chat. These conditions also apply when approval is inactive.
+  For a `tool_asks_user` tool outside the Attention map, the Session checks the
+  mounted surface when it builds the batch, not again immediately before launch.
+  The agent's tool caller runs the runtime resolver only for Attention tools.
+  If the surface disappears in that window, the tool runs but its own UI cannot
+  appear, so it cannot get consent. The worst case is the tool's own timeout,
+  never an action without consent.
 - With `approve_all: "off"`, Approve all is offered only for a tool whose
   author set `approval.approve_all: true`.
 - An invalid context, including an unknown key, fails the turn with
@@ -866,8 +904,9 @@ traits:
 - Activation is sticky. The first agent step with the trait stores the settings in
   the session. The stricter stored `require` wins in the order
   `marked < all < all_strict`. Approval is inactive when the current agent
-  lacks the trait, or the operator switch is `off`. Every call then runs
-  without approval. Bind and startup still log private approval conflicts.
+  lacks the trait, or the operator switch is `off`. Calls then run
+  without native approval. Availability checks still apply. Bind and startup
+  still log private approval conflicts.
 
 The [private tool rule](docs/tool-approval-protocol.md#private-tools-and-requirement-modes)
 defines the complete table, exact error messages, INFO line and log limits.

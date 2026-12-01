@@ -83,10 +83,11 @@ local function recover_private(dbtx: any, session_id: string): (number?, any, bo
             end
             local stored, stored_err = approval_repo.read_activation(dbtx, session_id)
             if stored_err then return nil, stored_err end
-            private_tools.log("recovery", private_tools.REQUIRED,
+            local entry = tool_meta.entry(record.registry_id)
+            if not tool_meta.read(entry and entry.meta).tool_asks_user then private_tools.log("recovery", private_tools.REQUIRED,
                 { session_id = session_id, config = { agent_id = row and row.metadata and row.metadata.agent_id } },
                 record.registry_id, record.call_id,
-                { require = stored and stored.require, enforcement = consts.tool_approval_enforcement() })
+                { require = stored and stored.require, enforcement = consts.tool_approval_enforcement() }) end
         end
     end
     return settled, nil, changed

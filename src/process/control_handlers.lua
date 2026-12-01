@@ -680,6 +680,9 @@ function control_handlers.control_config(ctx, op)
     if type(op.config_changes) == "table" and op.config_changes.tool_approval ~= nil then
         return reject("tool_approval_forbidden", "Tool approval settings cannot be changed by a control")
     end
+    if type(op.config_changes) == "table" and op.config_changes.attention_announced ~= nil then
+        return reject("attention_announced_forbidden", "Attention notice state cannot be changed by a control")
+    end
 
     local session_data = ctx.reader:state()
     local current_config = clone(ctx.config or session_data.config or {})

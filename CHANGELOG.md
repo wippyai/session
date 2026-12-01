@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Features
+
+* Add `approval: tool_asks_user` for tools that ask for consent in their own UI. It works on public and private tools under every requirement mode, with no native card or Approve all grant.
+* Add Attention availability declarations and the relay-only `attention_availability` command. Turns filter unavailable tool groups, receive a temporary model note, and store one informational notice per availability change. Configuration losses and disconnects settle affected pending calls as unavailable.
+
+### Breaking changes
+
+* BREAKING: Attention is enabled only when the app sets `attention.enabled: true`. Missing configuration, `{}`, and truthy non-booleans count as off. Actions and capture also require their nested `agentActions.enabled` and `visualCapture.enabled` flags to be strictly true.
+* BREAKING: Attention needs the Host availability declaration from Web Host 1.0.74. Hosts 1.0.72 and 1.0.73 lose Attention and do not display the new informational notice. Their child relay cannot enforce the declaration boundary; Host 1.0.74 closes that route. Deploy Host first, Session second, and the agent module with the new marks last.
+* BREAKING: The Host keeps a waiting UI action and its deadline while the chat is hidden. It shows the same action when the chat returns. New turns from a hidden chat have no UI actions or capture.
+
 ### Bug Fixes
 
 * Preserve manual session names during automatic title generation. Running sessions publish both title paths through the existing owner using the stored title; renaming a stopped session persists without starting it.

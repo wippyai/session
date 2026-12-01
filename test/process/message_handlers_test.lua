@@ -18,6 +18,11 @@ local checkpoint = require("checkpoint")
 local llm = require("llm")
 local reader = require("reader")
 local approval_repo = require("approval_repo")
+local attention_availability = require("attention_availability")
+local notice_writer = require("writer")
+local notice_fixtures = require("gate_fixtures")
+local message_repo = require("message_repo")
+local wait_for_boot = require("wait_for_boot")
 
 local THRESHOLD = 100000
 local PROMPT_TOKENS_OVER_THRESHOLD = 150000
@@ -225,6 +230,157 @@ local function round(report: any, args: any?): any
 end
 
 local function define_tests()
+
+    describe("Attention notice delivery failures", function()
+        local original_logger = attention_availability._logger
+        before_all(function() wait_for_boot.run() end)
+        after_each(function()
+            attention_availability._logger = original_logger
+            notice_fixtures.cleanup()
+        end)
+
+        it("FR-026 a failed live notice send does not abort the model step", function()
+            local agent = fake_agent(nil)
+            agent.tools = { read = { registry_id = "wippy.agent.tools:attention_get_tree", meta = { private = true } } }
+            local ctx = mock_ctx(agent, { max_turn_iterations = 0 })
+            local id = notice_fixtures.new_session()
+            ctx.session_id = id
+            local persisted = assert(notice_writer.new(id))
+            local runtime = { attention_snapshot = { browser = true, conn_pid = "own",
+                groups = attention_availability.off("config_off") } }
+            ctx.activate_attention_turn = function() return runtime end
+            ctx.writer.update_attention_announced = function(_, groups)
+                return persisted:update_attention_announced(groups)
+            end
+            local sends, warnings, model_steps = {}, {}, 0
+            attention_availability._logger = { warn = function(_, message, fields)
+                warnings[#warnings + 1] = { message = message, fields = fields }
+            end }
+            ctx.upstream.send_message_update = function(_, message_id, kind, payload)
+                if kind == "attention_availability" then
+                    sends[#sends + 1] = { message_id = message_id, payload = payload }
+                    return false, "private injected delivery error"
+                end
+                return true
+            end
+            agent.step = function()
+                model_steps = model_steps + 1
+                return { result = "Continue." }
+            end
+
+            local result, err = user_step(ctx)
+            test.is_nil(err)
+            test.not_nil(result)
+            test.eq(model_steps, 1)
+            test.eq(#sends, 2)
+            test.eq(sends[1].message_id, sends[2].message_id)
+            test.eq(sends[1].payload, sends[2].payload)
+            test.eq(notice_fixtures.count("messages", id), 1)
+            local stored = assert(message_repo.get(sends[1].message_id))
+            test.eq(stored.type, consts.MSG_TYPE.SYSTEM)
+            test.eq(stored.metadata.system_action, "attention_availability")
+            local warning = assert(warnings[#warnings])
+            test.eq(warning.message, "Attention availability live notice delivery failed.")
+            test.eq(warning.fields.session_id, id)
+            test.eq(warning.fields.message_id, stored.message_id)
+            test.eq(warning.fields.phase, "attention_availability")
+            local field_count = 0
+            for _ in pairs(warning.fields) do field_count = field_count + 1 end
+            test.eq(field_count, 3, "delivery diagnostics contain only the required identifiers")
+
+            persisted = assert(notice_writer.new(id))
+            ctx.turn_state = nil
+            result, err = user_step(ctx)
+            test.is_nil(err)
+            test.not_nil(result)
+            test.eq(model_steps, 2)
+            test.eq(#sends, 2, "an unchanged turn does not retry the committed notice")
+            test.eq(notice_fixtures.count("messages", id), 1)
+        end)
+
+        it("FR-026 a commit failure still fails the step", function()
+            local agent = fake_agent(nil)
+            agent.tools = { read = { registry_id = "wippy.agent.tools:attention_get_tree", meta = { private = true } } }
+            local ctx = mock_ctx(agent)
+            ctx.activate_attention_turn = function()
+                return { attention_snapshot = { browser = true, conn_pid = "own",
+                    groups = attention_availability.off("config_off") } }
+            end
+            ctx.writer.update_attention_announced = function() return nil, "notice commit failed" end
+            local model_steps, sends = 0, 0
+            agent.step = function() model_steps = model_steps + 1; return { result = "Must not run." } end
+            ctx.upstream.send_message_update = function() sends = sends + 1; return true end
+            local result, err = user_step(ctx)
+            test.is_nil(result)
+            test.eq(err, "notice commit failed")
+            test.eq(model_steps, 0)
+            test.eq(sends, 0)
+        end)
+    end)
+
+    describe("Attention at each model boundary", function()
+        it("FR-031 a fresh internal step cannot inherit the last browser turn's authority", function()
+            local agent = fake_agent(nil)
+            agent.tools = { read = { registry_id = "wippy.agent.tools:attention_get_tree", meta = { private = true } } }
+            local ctx = mock_ctx(agent)
+            local groups = {}
+            for _, group in ipairs(attention_availability.GROUPS) do groups[group] = { available = true } end
+            ctx.turn_state = { active = false, ui_action_runtime = { attention_snapshot = {
+                browser = true, conn_pid = "old-browser", groups = groups,
+            } } }
+            ctx.writer.update_attention_announced = function() error("internal step announced a browser transition") end
+            agent.step = function(self, builder)
+                test.is_nil(self.tools.read)
+                local found = false
+                for _, message in ipairs(builder:get_messages()) do
+                    for _, part in ipairs(message.content or {}) do
+                        if part.text and part.text:find("Attention is unavailable:", 1, true) then found = true end
+                    end
+                end
+                test.is_true(found)
+                return { result = "Continue without the interface." }
+            end
+            local _, err = message_handlers.agent_step(ctx, { message_id = "internal-step" })
+            test.is_nil(err)
+            test.is_false(attention_availability.snapshot(ctx).browser)
+        end)
+
+        it("S7.1 S7.6 S7.10 filters each step and never stores the current model note", function()
+            local agent = fake_agent(nil)
+            agent.tools = { read = { registry_id = "wippy.agent.tools:attention_get_tree", meta = { private = true } } }
+            local groups = {}
+            for _, group in ipairs(attention_availability.GROUPS) do groups[group] = { available = true } end
+            local runtime = { attention_snapshot = { browser = true, conn_pid = "own", revision = 1, groups = groups } }
+            local ctx, captured = mock_ctx(agent, { max_turn_iterations = 0 })
+            ctx.activate_attention_turn = function() return runtime end
+            local comparisons, prompts, tools = 0, {}, {}
+            ctx.writer.update_attention_announced = function() comparisons = comparisons + 1; return nil, nil end
+            agent.step = function(self, builder)
+                local notes = {}
+                for _, message in ipairs(builder:get_messages()) do
+                    for _, part in ipairs(message.content or {}) do
+                        if part.text and part.text:find("Attention is unavailable:", 1, true) then notes[#notes + 1] = part.text end
+                    end
+                end
+                prompts[#prompts + 1] = notes
+                tools[#tools + 1] = self.tools.read ~= nil
+                return { result = "Continue." }
+            end
+            local _, err = user_step(ctx)
+            test.is_nil(err)
+            test.is_true(tools[1]); test.eq(#prompts[1], 0)
+            attention_availability.update(ctx, { conn_pid = "own", revision = 2, groups = attention_availability.off("config_off") })
+            _, err = message_handlers.agent_step(ctx, { message_id = "msg-user", request_id = "req-1" })
+            test.is_nil(err)
+            test.is_false(tools[2]); test.eq(#prompts[2], 1)
+            test.eq(prompts[2][1], attention_availability.note(runtime.attention_snapshot.groups))
+            test.not_nil(agent.tools.read, "cached agent was not modified")
+            for _, row in ipairs(captured.stored) do
+                test.is_false(tostring(row.content):find("Attention is unavailable:", 1, true) ~= nil)
+            end
+            test.eq(comparisons, 2)
+        end)
+    end)
 
     describe("Session provider stream boundary", function()
         for _, ending in ipairs({ "send_error", "throw", "cancelled" }) do

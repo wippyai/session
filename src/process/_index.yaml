@@ -2,6 +2,14 @@ version: "1.0"
 namespace: wippy.session.process
 
 entries:
+  - name: attention_availability
+    kind: library.lua
+    source: file://attention_availability.lua
+    modules: [logger, time]
+    imports:
+      tool_meta: wippy.session.approval:tool_meta
+      limited_log: wippy.session.approval:limited_log
+
   - name: attention_history
     kind: library.lua
     source: file://attention_history.lua
@@ -207,6 +215,7 @@ entries:
       - time
       - logger
     imports:
+      attention_availability: wippy.session.process:attention_availability
       details_masks: wippy.session.details:masks
       details_policy: wippy.session.details:policy
       details_timing: wippy.session.details:timing
@@ -269,6 +278,7 @@ entries:
     modules:
       - hash
     imports:
+      attention_availability: wippy.session.process:attention_availability
       context_attachments: wippy.session:context_attachments
 
   # wippy.session.process:approval_surfaces
@@ -292,6 +302,7 @@ entries:
       - uuid
       - hash
     imports:
+      attention_availability: wippy.session.process:attention_availability
       attention_turn_runtime: wippy.session.process:attention_turn_runtime
       attention_history: wippy.session.process:attention_history
       consts: wippy.session:consts
@@ -337,6 +348,7 @@ entries:
       - logger
       - funcs
     imports:
+      attention_availability: wippy.session.process:attention_availability
       message_repo: wippy.session.persist:message_repo
       consts: wippy.session:consts
       session_repo: wippy.session.persist:session_repo

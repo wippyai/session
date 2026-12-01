@@ -1,0 +1,9 @@
+{
+  "success": true,
+  "capabilities": {
+    "schema": "wippy.session.capabilities.v1",
+    "attention": {
+      "availability": 1
+    }
+  }
+}

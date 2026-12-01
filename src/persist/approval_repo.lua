@@ -1078,6 +1078,54 @@ end
 -- Every other key is written back as it was read under the lock, so a
 -- concurrent writer of another key is not undone. Returns the value in
 -- force after the call (the new one, or the committed one when unchanged).
+function approval_repo.update_attention_announced(session_id: string, groups: any, message_id: string)
+    return approval_repo.transact(session_id, function(dbtx)
+        local row, read_err = read_session_column(dbtx, session_id, "config")
+        if not row then return nil, read_err end
+        local config, decode_err = json.decode(row.config or "{}")
+        if decode_err or type(config) ~= "table" then return nil, "Stored session config is not a JSON object" end
+        local current = config.attention_announced
+        local vector, changed, missing, reasons = {}, false, {}, {}
+        for _, group in ipairs({ "reads", "ui_actions", "visual_capture", "context_control" }) do
+            vector[group] = groups[group].available
+            local previous = current and current.groups and current.groups[group]
+            if previous == nil then previous = true end
+            if previous ~= vector[group] then changed = true end
+            if not vector[group] then missing[#missing + 1] = group; reasons[group] = groups[group].reason end
+        end
+        if current and not changed then return {} end
+        local result = {}
+        local announced = { groups = vector, message_id = current and current.message_id }
+        if changed then
+            local date, date_err = message_date.next(dbtx, session_id)
+            if date_err then return nil, date_err end
+            local data = { state = #missing == 4 and "unavailable" or (#missing == 0 and "available" or "partial"),
+                unavailable_groups = missing, reasons = reasons }
+            -- Preserve JSON object/array shapes for the all-on state.
+            if #missing == 0 then data.reasons = table.create(0, 1) end
+            local encoded_data, data_err = json.encode(data)
+            if data_err then return nil, data_err end
+            local _, insert_err = exec(sql.builder.insert("messages"):set_map({
+                message_id = message_id, session_id = session_id, date = date, type = consts.MSG_TYPE.SYSTEM,
+                data = encoded_data, metadata = '{"system_action":"attention_availability"}',
+            }), dbtx, "Failed to store Attention availability notice")
+            if insert_err then return nil, insert_err end
+            local _, date_update_err = exec(sql.builder.update("sessions"):set("last_message_date", date)
+                :where("session_id = ?", session_id), dbtx, "Failed to update Attention notice date")
+            if date_update_err then return nil, date_update_err end
+            announced.message_id = message_id
+            result.row = { message_id = message_id, date = date, data = data }
+        end
+        config.attention_announced = announced
+        local encoded, encode_err = encode(config)
+        if encode_err then return nil, encode_err end
+        local _, update_err = exec(sql.builder.update("sessions"):set("config", encoded)
+            :where("session_id = ?", session_id), dbtx, "Failed to store Attention availability state")
+        if update_err then return nil, update_err end
+        return result
+    end)
+end
+
 function approval_repo.update_tool_approval(session_id: string, mutate: any)
     if not non_empty(session_id) then return nil, "Session ID is required" end
     if type(mutate) ~= "function" then return nil, "mutate must be a function" end

@@ -304,6 +304,51 @@ local function define_tests()
             test.is_nil(projected.metadata.approval.display.approve_all_scope)
         end)
 
+        it("S5.1 FR-003 excludes public tool_asks_user from Approve all lists counts and records", function()
+            local entries = { [fx.PLAIN] = tool_meta.entry(fx.PLAIN), [fx.MARKED] = tool_meta.entry(fx.MARKED) }
+            local own = {}
+            for key, value in pairs(entries[fx.PLAIN]) do own[key] = value end
+            own.meta = {}
+            for key, value in pairs(entries[fx.PLAIN].meta) do own.meta[key] = value end
+            own.meta.approval = "tool_asks_user"
+            entries[fx.PLAIN] = own
+            tool_meta._registry_get = function(id) return entries[id] end
+            tool_meta._schema = function() return nil end
+            local ctx = fx.new_ctx({ live = 1, policy = { require = "all", approve_all = "session" } })
+            ctx.approval_surfaces.connections = { own = true }
+            ctx.turn_state.ui_action_runtime = { attention_snapshot = { browser = true, conn_pid = "own", groups = {} } }
+            ctx.current_agent.tools = { own = { registry_id = fx.PLAIN }, marked = { registry_id = fx.MARKED } }
+            local op, batch = fx.round(ctx, { { id = "own", registry_id = fx.PLAIN }, { id = "marked", registry_id = fx.MARKED } })
+            op.validated_tools.own.meta = own.meta
+            approval_gate._wait = function()
+                local records = fx.records_by_call(ctx.session_id, batch.batch_id)
+                test.is_nil(records.own)
+                local record = assert(records.marked)
+                test.eq(record.display.approve_all_scope.covered_count, 1)
+                test.eq(#record.display.approve_all_scope.tools, 1)
+                test.eq(record.display.approve_all_scope.tools[1].registry_id, fx.MARKED)
+                assert(approval_repo.transact(ctx.session_id, function(dbtx)
+                    return approval_repo.decide(dbtx, ctx.session_id, record.approval_id, record.revision,
+                        { state = "approved", decided_via = "user", decided_by = ctx.user_id })
+                end))
+                return { release = true }
+            end
+            assert(message_handlers.process_tools(ctx, op))
+            test.is_true(op.caller.launches.own)
+            test.eq(fx.count("session_tool_approvals", ctx.session_id), 1)
+            test.eq(fx.count("session_tool_approval_grants", ctx.session_id), 0)
+        end)
+
+        it("S5.3 FR-006 dispatch rejects stale own UI without a card while approval is inactive", function()
+            local ctx = fx.new_ctx({ protected = false })
+            local op = fx.round(ctx, { { id = "own", registry_id = fx.PLAIN } })
+            op.validated_tools.own.meta = { approval = "tool_asks_user" }
+            assert(message_handlers.process_tools(ctx, op))
+            test.is_nil(op.caller.launches.own)
+            test.eq(fx.row(op.call_message_ids.own).metadata.outcome, "unavailable")
+            test.eq(fx.count("session_tool_approvals", ctx.session_id), 0)
+        end)
+
         it("B8 preserves loaded privacy through dispatch and history", function()
             for _, source in ipairs({ "registry", "schema", "validated", "stored" }) do
                 local ctx, captured = fx.new_ctx({ live = 1, policy = { require = "all" } })

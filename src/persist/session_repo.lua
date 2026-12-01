@@ -376,7 +376,7 @@ end
 
 -- owner_id, when given, limits the change to that user's session; another
 -- user's session reads as SESSION_NOT_FOUND.
-function session_repo.update_attention_context(session_id, enabled, expected_revision, updated_by, owner_id)
+function session_repo.update_attention_context(session_id, enabled, expected_revision, updated_by, owner_id, can_commit, committed)
     if not session_id or session_id == '' then
         return nil, 'INVALID_SESSION_ID'
     end
@@ -461,6 +461,11 @@ function session_repo.update_attention_context(session_id, enabled, expected_rev
             latest.attention_updated_at, latest.attention_updated_by)
     end
 
+    if can_commit and not can_commit() then
+        dbtx:rollback()
+        db:release()
+        return nil, 'ATTENTION_CONTEXT_UNAVAILABLE'
+    end
     local commit_ok, commit_err = dbtx:commit()
     if commit_err then
         dbtx:rollback()
@@ -469,6 +474,7 @@ function session_repo.update_attention_context(session_id, enabled, expected_rev
     end
     db:release()
 
+    if committed then committed() end
     return attention_context(enabled, next_revision, now, updated_by)
 end
 
@@ -633,6 +639,7 @@ function session_repo.update_session_meta(session_id, updates)
             current = decoded
         end
         local revision = tonumber(current.details_revision) or 0
+        updates.config.attention_announced = current.attention_announced
         if revision < 0 or revision % 1 ~= 0 then revision = 0 end
         updates.config.details_revision = revision + (same_config(current, updates.config) and 0 or 1)
         local result, err = update_session_meta(session_id, updates, dbtx)

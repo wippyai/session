@@ -1,0 +1,21 @@
+{
+  "steps": [
+    { "event": "connect", "connection": "conn-1", "user_id": "user-1", "session_id": "session-1", "host_instance_id": "host-1" },
+    { "event": "message", "connection": "conn-1", "request_id": "message-1", "turn_id": "turn-1", "queued": true, "agent_actions_enabled": false, "availability": { "surface_id": "host-chat-1", "revision": 1, "groups": { "reads": { "available": true }, "ui_actions": { "available": false, "reason": "actions_off" }, "visual_capture": { "available": false, "reason": "actions_off" }, "context_control": { "available": true } } } },
+    { "event": "live_command", "connection": "conn-1", "request_id": "actions-on", "availability": { "surface_id": "host-chat-1", "revision": 2, "groups": { "reads": { "available": true }, "ui_actions": { "available": true }, "visual_capture": { "available": true }, "context_control": { "available": true } } } },
+    { "event": "activate", "turn_id": "turn-1" },
+    { "event": "execute", "turn_id": "turn-1", "group": "ui_actions", "tool_id": "wippy.agent.tools:ui_action_confirm" }
+  ],
+  "expect": {
+    "command_responses": [ { "request_id": "actions-on", "success": true } ],
+    "snapshots": [
+      { "turn_id": "turn-1", "connection": "conn-1", "surface_id": "host-chat-1", "revision": 2, "groups": { "reads": { "available": true }, "ui_actions": { "available": true }, "visual_capture": { "available": true }, "context_control": { "available": true } } }
+    ],
+    "staged_agent_actions_enabled": false,
+    "broker_authorization": { "ui_actions": true, "visual_capture": true },
+    "execution_admitted": true,
+    "binding_connection": "conn-1",
+    "binding_host_instance_id": "host-1",
+    "native_approval_card_created": false
+  }
+}

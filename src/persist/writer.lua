@@ -92,6 +92,7 @@ function session_writer:update_meta(updates)
             -- names another one. The caller's table is updated too, because
             -- callers then adopt it as ctx.config.
             updates.config.tool_approval = (current.config or {}).tool_approval
+            updates.config.attention_announced = (current.config or {}).attention_announced
         end
     end
     local result, err = session_writer._session_repo.update_session_meta(self.session_id, prepared)
@@ -120,6 +121,17 @@ function session_writer:update_tool_approval(mutate)
     self._meta_lock:send(true)
     if not ok then return nil, "Failed to store the tool approval activation: " .. tostring(value) end
     return value, err
+end
+
+function session_writer:update_attention_announced(groups)
+    local message_id, id_err = uuid.v7()
+    if not message_id then return nil, id_err end
+    self._meta_lock:receive()
+    local ok, result, err = pcall(session_writer._approval_repo.update_attention_announced, self.session_id, groups, message_id)
+    self._meta_lock:send(true)
+    if not ok then return nil, "Failed to store Attention availability: " .. tostring(result) end
+    if err then return nil, err end
+    return result and result.row, nil
 end
 
 function session_writer:update_title(title)

@@ -452,6 +452,7 @@ function prompt_builder.build(messages, contexts, session_meta, options, checkpo
 
     local function add_message(msg, render_steering)
         local metadata: table = msg.metadata or {}
+        if metadata.system_action == consts.SYSTEM_ACTIONS.ATTENTION_AVAILABILITY then return end
 
         local input = metadata.input
         if not render_steering and msg.type == consts.MSG_TYPE.USER and type(input) == "table" then

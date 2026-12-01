@@ -1,0 +1,21 @@
+{
+  "steps": [
+    { "event": "connect", "connection": "conn-1", "user_id": "user-1", "session_id": "session-1", "host_instance_id": "host-1" },
+    { "event": "message", "connection": "conn-1", "request_id": "message-1", "turn_id": "turn-1", "agent_actions_enabled": true, "availability_fixture": "declaration_full.json" },
+    { "event": "activate", "turn_id": "turn-1" },
+    { "event": "live_command", "connection": "conn-1", "request_id": "conflicting-command", "availability_fixture": "declaration_config_off.json" },
+    { "event": "finish_turn", "turn_id": "turn-1" },
+    { "event": "message", "connection": "conn-1", "request_id": "message-2", "turn_id": "turn-2", "agent_actions_enabled": false, "availability_fixture": "declaration_config_off.json" },
+    { "event": "activate", "turn_id": "turn-2" }
+  ],
+  "expect": {
+    "command_responses": [
+      { "request_id": "conflicting-command", "success": false, "code": "stale_attention_availability", "message": "Attention availability revision must increase" }
+    ],
+    "accepted_declaration": { "connection": "conn-1", "availability_fixture": "declaration_full.json" },
+    "snapshots": [
+      { "turn_id": "turn-1", "connection": "conn-1", "surface_id": "host-chat-1", "revision": 1, "groups": { "reads": { "available": true }, "ui_actions": { "available": true }, "visual_capture": { "available": true }, "context_control": { "available": true } } },
+      { "turn_id": "turn-2", "connection": "conn-1", "surface_id": "host-chat-1", "groups": { "reads": { "available": false, "reason": "malformed_declaration" }, "ui_actions": { "available": false, "reason": "malformed_declaration" }, "visual_capture": { "available": false, "reason": "malformed_declaration" }, "context_control": { "available": false, "reason": "malformed_declaration" } } }
+    ]
+  }
+}

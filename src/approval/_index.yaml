@@ -54,9 +54,15 @@ entries:
   - name: private_tools
     kind: library.lua
     source: file://private_tools.lua
-    modules: [registry, time, logger, json]
+    modules: [registry, logger]
     imports:
       tool_meta: wippy.session.approval:tool_meta
+      limited_log: wippy.session.approval:limited_log
+
+  - name: limited_log
+    kind: library.lua
+    source: file://limited_log.lua
+    modules: [time, json]
 
   # wippy.session.approval:policy
   - name: policy

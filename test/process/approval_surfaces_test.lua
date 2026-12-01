@@ -22,7 +22,7 @@ local function define_tests()
             test.eq(tracker:live("s1"), 2)
             test.eq(tracker:snapshot("s1").revision, 2)
             test.eq(tracker:snapshot("s1").live, 2)
-            test.is_nil(tracker:snapshot("s1").connections, "connection ids stay in the plugin")
+            test.is_true(tracker:snapshot("s1").connections.c1, "connection ids stay on the private process path")
         end)
 
         it("withdraws one declaration and keeps the session known", function()

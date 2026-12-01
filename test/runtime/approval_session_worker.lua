@@ -49,6 +49,18 @@ local function run(args: any)
     local session_id = args.session_id
     local storage = assert(store.get(STATE))
     local reply = storage:get("reply:" .. tostring(session_id))
+    if fixture.attention_observe then
+        local agent_step = message_handlers.agent_step
+        message_handlers.agent_step = function(ctx, op)
+            local result = pack(agent_step(ctx, op))
+            local offered = {}
+            for _, tool in pairs(ctx.current_agent and ctx.current_agent.tools or {}) do
+                offered[#offered + 1] = tool.registry_id
+            end
+            process.send(reply, "attention:offered_tools", { session_id = session_id, tools = offered })
+            return table.unpack(result, 1, result.n)
+        end
+    end
 
     llm._models = {
         get_by_name = function(name)

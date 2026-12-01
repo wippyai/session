@@ -38,6 +38,7 @@ function api.describe()
             key_chars = 128, summary_chars = 80,
         },
         attention = {
+            availability = 1,
             -- Per-session attention_context state, attention_context_set and the PATCH route.
             context = 1,
             -- runtime_context binding and session_ui_action_request/result.

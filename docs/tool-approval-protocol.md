@@ -44,14 +44,32 @@ the stricter value in the order `marked` (default), `all`, `all_strict`.
 
 With approval active:
 
-| Agent `require` | Public, no mark | Public, approval required | Private, no mark | Private, approval required | Delegation |
-| --- | --- | --- | --- | --- | --- |
-| `marked` | Runs | Asks | Runs invisibly | Configuration error | Runs |
-| `all` | Asks | Asks | Runs invisibly | Configuration error | Asks |
-| `all_strict` | Asks | Asks | Configuration error | Configuration error | Asks |
+| Agent `require` | Public, no mark | Public, approval required | Private, no mark | Private, approval required | Public or private, `tool_asks_user` | Delegation |
+| --- | --- | --- | --- | --- | --- | --- |
+| `marked` | Runs | Asks | Runs invisibly | Configuration error | Runs; its own UI asks | Runs |
+| `all` | Asks | Asks | Runs invisibly | Configuration error | Runs; its own UI asks | Asks |
+| `all_strict` | Asks | Asks | Configuration error | Configuration error | Runs; its own UI asks | Asks |
 
-When approval is inactive, every call runs without approval, including a
+`meta.approval: tool_asks_user` is an exact short string. It means the tool's
+own UI asks for consent. It is not `required` and has no native card, grant,
+deadline, or approval activity. It never enters Approve all lists, covered
+calls, counts, or grants. The mark works on public and private tools under
+every requirement mode. Private content stays hidden.
+
+Object forms such as `{tool_asks_user: true}` and `{type: tool_asks_user}` are
+malformed. They become `required` with a warning and receive no exemption.
+
+Offering and dispatch still require a usable UI, even when approval is
+inactive. Attention uses the turn's group snapshot. Other `tool_asks_user`
+tools need a mounted approval surface on the turn's own connection. A hidden
+but mounted chat qualifies. Another connection and the no-surface grace period
+do not. An unavailable stale call does not run or create a card.
+See [Attention availability protocol](attention-availability-protocol.md) for
+the declaration, snapshot, note, notice, and forced-loss rules.
+
+When approval is inactive, calls run without native approval, including a
 private tool marked as required. Bind and startup still log conflicting settings.
+Attention availability and the `tool_asks_user` UI condition still apply.
 Required includes malformed approval values that `tool_meta.read` treats as required.
 Privacy means registry `private == true`, stored row type `private_function`,
 or validated or loaded schema metadata with `private == true`. Delegation is public.

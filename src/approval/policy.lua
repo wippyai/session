@@ -184,6 +184,10 @@ function policy.evaluate(call: any, effective: any, grants: any, scope: any): an
     }
     for _, warning in ipairs(approval.warnings or {}) do result.warnings[#result.warnings + 1] = warning end
 
+    if approval.tool_asks_user == true then
+        result.decision, result.reason = policy.DECISION.ALLOW, "tool_asks_user"
+        return result
+    end
     if not private_tools.active(effective) then
         result.decision, result.reason = policy.DECISION.ALLOW, policy.REASON.NOT_REQUIRED
         return result

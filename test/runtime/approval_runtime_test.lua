@@ -1275,6 +1275,98 @@ local function run_injection(point: string, signal: string)
     end
 end
 
+local function define_attention_tests()
+    local attention_fixtures = require("availability_test")
+    describe("Attention model requests through the Session plugin", function()
+        before_all(function() wait_for_boot.run() end)
+        after_each(function() cleanup() end)
+
+        it("S5.1 S5.2 FR-006 private tool_asks_user waits on its own UI without native cards at every level", function()
+            for _, level in ipairs({ "marked", "all", "all_strict" }) do
+                local owner = new_user()
+                local session_id = new_session(owner, { { calls = { { id = "own", tool = "approval_own_ui_tool", n = 1 } } } })
+                assert(session_repo.update_session_meta(session_id, { config = {
+                    agent_id = "app.runtime:own_ui_agent", active_traits = { { id = "wippy.session.traits:tool_approval",
+                        context = { require = level, approve_all = "session" } } },
+                } }))
+                local handle = via_plugin(start_plugin(owner), session_id, owner, new_connection())
+                handle:open()
+                handle:surface(true)
+                local since = mark()
+                handle:message("Ask in your own UI.")
+                local question = await(function(topic, data)
+                    return topic == "approval:own_ui" and data.session_id == session_id
+                end, "the tool's own question", since)
+                test.eq(count_logged(approval_event("pending", "own", session_id), since), 0)
+                test.eq(launch_count(session_id), 0, "the own UI still waits")
+                assert(process.send(question.pid, "own_ui_answer", true))
+                turn_end(session_id, 2, since)
+                test.eq(launch_count(session_id), 1)
+                local pending = assert(approval_repo.list_pending(nil, session_id))
+                test.eq(#pending, 0)
+                local grants = assert(approval_repo.list_grants(nil, session_id))
+                test.eq(#grants, 0)
+                cleanup()
+            end
+        end)
+
+        it("S7.1 S7.2 S7.3 S7.4 S7.5 S7.9 FR-031 filters tools and persists transitions for the sending surface", function()
+            local owner = new_user()
+            local session_id = new_session(owner, {})
+            assert(session_repo.update_session_meta(session_id, { config = { agent_id = "app.runtime:attention_agent" } }))
+            local plugin = start_plugin(owner, { attention_observe = true })
+            local conn = new_connection()
+            local handle = via_plugin(plugin, session_id, owner, conn)
+            handle:open()
+            local function send(declaration, expected_tools, expected_note)
+                local since, request_id = mark(), uuid.v7()
+                assert(process.send(plugin, consts.PLUGIN_TOPICS.MESSAGE, { session_id = session_id, conn_pid = conn,
+                    request_id = request_id, data = { text = "Continue.", runtime_context = { attention = {
+                        host_instance_id = "host-1", agent_actions_enabled = true, availability = declaration,
+                    } } } }))
+                local called = await(function(topic, data)
+                    return topic == "approval:provider_call" and data.session_id == session_id
+                end, "Attention model request", since)
+                local offered = await(function(topic, data)
+                    return topic == "attention:offered_tools" and data.session_id == session_id
+                end, "Session offered tools", since)
+                test.eq(#offered.tools, expected_tools)
+                local encoded = json.encode(called.messages)
+                test.eq(encoded:find("Attention is unavailable:", 1, true) ~= nil, expected_note)
+                await(status_of(session_id, STATUS.IDLE), "Attention turn idle", since)
+                return since
+            end
+            local full = attention_fixtures.fixture("declaration_full.json")
+            send(full, 2, false)
+            test.eq(count_logged(function(_, data) return is_type(data, "attention_availability") end), 0)
+            local off = attention_fixtures.fixture("command_live.json").data.availability
+            send(off, 0, true)
+            local announced = assert(session_repo.get(session_id)).config.attention_announced.message_id
+            test.not_nil(announced)
+            test.eq(message_repo.get(announced).metadata.system_action, "attention_availability")
+            send(off, 0, true)
+            test.eq(session_repo.get(session_id).config.attention_announced.message_id, announced)
+            local hidden = attention_fixtures.fixture("declaration_chat_hidden.json"); hidden.revision = 3
+            send(hidden, 1, true)
+            conn = new_connection()
+            send(full, 2, false)
+            local before = session_repo.get(session_id).config.attention_announced.message_id
+            local since = mark()
+            assert(process.send(handle:session_pid(), consts.TOPICS.MESSAGE, { request_id = uuid.v7(),
+                data = { type = "user", text = "Continue without a browser." } }))
+            local called = await(function(topic, data) return topic == "approval:provider_call" and data.session_id == session_id end,
+                "non-browser model request", since)
+            local offered = await(function(topic, data)
+                return topic == "attention:offered_tools" and data.session_id == session_id
+            end, "non-browser Session tools", since)
+            test.eq(#offered.tools, 0)
+            test.contains(json.encode(called.messages), "Attention is unavailable:")
+            await(status_of(session_id, STATUS.IDLE), "non-browser turn idle", since)
+            test.eq(session_repo.get(session_id).config.attention_announced.message_id, before)
+        end)
+    end)
+end
+
 local function define_injection_tests()
     describe("Tool approval failure injection in a real Session process", function()
         before_all(function() wait_for_boot.run() end)
@@ -1296,4 +1388,5 @@ return {
     recovery = test.run_cases(define_recovery_tests),
     surfaces = test.run_cases(define_surface_tests),
     injection = test.run_cases(define_injection_tests),
+    attention = test.run_cases(define_attention_tests),
 }

@@ -1,0 +1,22 @@
+{
+  "surface_id": "wippy-chat-1",
+  "revision": 1,
+  "groups": {
+    "reads": {
+      "available": false,
+      "reason": "no_action_host"
+    },
+    "ui_actions": {
+      "available": false,
+      "reason": "no_action_host"
+    },
+    "visual_capture": {
+      "available": false,
+      "reason": "no_action_host"
+    },
+    "context_control": {
+      "available": false,
+      "reason": "no_action_host"
+    }
+  }
+}

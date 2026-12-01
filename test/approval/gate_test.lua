@@ -605,6 +605,10 @@ local function define_tests()
                     local op = round(ctx, { { id = "call-ui", registry_id = ui_action, args = { selector = "#x" } } })
                     op.ui_action_runtime = { session_id = ctx.session_id, host_instance_id = "host-1",
                         delivery_handle = "handle-1", agent_actions_authorized = true, expires_at = base + ttl }
+                    ctx.turn_state.ui_action_runtime = { attention_snapshot = { browser = true, conn_pid = "conn-1", groups = {
+                        reads = { available = true }, ui_actions = { available = true },
+                        visual_capture = { available = true }, context_control = { available = true },
+                    } } }
                     assert(message_handlers.process_tools(ctx, op))
                     test.is_true(op.caller.launches["call-ui"], "TTL " .. ttl .. ": the call runs")
                 end

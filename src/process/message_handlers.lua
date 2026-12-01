@@ -21,6 +21,7 @@ local activation = require("activation")
 local approval_gate = require("approval_gate")
 local approval_recovery = require("approval_recovery")
 local tool_meta = require("tool_meta")
+local attention_availability = require("attention_availability")
 local details_policy = require("details_policy")
 local details_timing = require("details_timing")
 local details_stream = require("details_stream")
@@ -1659,12 +1660,15 @@ function message_handlers.agent_step(ctx, op)
         if op.from_user and state.message_id == op.message_id then idle_seconds = state.idle_seconds end
         state.idle_seconds = nil
     end
-    if not state or state.active == false or (op.from_user and state.message_id ~= op.message_id) then
+    local fresh_turn = not state or state.active == false or (op.from_user and state.message_id ~= op.message_id)
+    if fresh_turn then
         state = begin_turn(ctx, op.message_id)
     end
     if op.from_user then state.request_id = op.request_id end
     -- Steered input continues the same turn, so it keeps the turn's Host binding.
-    state.ui_action_runtime = op.ui_action_runtime
+    if op.from_user then state.ui_action_runtime = op.ui_action_runtime
+    elseif fresh_turn then state.ui_action_runtime = nil end
+    op.ui_action_runtime = state.ui_action_runtime
     state.steps = state.steps + 1
     local max_steps, max_repeats = loop_limits(ctx, agent)
     if max_steps > 0 and state.steps > max_steps then
@@ -1693,6 +1697,7 @@ function message_handlers.agent_step(ctx, op)
     end
     local lifecycle_agent = agent
     agent = activation.bind(ctx, agent)
+    agent = attention_availability.bind(ctx, agent)
     ctx.current_agent = agent
 
     if handed_off then
@@ -1809,6 +1814,16 @@ function message_handlers.agent_step(ctx, op)
         builder:add_system(turn_note, metadata)
     end
     append_notes(builder, step_notes)
+    local attention_snapshot = attention_availability.snapshot(ctx)
+    local announced, announce_err = attention_availability.announce(ctx, lifecycle_agent,
+        (op.from_user == true and not handed_off) or attention_snapshot.dirty == true)
+    if not announced then return nil, announce_err end
+    agent = attention_availability.bind(ctx, agent)
+    ctx.current_agent = agent
+    if attention_availability.has_tools(lifecycle_agent) then
+        local note = attention_availability.note(attention_snapshot.groups)
+        if note then builder:add_system(note) end
+    end
     ctx.upstream:response_beginning(response_id, op.message_id)
 
     local runtime_options = {
@@ -1891,6 +1906,10 @@ function message_handlers.agent_step(ctx, op)
                 end
                 if not replacement then return nil, build_err end
                 append_notes(replacement, step_notes)
+                if attention_availability.has_tools(lifecycle_agent) then
+                    local note = attention_availability.note(attention_availability.snapshot(ctx).groups)
+                    if note then replacement:add_system(note) end
+                end
                 return replacement
             end,
         }
@@ -1912,6 +1931,8 @@ function message_handlers.agent_step(ctx, op)
     local filtered_target, close_stream, stream_err = details_stream.open(runtime_options.stream_target, response_id)
     if stream_err then return nil, stream_err end
     runtime_options.stream_target = filtered_target
+    agent = attention_availability.bind(ctx, agent)
+    ctx.current_agent = agent
     local stepped, result, exec_err, exec_details = pcall(agent.step, agent, builder, runtime_options)
     close_stream()
     if not stepped then error(result) end
@@ -2349,10 +2370,14 @@ function message_handlers.agent_step(ctx, op)
 end
 
 message_handlers._resolve_tool_runtime_context = function(context: AttentionToolContext, operation: any, tool_call: any, call_id: string?): (table?, string?)
+    if not attention_availability.allowed(context, tool_call.registry_id, tool_call.meta) then
+        return nil, "Attention tool unavailable for this turn"
+    end
     local active = current_agent(context)
     local expected_agent = type(operation.agent) == "table" and operation.agent.id
         or context.config and context.config.agent_id
     local tool_id = tostring(tool_call.registry_id)
+    if not attention_availability.TOOLS[tool_id] and tool_id ~= "wippy.agent.tools:attention_inspect" then return {}, nil end
     if not active or active.id ~= expected_agent then
         return nil, "Attention authority requires the current effective agent"
     end
@@ -2713,6 +2738,18 @@ function message_handlers.process_tools(ctx, op)
         end
     end
 
+    local available_tools, unavailable_calls = {}, {}
+    for call_id, tool_call in pairs(run_tools or {}) do
+        if not attention_availability.allowed(ctx, tool_call.registry_id, tool_call.meta) then
+            local refused = {}
+            for key, value in pairs(tool_call) do refused[key] = value end
+            refused.valid, refused.error = false, "Tool unavailable for this turn"
+            unavailable_calls[call_id] = true
+            available_tools[call_id] = refused
+        else available_tools[call_id] = tool_call end
+    end
+    run_tools = available_tools
+
     for call_id, tool_call in pairs(run_tools or {}) do
         if tool_call.valid and (not ctx.config.delegation_func_id
             or tool_call.registry_id ~= ctx.config.delegation_func_id)
@@ -2791,6 +2828,9 @@ function message_handlers.process_tools(ctx, op)
             results[call_id] = result_data
         end
 
+        if unavailable_calls[call_id] then
+            result_data.outcome, result_data.error = "unavailable", "Tool unavailable for this turn"
+        end
         local message_id = result_data.tool_call.message_id
         local is_delegation = ctx.config.delegation_func_id
             and result_data.tool_call.registry_id == ctx.config.delegation_func_id

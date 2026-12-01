@@ -1,0 +1,16 @@
+{
+  "steps": [
+    { "event": "connect", "connection": "conn-1", "user_id": "user-1", "session_id": "session-1", "host_instance_id": "host-1" },
+    { "event": "message", "connection": "conn-1", "request_id": "message-1", "turn_id": "turn-1", "queued": true, "agent_actions_enabled": true, "availability_fixture": "malformed_wrong_type.json" },
+    { "event": "live_command", "connection": "conn-1", "request_id": "valid-replacement", "availability_fixture": "declaration_full.json" },
+    { "event": "activate", "turn_id": "turn-1" }
+  ],
+  "expect": {
+    "command_responses": [ { "request_id": "valid-replacement", "success": true } ],
+    "snapshots": [
+      { "turn_id": "turn-1", "connection": "conn-1", "surface_id": "host-chat-1", "revision": 1, "groups": { "reads": { "available": true }, "ui_actions": { "available": true }, "visual_capture": { "available": true }, "context_control": { "available": true } } }
+    ],
+    "activation_reason": null,
+    "broker_authorization": { "ui_actions": true, "visual_capture": true }
+  }
+}

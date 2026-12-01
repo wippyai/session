@@ -83,6 +83,18 @@ local function tool(args)
     return { ok = true, n = n }
 end
 
+local function own_ui(args)
+    local run = ctx.get("agent_run")
+    local session_id = run.host.session_id
+    local reply = state():get("reply:" .. session_id)
+    local answer = process.listen("own_ui_answer")
+    process.send(reply, "approval:own_ui", { session_id = session_id, pid = process.pid() })
+    local result = channel.select({ answer:case_receive(), time.after("10s"):case_receive() })
+    process.unlisten(answer)
+    assert(result.channel == answer, "Own UI answer timed out")
+    return tool(args)
+end
+
 -- A client connection: it only exists, so the plugin can monitor it, until
 -- it gets `approval:close` or is terminated (at most 300 s). It forwards what
 -- it receives to `args.forward_to`.
@@ -101,4 +113,4 @@ local function connection(args)
     end
 end
 
-return { generate = generate, status = status, tool = tool, connection = connection }
+return { generate = generate, status = status, tool = tool, own_ui = own_ui, connection = connection }

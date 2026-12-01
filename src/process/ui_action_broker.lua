@@ -1,4 +1,5 @@
 local context_attachments = require("context_attachments")
+local availability = require("attention_availability")
 local ui_action_broker = {}
 ui_action_broker.__index = ui_action_broker
 
@@ -663,7 +664,7 @@ function ui_action_broker:_make_result(action, status, reason)
     }
 end
 
-function ui_action_broker:_finish(action, result)
+function ui_action_broker:_complete(action, result)
     local pending_key = action.pending_key or action.session_id
     if self.pending[pending_key] ~= action then
         return false
@@ -686,11 +687,25 @@ function ui_action_broker:_finish(action, result)
     self.completed[action.action_id] = completed
     self.requests[request_key(action.delivery_handle, action.session_id, action.request_id)] = completed
     self:_unmonitor(action.waiter_pid)
+    return true, nil
+end
+
+function ui_action_broker:_finish(action, result)
+    local pending_key = action.pending_key or action.session_id
+    if self.pending[pending_key] ~= action then return false end
+    if action.terminal then return false, "UI action already settling" end
+    action.terminal = result
     local sent, send_err = self.deps.send(action.waiter_pid, action.reply_topic, result)
     if sent == false or sent == nil and send_err ~= nil then
-        return false, send_err or "UI action result delivery failed"
+        if self.deps.warn then self.deps.warn(action) end
+        sent, send_err = self.deps.send(action.waiter_pid, action.reply_topic, result)
+        if sent == false or sent == nil and send_err ~= nil then
+            -- Retain the claimed result until delivery or confirmed receiver death.
+            local dead = self.deps.terminate_receiver and self.deps.terminate_receiver(action.waiter_pid)
+            if not dead then return false, send_err or "UI action result delivery failed" end
+        end
     end
-    return true, nil
+    return self:_complete(action, result)
 end
 
 function ui_action_broker:_cache_rejection(action, result)
@@ -804,6 +819,7 @@ function ui_action_broker:bind_turn(fields)
         host_instance_id = fields.host_instance_id,
         turn_request_id = fields.request_id,
         agent_actions_authorized = fields.agent_actions_enabled,
+        attention_snapshot = fields.attention_snapshot,
         expires_at = now + self.ttl_seconds,
     }
     local monitored, monitor_err = self:_monitor(fields.conn_pid)
@@ -844,6 +860,17 @@ function ui_action_broker:request(waiter_pid, request)
     end
     if request.session_id ~= binding.session_id or request.host_instance_id ~= binding.host_instance_id then
         return self:_reject_unbound_request(waiter_pid, request, "unauthorized tool request")
+    end
+    if binding.attention_snapshot and binding.expires_at <= self.deps.now() then
+        local groups = availability.off("disconnected")
+        self:force_loss(binding.session_id, binding.conn_pid, groups)
+        if self.deps.on_loss then self.deps.on_loss(binding.session_id, binding.conn_pid, groups) end
+        self:_remove_binding(binding.session_id)
+        return self:_reject_unbound_request(waiter_pid, request, "disconnected")
+    end
+    local group = availability.TOOLS[request.registry_id]
+    if binding.attention_snapshot and not binding.attention_snapshot.groups[group].available then
+        return self:_reject_unbound_request(waiter_pid, request, binding.attention_snapshot.groups[group].reason)
     end
     if mode ~= "inspect" and not binding.agent_actions_authorized then
         return self:_reject_unbound_request(waiter_pid, request, "interactive actions are not authorized for this turn")
@@ -1035,6 +1062,7 @@ function ui_action_broker:result(sender_pid, conn_pid, session_id, result)
     end
 
     local action = self.pending[session_id .. "\0" .. checked.in_reply_to_action_id] or self.pending[session_id]
+    if action and action.terminal then return true, "duplicate" end
     if not action then
         return false, "no pending UI action"
     end
@@ -1124,6 +1152,29 @@ function ui_action_broker:cancel_session(session_id, status, reason)
     self:_remove_binding(session_id)
 end
 
+function ui_action_broker:force_loss(session_id, conn_pid, groups)
+    local binding = self.bindings[session_id]
+    if not binding or binding.conn_pid ~= conn_pid then return false end
+    if binding.attention_snapshot then availability.reduce(binding.attention_snapshot, conn_pid, groups) end
+    local actions = {}
+    for _, action in pairs(self.pending) do
+        local state = groups[availability.TOOLS[action.registry_id]]
+        if action.session_id == session_id and action.conn_pid == conn_pid and state and not state.available
+            and availability.FORCED[state.reason] then actions[#actions + 1] = { action = action, reason = state.reason } end
+    end
+    local complete = true
+    for _, item in ipairs(actions) do
+        local action = item.action
+        if not action.terminal then
+            local settled = self:_finish(action, self:_make_result(action, "unavailable", item.reason))
+            if not settled then complete = false end
+        else
+            complete = false
+        end
+    end
+    return complete
+end
+
 function ui_action_broker:handle_exit(pid)
     local session_exits = {}
     for session_id, binding in pairs(self.bindings) do
@@ -1139,7 +1190,9 @@ function ui_action_broker:handle_exit(pid)
 
     for _, action in pairs(self.pending) do
         if action.waiter_pid == pid then
-            self:_finish(action, self:_make_result(action, "cancelled", "tool process exited"))
+            if action.terminal then
+                self:_complete(action, action.terminal)
+            else self:_finish(action, self:_make_result(action, "cancelled", "tool process exited")) end
         end
     end
 end
@@ -1152,12 +1205,23 @@ function ui_action_broker:handle_disconnect(pid)
         end
     end
     for _, session_id in ipairs(disconnected_sessions) do
-        self:cancel_session(session_id, "disconnected", "UI action route disconnected")
+        self:force_loss(session_id, pid, availability.off("disconnected"))
+        self:_remove_binding(session_id)
     end
 end
 
 function ui_action_broker:expire()
     local now = self.deps.now()
+    local lost = {}
+    for session_id, binding in pairs(self.bindings) do
+        if binding.attention_snapshot and binding.expires_at <= now then lost[#lost + 1] = session_id end
+    end
+    for _, session_id in ipairs(lost) do
+        local binding, groups = self.bindings[session_id], availability.off("disconnected")
+        self:force_loss(session_id, binding.conn_pid, groups)
+        if self.deps.on_loss then self.deps.on_loss(session_id, binding.conn_pid, groups) end
+        self:_remove_binding(session_id)
+    end
     for _, action in pairs(self.pending) do
         if action.expires_at <= now then
             self:_finish(action, self:_make_result(action, "expired", "UI action expired"))
@@ -1170,6 +1234,10 @@ function ui_action_broker:expire()
         end
     end
     for _, session_id in ipairs(expired_bindings) do
+        local binding = self.bindings[session_id]
+        local groups = availability.off("disconnected")
+        self:force_loss(session_id, binding.conn_pid, groups)
+        if self.deps.on_loss then self.deps.on_loss(session_id, binding.conn_pid, groups) end
         self:_remove_binding(session_id)
     end
     for action_id, completed in pairs(self.completed) do

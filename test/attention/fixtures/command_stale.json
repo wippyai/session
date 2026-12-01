@@ -1,0 +1,26 @@
+{
+  "type": "session_command",
+  "session_id": "session-1",
+  "request_id": "availability-request-stale",
+  "data": {
+    "command": "attention_availability",
+    "availability": {
+      "surface_id": "host-chat-1",
+      "revision": 1,
+      "groups": {
+        "reads": {
+          "available": true
+        },
+        "ui_actions": {
+          "available": true
+        },
+        "visual_capture": {
+          "available": true
+        },
+        "context_control": {
+          "available": true
+        }
+      }
+    }
+  }
+}
