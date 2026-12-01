@@ -493,6 +493,16 @@ local function define_tests()
             test.is_nil((json.encode(projection.event("function_error", row, config)):find("SECRET%-FAILURE")))
         end)
 
+        it("sends no error text in the live event of a call that did not run for an approval reason", function()
+            local row, config = stored("call_not_approved_full", fixture("call_not_approved_full"))
+            row.metadata.result = { executed = false, reason = "expired",
+                instruction = "The tool did not run, because no decision arrived in time." }
+            local live = projection.event("function_error", row, config)
+            test.not_nil(live)
+            test.eq(live.outcome, "not_approved")
+            test.is_nil(live.error)
+        end)
+
         it("omits decided arguments but rebuilds the summary", function()
             local row, config = stored("call_not_approved_summary", fixture("call_not_approved_summary"))
             local display = projection.row(row, config).metadata.approval.display

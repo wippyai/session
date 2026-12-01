@@ -263,7 +263,11 @@ function projection.event(kind: string, row: any, config: any): any
         details = value.details, outcome = value.metadata.outcome,
         duration_ms = value.metadata.duration_ms, details_revision = value.details_revision,
         approval = value.metadata.approval }
-    if kind == "function_error" and value.details.error.availability == "available" then
+    -- A call that did not run for an approval reason has no tool error: its
+    -- stored result is the Session's instruction to the model. Clients take
+    -- the reason from the approval record and word it themselves.
+    if kind == "function_error" and value.metadata.outcome ~= "not_approved"
+        and value.details.error.availability == "available" then
         if value.details.error.level == "summary" then payload.error = "The tool failed"
         elseif value.details.error.level == "full" then
             local failure = value.metadata.result
