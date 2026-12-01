@@ -74,8 +74,9 @@ The tool stays blocked for the rest of the turn, even with changed arguments.
 A second attempt ends the turn after the other calls in that step settle.
 The user sees only `I could not complete this request.`
 
-Startup scans registered tools once per Session process start and never fails
-startup for a private approval conflict. ERROR logs use these exact messages:
+A node-level service (private_tools_scan) scans the registered tools once per
+node start, not once per session. A conflict never fails the start; a scan that
+cannot read the registry logs a warning. ERROR logs use these exact messages:
 
 > Private tool needs approval, so it will not run. A private tool cannot show an approval card. Fix one of: remove its approval requirement (and use require: marked or all on the agent), or remove private: true and hide its content with display levels.
 

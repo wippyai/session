@@ -18,7 +18,6 @@ local input_policy = require("input_policy")
 local wake = require("wake")
 local approval_repo = require("approval_repo")
 local approval_gate = require("approval_gate")
-local private_tools = require("private_tools")
 local approval_commands = require("approval_commands")
 local activation = require("activation")
 local approval_projection = require("approval_projection")
@@ -635,7 +634,6 @@ local function run(args: SessionArgs)
         local config = (live_context and live_context.config) or session_config
         return type(config) == "table" and config.tool_approval ~= nil
     end
-    private_tools.startup()
     local session_upstream = upstream.new(args.session_id, args.conn_pid, args.parent_pid)
     local hooks = recovery_hooks(args.session_id, session_reader, protected, session_upstream)
 

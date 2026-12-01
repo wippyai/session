@@ -98,12 +98,27 @@ function private_tools.bind(ctx: any, agent: any, effective: any): any
     return bound
 end
 
-function private_tools.startup()
-    for _, entry in ipairs((private_tools._find or registry.find)({ ["meta.type"] = "tool" }) or {}) do
+-- Scans the registered tools once and logs each private tool that needs
+-- approval. The node-level service private_tools_scan calls it once per node
+-- start. Returns the number of conflicts and the number of tools scanned, or
+-- nil and the read error, which it also logs: a failed scan never passes for a
+-- clean one.
+function private_tools.startup(): (number?, string?, number?)
+    local entries, err = (private_tools._find or registry.find)({ ["meta.type"] = "tool" })
+    if err or type(entries) ~= "table" then
+        local reason = tostring(err or "registry returned no tool list")
+        ;(private_tools._logger or logger):warn("private tool scan could not read the registry",
+            { phase = "startup", error = reason })
+        return nil, reason
+    end
+    local conflicts = 0
+    for _, entry in ipairs(entries) do
         if tool_meta.private("function", nil, entry.meta) and tool_meta.read(entry.meta).required then
+            conflicts = conflicts + 1
             private_tools.log("startup", private_tools.REQUIRED, nil, entry.id, nil, nil)
         end
     end
+    return conflicts, nil, #entries
 end
 
 function private_tools.reset_logs()
