@@ -9,6 +9,7 @@ local projection = require("projection")
 local preview = require("preview")
 local timing = require("timing")
 local stream = require("stream")
+local tool_meta = require("tool_meta")
 local consts = require("consts")
 local capabilities = require("capabilities")
 local session_messages = require("session_messages")
@@ -491,6 +492,34 @@ local function define_tests()
             local out = projection.row(row, config)
             test.is_nil((json.encode(out):find("SECRET%-FAILURE")))
             test.is_nil((json.encode(projection.event("function_error", row, config)):find("SECRET%-FAILURE")))
+        end)
+
+        it("reads a tool's privacy once per history request for rows that share the tool", function()
+            local saved_schema, saved_get = tool_meta._schema, tool_meta._registry_get
+            local schema_calls, registry_calls = 0, 0
+            tool_meta._schema = function() schema_calls = schema_calls + 1; return nil end
+            tool_meta._registry_get = function()
+                registry_calls = registry_calls + 1
+                return { id = "app.tools:lookup_invoice", meta = { type = "tool" } }
+            end
+            local rows = {}
+            for index = 1, 10 do
+                rows[index] = { message_id = "m" .. index, session_id = "s1", type = "function",
+                    date = "2026-11-25T10:15:00Z", data = "{}",
+                    metadata = { call_id = "c" .. index, function_name = "lookup_invoice",
+                        registry_id = "app.tools:lookup_invoice", status = "success", result = "ok" } }
+            end
+            local ok, out = pcall(projection.rows, rows, { details_revision = 1, call_details = {} })
+            tool_meta._schema, tool_meta._registry_get = saved_schema, saved_get
+            assert(ok, out)
+            test.eq(#out, 10)
+            test.eq(schema_calls, 1)
+            test.eq(registry_calls, 1)
+            -- A row whose own metadata is private is never taken from the cache.
+            rows[11] = { message_id = "m11", session_id = "s1", type = "function", date = "2026-11-25T10:15:00Z",
+                data = "{}", metadata = { call_id = "c11", function_name = "lookup_invoice",
+                    registry_id = "app.tools:lookup_invoice", status = "success", result = "ok", private = true } }
+            test.eq(#projection.rows(rows, { details_revision = 1, call_details = {} }), 10)
         end)
 
         it("sends no error text in the live event of a call that did not run for an approval reason", function()

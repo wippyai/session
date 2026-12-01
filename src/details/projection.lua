@@ -45,10 +45,19 @@ local function decode_arguments(data: any): (any, boolean)
     return data, data ~= nil
 end
 
-function projection.private(row: any, meta: any): boolean
+-- `memo` (optional, one history request) caches the registry and schema part
+-- of the answer per tool. For a plain function row whose own metadata is not
+-- private, that part is the whole answer, so rows that share a tool look it
+-- up once per request. Dispatch never passes a memo and reads fresh metadata.
+function projection.private(row: any, meta: any, memo: any?): boolean
     if row.type ~= "private_function" and row.type ~= "function" and row.type ~= "delegation" then return false end
-    local entry = policy.tool(meta.registry_id)
-    return tool_meta.private(row.type, meta.registry_id, meta, entry.meta)
+    local id = meta.registry_id
+    local cacheable = memo ~= nil and row.type == "function" and meta.private ~= true and type(id) == "string"
+    if cacheable and memo[id] ~= nil then return memo[id] end
+    local entry = policy.tool(id)
+    local value = tool_meta.private(row.type, id, meta, entry.meta)
+    if cacheable then memo[id] = value end
+    return value
 end
 
 function projection.visible(row: any): boolean
@@ -148,9 +157,9 @@ function projection.approval(record: any, arguments: any, captured: boolean, lev
     return out
 end
 
-function projection.row(row: any, config: any, private_names: any): any
+function projection.row(row: any, config: any, private_names: any, memo: any?): any
     local meta = projection.metadata(row)
-    local private = projection.private(row, meta)
+    local private = projection.private(row, meta, memo)
     if private then return nil end
     config = type(config) == "table" and config or {}
     local out = select_keys(row, { "message_id", "session_id", "type", "date", "data", "request_id" })
@@ -213,16 +222,16 @@ function projection.row(row: any, config: any, private_names: any): any
 end
 
 function projection.rows(rows: any, config: any): any
-    local names, out = {}, {}
+    local names, out, memo = {}, {}, {}
     for _, row in ipairs(rows or {}) do
         local meta = projection.metadata(row)
-        if projection.private(row, meta) then
+        if projection.private(row, meta, memo) then
             if meta.function_name then names[meta.function_name] = true end
             if meta.registry_id then names[meta.registry_id] = true end
         end
     end
     for _, row in ipairs(rows or {}) do
-        local value = projection.row(row, config, names)
+        local value = projection.row(row, config, names, memo)
         if value then out[#out + 1] = value end
     end
     return out

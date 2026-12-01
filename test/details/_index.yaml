@@ -55,6 +55,7 @@ entries:
       projection: wippy.session.details:projection
       timing: wippy.session.details:timing
       stream: wippy.session.details:stream
+      tool_meta: wippy.session.approval:tool_meta
       consts: wippy.session:consts
       capabilities: wippy.session.api:get_capabilities
       session_messages: wippy.session.api:session_messages
