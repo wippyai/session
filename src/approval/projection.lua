@@ -27,6 +27,10 @@ end
 -- because that is what the grant lets run.
 function projection.grant(grant: any): any
     if type(grant) ~= "table" then return nil end
+    if not grant.target_agent_id and tool_meta.private("function", grant.registry_id) then return nil end
+    for _, tool in ipairs(grant.manifest or {}) do
+        if tool_meta.private(tool.target_agent_id and "delegation" or "function", tool.registry_id) then return nil end
+    end
     local title = nil
     local titled = grant.target_agent_id or grant.registry_id
     if type(titled) == "string" and titled ~= "" then

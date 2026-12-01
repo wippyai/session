@@ -342,6 +342,14 @@ function approval_repo.list_by_batch(conn: any, session_id: string, batch_id: st
     end)
 end
 
+-- Includes orphan requests whose batch or call row is no longer present.
+function approval_repo.list_pending(conn: any, session_id: string)
+    return with_connection(conn, function(c)
+        return list_approvals(c, { sql.builder.expr("session_id = ?", session_id),
+            sql.builder.expr("state = ?", STATE.PENDING) })
+    end)
+end
+
 -- The batches of the turn `turn_id` (every turn of the session when nil) on
 -- `conn`, optionally only those in `states`, in creation order.
 local function turn_batches(conn: any, session_id: string, turn_id: string?, states: {string}?): ({any}?, string?)

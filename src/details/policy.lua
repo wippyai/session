@@ -4,6 +4,7 @@ local registry = require("registry")
 local agent_registry = require("agent_registry")
 local tools = require("tools")
 local logger = require("logger"):named("session.details")
+local tool_meta = require("tool_meta")
 
 local policy: any = { PARTS = { "arguments", "result", "error", "timing" }, TRAIT_ID = "wippy.session.traits:call_details" }
 local rank = { none = 0, summary = 1, full = 2 }
@@ -40,7 +41,7 @@ function policy.private_name(name: string): boolean
     local entries = registry.find({ ["meta.type"] = "tool" }) or {}
     for _, entry in ipairs(entries) do
         local meta = entry.meta or {}
-        if meta.private == true and matches_name(entry, name) then return true end
+        if tool_meta.private("function", entry.id, meta) and matches_name(entry, name) then return true end
     end
     return false
 end
@@ -52,7 +53,7 @@ function policy.public_name(name: string): boolean
     for _, entry in ipairs(registry.find({ ["meta.type"] = "tool" }) or {}) do
         local meta = entry.meta or {}
         if matches_name(entry, name) then
-            if meta.private == true then return false end
+            if tool_meta.private("function", entry.id, meta) then return false end
             found = true
         end
     end
@@ -62,10 +63,18 @@ end
 -- A bulk offer cannot disclose private tool identities on another card.
 function policy.private_scope(scope: any, private_names: any?): boolean
     if type(scope) ~= "table" or type(scope.tools) ~= "table" then return true end
+    if scope.scope ~= "tool" and scope.scope ~= "batch" and scope.scope ~= "session" then return true end
+    if #scope.tools == 0 or type(scope.covered) ~= "table" or #scope.covered == 0
+        or scope.covered_count ~= #scope.covered then return true end
+    for _, call in ipairs(scope.covered) do
+        if type(call) ~= "table" or type(call.approval_id) ~= "string" then return true end
+    end
     for _, tool in ipairs(scope.tools) do
+        if type(tool) ~= "table" or type(tool.registry_id) ~= "string" or tool.registry_id == ""
+            or type(tool.fingerprint) ~= "string" then return true end
         local entry = policy.tool(tool.registry_id)
         if (private_names and private_names[tool.registry_id])
-            or (type(entry.meta) == "table" and entry.meta.private == true) then return true end
+            or tool_meta.private(tool.target_agent_id and "delegation" or "function", tool.registry_id, entry.meta) then return true end
     end
     return false
 end

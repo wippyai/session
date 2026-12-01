@@ -227,7 +227,7 @@ function session_upstream:send_message_update(message_id, type, payload)
         message[k] = v
     end
 
-    self:_send_message(topic, message)
+    return self:_send_message(topic, message)
 end
 
 -- Send message to appropriate recipients. Returns true, or nil and an error

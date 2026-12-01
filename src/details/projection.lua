@@ -3,6 +3,7 @@ local time = require("time")
 local policy = require("policy")
 local masks = require("masks")
 local preview = require("preview")
+local tool_meta = require("tool_meta")
 
 local projection: any = {}
 local NULL = json.null
@@ -45,16 +46,14 @@ local function decode_arguments(data: any): (any, boolean)
 end
 
 function projection.private(row: any, meta: any): boolean
-    if row.type == "private_function" then return true end
-    if row.type ~= "function" and row.type ~= "delegation" then return false end
+    if row.type ~= "private_function" and row.type ~= "function" and row.type ~= "delegation" then return false end
     local entry = policy.tool(meta.registry_id)
-    return type(entry.meta) == "table" and entry.meta.private == true
+    return tool_meta.private(row.type, meta.registry_id, meta, entry.meta)
 end
 
--- Only a private call's own approval record is a public exception.
 function projection.visible(row: any): boolean
     local meta = projection.metadata(row)
-    return not projection.private(row, meta) or type(meta.approval) == "table"
+    return not projection.private(row, meta)
 end
 
 local function descriptor(level: string, capture: string, value: any, paths: any, part: string): (any, any)
@@ -118,6 +117,8 @@ function projection.approval(record: any, arguments: any, captured: boolean, lev
     out.display = select_keys(display, DISPLAY_KEYS)
     local hidden_scope = policy.private_scope(display.approve_all_scope, private_names)
     if hidden_scope and type(out.offered) == "table" and type(out.offered.approve_all) == "table" then
+        require("logger"):named("session.details"):warn("stored approval disclosure was rejected",
+            { approval_id = record.approval_id, session_id = record.session_id, reason = "private_or_malformed_scope" })
         local choices = {}
         for _, choice in ipairs(out.offered.decisions or {}) do
             if choice ~= "approve_all" then choices[#choices + 1] = choice end
@@ -150,7 +151,7 @@ end
 function projection.row(row: any, config: any, private_names: any): any
     local meta = projection.metadata(row)
     local private = projection.private(row, meta)
-    if private and type(meta.approval) ~= "table" then return nil end
+    if private then return nil end
     config = type(config) == "table" and config or {}
     local out = select_keys(row, { "message_id", "session_id", "type", "date", "data", "request_id" })
     out.details_revision = policy.revision(config)
@@ -253,7 +254,7 @@ end
 
 function projection.event(kind: string, row: any, config: any): any
     local meta = projection.metadata(row)
-    -- Private approvals have their own tool_approval channel, never function_*.
+    -- Private calls have no client channel.
     if projection.private(row, meta) then return nil end
     local value = projection.row(row, config)
     if not value or not value.details then return nil end

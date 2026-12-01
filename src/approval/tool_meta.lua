@@ -15,13 +15,36 @@
 -- `approval: true` marks the tool and `approval: false` does not.
 -- The field does nothing unless the session is protected (the gate decides).
 local registry = require("registry")
+local tools = require("tools")
 
 local tool_meta = {}
 
 -- Test seam: replaces registry.get.
 tool_meta._registry_get = nil :: any
+tool_meta._schema = nil :: any
+
+function tool_meta.schema(id: any): any
+    if type(id) ~= "string" or id == "" then return nil end
+    return (tool_meta._schema or tools.get_tool_schema)(id)
+end
 
 tool_meta.SHORT_REQUIRED = "required"
+
+-- One privacy rule for dispatch, storage and every client projection.
+-- Delegation describes an agent handoff, never a private tool call.
+function tool_meta.private(row_type: any, id: any, ...): boolean
+    if row_type == "delegation" then return false end
+    if row_type == "private_function" then return true end
+    local entry = tool_meta.entry(id)
+    if type(entry) == "table" and type(entry.meta) == "table" and entry.meta.private == true then return true end
+    local schema = tool_meta.schema(id)
+    if type(schema) == "table" and type(schema.meta) == "table" and schema.meta.private == true then return true end
+    for index = 1, select("#", ...) do
+        local meta = select(index, ...)
+        if type(meta) == "table" and meta.private == true then return true end
+    end
+    return false
+end
 
 local KNOWN_KEYS = { required = true, approve_all = true }
 

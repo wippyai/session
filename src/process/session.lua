@@ -18,6 +18,7 @@ local input_policy = require("input_policy")
 local wake = require("wake")
 local approval_repo = require("approval_repo")
 local approval_gate = require("approval_gate")
+local private_tools = require("private_tools")
 local approval_commands = require("approval_commands")
 local activation = require("activation")
 local approval_projection = require("approval_projection")
@@ -634,6 +635,7 @@ local function run(args: SessionArgs)
         local config = (live_context and live_context.config) or session_config
         return type(config) == "table" and config.tool_approval ~= nil
     end
+    private_tools.startup()
     local session_upstream = upstream.new(args.session_id, args.conn_pid, args.parent_pid)
     local hooks = recovery_hooks(args.session_id, session_reader, protected, session_upstream)
 
@@ -751,7 +753,7 @@ local function run(args: SessionArgs)
         if context.config.agent_id and context.config.agent_id ~= "" then
             local agent, load_err = agent_ctx:load_agent(context.config.agent_id, { model = context.config.model })
             if not agent then return nil, load_err end
-            context.current_agent = agent
+            context.current_agent = activation.bind(context, agent)
         end
         return context.current_agent
     end
@@ -1053,6 +1055,9 @@ local function run(args: SessionArgs)
         if not result.ok then
             break
         end
+
+        -- Recovery sends that failed stay queued until an ingress wake retries them.
+        if session_upstream.approval_recovery_pending then approval_recovery.publish(session_upstream, {}, nil) end
 
         if result.channel == policy_requests then
             local request: any = (result.value :: any)

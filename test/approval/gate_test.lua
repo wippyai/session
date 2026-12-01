@@ -184,7 +184,7 @@ local function define_tests()
             test.eq(count("session_tool_approvals", ctx.session_id), 0)
         end)
 
-        it("require all: every call asks, including private and delegation calls, each with an event", function()
+        it("require all asks only public and delegation calls and never publishes private peers", function()
             local ctx, captured = new_ctx({ live = 1, policy = { require = "all" } })
             local op, batch = round(ctx, {
                 { id = "call-1", registry_id = PLAIN, name = "lookup_customer", args = { customer_id = "c_1" } },
@@ -201,17 +201,17 @@ local function define_tests()
                 if update.payload.approval.state == "pending" then pending[update.id] = update.payload end
             end
             test.eq(pending["call-1"].row_type, "function")
-            test.eq(pending["call-2"].row_type, "private_function")
+            test.is_nil(pending["call-2"])
             test.eq(pending["call-3"].row_type, "delegation")
             test.eq(pending["call-3"].approval.display.target_agent, "Billing agent")
             local records = records_by_call(ctx.session_id, batch.batch_id)
             test.eq(records["call-3"].target_agent_id, TARGET)
-            for _, call_id in ipairs({ "call-1", "call-2", "call-3" }) do
+            test.is_nil(records["call-2"])
+            for _, call_id in ipairs({ "call-1", "call-3" }) do
                 test.eq(records[call_id].state, "interrupted", call_id)
                 test.eq(records[call_id].disposition, "not_run", call_id)
             end
-            -- Not-run settlements reach private and delegation calls too.
-            test.eq(#updates_of(captured, consts.UPSTREAM_TYPES.FUNCTION_ERROR), 3)
+            test.eq(#updates_of(captured, consts.UPSTREAM_TYPES.FUNCTION_ERROR), 2)
         end)
 
         it("runs a call a grant allows only through the release transaction, with an audit record", function()
@@ -581,16 +581,16 @@ local function define_tests()
         end)
 
         it("stores the grant suspensions of the evaluation when the batch was already closed", function()
-            local ctx = new_ctx({ live = 1, policy = { agent_opted_in = false } })
-            local grant = create_tool_grant(ctx, GRANTED)
+            local ctx = new_ctx({ live = 1, policy = { approve_all = "off" } })
+            local grant = create_tool_grant(ctx, MARKED)
             assert(ctx.writer:add_message(consts.MSG_TYPE.USER, "Use c_10 instead", { input = { state = "pending" } }))
-            local op, batch = round(ctx, { { id = "call-1", registry_id = GRANTED, args = { invoice = 7 } } })
+            local op, batch = round(ctx, { { id = "call-1", registry_id = MARKED, args = { invoice = 7 } } })
             test.eq(batch.state, "closed")
             assert(message_handlers.process_tools(ctx, op))
             test.eq(launches(op.caller), 0)
             local stored = assert(approval_repo.get_grant(nil, grant.grant_id))
             test.eq(stored.status, "suspended")
-            test.eq(stored.suspension_reason, "agent_without_trait")
+            test.eq(stored.suspension_reason, "mode_not_permitted")
         end)
 
         it("runs a grant-backed UI action released before its binding expires, also with a short lifetime", function()

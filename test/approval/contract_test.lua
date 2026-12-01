@@ -280,16 +280,15 @@ local function define_tests()
             check(reply_to(sent, revoke_id), "command_response_revoke.json")
         end)
 
-        it("matches the grant audit event of a private call and the session notices", function()
+        it("hides legacy private grant audits and matches the session notices", function()
             local ctx, sent = wired_ctx({ live = 1, policy = { require = "all", approve_all = "tool" } })
             fx.create_tool_grant(ctx, PRIVATE)
             local op = fx.round(ctx, { { id = "call-p", registry_id = PRIVATE, name = "lookup_customer",
                 type = consts.MSG_TYPE.PRIVATE_FUNCTION, args = { customer_id = "c_1042" } } })
             local _, err = message_handlers.process_tools(ctx, op)
             test.is_nil(err)
-            check(find(sent, function(m) return m.type == "tool_approval" and m.call_id == "call-p" end),
-                "tool_approval_event_grant.json", { opaque = { "approval.display.arguments" },
-                    optional = { "approval.display.summary", "approval.display.cut", "approval.display.numbers" } })
+            test.is_nil(find(sent, function(m) return m.call_id == "call-p" end))
+            test.is_true(op.caller.launches["call-p"])
 
             local never, never_sent = wired_ctx({ policy = { require = "all" } })
             local never_op = fx.round(never, { { id = "call-x", registry_id = MARKED, args = {} } })

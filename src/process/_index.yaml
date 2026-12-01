@@ -195,6 +195,7 @@ entries:
       activation: wippy.session.approval:activation
       approval_gate: wippy.session.approval:gate
       approval_recovery: wippy.session.approval:recovery
+      tool_meta: wippy.session.approval:tool_meta
 
   - name: input_policy
     kind: library.lua
@@ -280,6 +281,7 @@ entries:
       approval_gate: wippy.session.approval:gate
       approval_commands: wippy.session.approval:commands
       approval_projection: wippy.session.approval:projection
+      private_tools: wippy.session.approval:private_tools
     method: run
 
   # wippy.session.process:plugin

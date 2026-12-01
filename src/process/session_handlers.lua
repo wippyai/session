@@ -510,6 +510,8 @@ function session_handlers.agent_change(ctx, op)
         next_agent = ctx.agent_ctx:get_current_agent()
     end
     next_agent = next_agent or { id = op.agent_id, model = new_model }
+    next_agent = activation.bind({ config = current_config, agent_ctx = ctx.agent_ctx,
+        session_id = ctx.session_id }, next_agent)
     local candidate_state = clone(ctx.turn_state)
     if candidate_state then
         candidate_state.input_policy = nil

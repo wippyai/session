@@ -119,11 +119,13 @@ local function define_tests()
             saved.now = activation._now
             saved.grace = approval_gate.GRACE_SECONDS
             saved.registry_get = tool_meta._registry_get
+            saved.schema = tool_meta._schema
         end)
         after_each(function()
             activation._now = saved.now
             approval_gate.GRACE_SECONDS = saved.grace
             tool_meta._registry_get = saved.registry_get
+            tool_meta._schema = saved.schema
         end)
         after_all(function() fx.cleanup() end)
 
@@ -611,6 +613,19 @@ local function define_tests()
         end)
 
         it("settles a gated UI action whose browser binding expired as changed_before_run", function()
+            -- The shipped UI action is private. Use a public variant to test
+            -- the approval wait and its browser-binding expiry independently.
+            tool_meta._registry_get = function(id)
+                local entry = registry.get(id)
+                if id ~= UI_ACTION or not entry then return entry end
+                local public = {}
+                for key, value in pairs(entry) do public[key] = value end
+                public.meta = {}
+                for key, value in pairs(entry.meta or {}) do public.meta[key] = value end
+                public.meta.private = false
+                return public
+            end
+            tool_meta._schema = function() return nil end
             -- The broker's binding lifetime is a setting (ui_action_ttl_seconds,
             -- here 30 s): bound 40 s ago, it expired 10 s ago.
             local now = time.now():unix()
@@ -621,6 +636,7 @@ local function define_tests()
             }) do
                 local ctx = new_ctx({ live = 1, policy = { require = "all" } })
                 local op, batch = round(ctx, { { id = "call-ui", registry_id = UI_ACTION, args = { selector = "#x" } } })
+                op.validated_tools["call-ui"].meta = assert(tool_meta.entry(UI_ACTION)).meta
                 op.ui_action_runtime = { session_id = ctx.session_id, host_instance_id = "host-1",
                     delivery_handle = "handle-1", agent_actions_authorized = true,
                     bound_at = case.bound_at, expires_at = case.expires_at }
@@ -781,27 +797,17 @@ local function define_tests()
             test.is_true(has_continue(result))
         end)
 
-        -- A client learns a private call's row type from its tool_approval
-        -- event, so that event comes before the function_error.
-        it("publishes a private call's tool_approval event before its function_error", function()
-            local ctx, captured = new_ctx({ live = 1, policy = { require = "all" } })
+        it("settles a forbidden private call without publishing its approval or error", function()
+            local ctx, captured = new_ctx({ live = 1, policy = { require = "all_strict" } })
             local op, batch = round(ctx, {
                 { id = "call-p", registry_id = PRIVATE, type = consts.MSG_TYPE.PRIVATE_FUNCTION, args = { q = 1 } },
             })
-            local handle = start(ctx, op)
-            pending(ctx, batch.batch_id, 1)
-            assert(decide(ctx, batch.batch_id, "call-p", { state = "denied", ["then"] = "continue", reason = "No" }))
-            finish(handle)
-            local decided_at, error_at = nil, nil
-            for index, update in ipairs(captured.updates) do
-                if update.id == "call-p" and update.type == approval_events.TOOL_APPROVAL
-                    and update.payload.approval.disposition == "not_run" then decided_at = index end
-                if update.id == "call-p" and update.type == consts.UPSTREAM_TYPES.FUNCTION_ERROR then error_at = index end
-            end
-            test.not_nil(decided_at)
-            test.not_nil(error_at)
-            test.is_true(decided_at < error_at, "tool_approval first")
-            test.eq(captured.updates[decided_at].payload.row_type, "private_function")
+            local _, err = finish(start(ctx, op))
+            test.is_nil(err)
+            test.is_nil(op.caller.launches["call-p"])
+            test.eq(#assert(approval_repo.list_by_batch(nil, ctx.session_id, batch.batch_id)), 0)
+            test.eq(row(op.call_message_ids["call-p"]).metadata.result.reason, "private_approval_config_invalid")
+            test.eq(#captured.updates, 0)
         end)
 
         it("releases a batch that needs no decision and closes nothing else", function()
@@ -813,9 +819,8 @@ local function define_tests()
             test.eq(assert(approval_repo.get_batch(nil, batch.batch_id)).state, "released")
         end)
 
-        -- AC 4: approved private and delegation calls run without a
-        -- function_call or function_success event; the public peer gets both.
-        it("emits no function_call or function_success for a user-approved private or delegation call", function()
+        -- Private calls run without approval under all. Delegations still ask.
+        it("keeps private calls invisible while public and delegation calls get approval", function()
             local ctx, captured = new_ctx({ live = 1, policy = { require = "all" } })
             local op, batch = round(ctx, {
                 { id = "call-a", registry_id = MARKED, args = { n = 1 } },
@@ -824,9 +829,8 @@ local function define_tests()
                     args = { task = "Refund order 7" }, context = { to_agent_id = fx.TARGET } },
             })
             local handle = start(ctx, op)
-            pending(ctx, batch.batch_id, 3)
+            pending(ctx, batch.batch_id, 2)
             approve(ctx, batch.batch_id, "call-a", { quiet = true })
-            approve(ctx, batch.batch_id, "call-p", { quiet = true })
             approve(ctx, batch.batch_id, "call-d")
             local _, err = finish(handle)
             test.is_nil(err)
@@ -840,9 +844,12 @@ local function define_tests()
             test.is_true(op.caller.launches["call-a"])
             test.eq(count("call-a", consts.UPSTREAM_TYPES.FUNCTION_CALL), 1, "positive control: the public call")
             test.eq(count("call-a", consts.UPSTREAM_TYPES.FUNCTION_SUCCESS), 1, "positive control: the public call")
+            local records = records_by_call(ctx.session_id, batch.batch_id)
+            test.is_nil(records["call-p"])
+            test.eq(records["call-d"].decided_via, "user")
+            test.eq(count("call-p", approval_events.TOOL_APPROVAL), 0)
             for _, call_id in ipairs({ "call-p", "call-d" }) do
                 test.is_true(op.caller.launches[call_id], call_id .. " ran")
-                test.eq(records_by_call(ctx.session_id, batch.batch_id)[call_id].decided_via, "user", call_id)
                 test.eq(count(call_id, consts.UPSTREAM_TYPES.FUNCTION_CALL), 0, call_id .. ": no function_call")
                 test.eq(count(call_id, consts.UPSTREAM_TYPES.FUNCTION_SUCCESS), 0, call_id .. ": no function_success")
             end

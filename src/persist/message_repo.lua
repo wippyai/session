@@ -539,15 +539,17 @@ function message_repo.admit(message_id, session_id, msg_type, data, metadata, se
 end
 
 -- The message `message_id` with its metadata decoded, or nil without an
--- error when there is none.
-function message_repo.find(message_id)
+-- error when there is none. opts.tx reads on the caller's transaction.
+function message_repo.find(message_id, opts)
     if not message_id or message_id == "" then
         return nil, "Message ID is required"
     end
 
-    local db, err = get_db()
-    if err then
-        return nil, err
+    local db = opts and opts.tx
+    if not db then
+        local err
+        db, err = get_db()
+        if err then return nil, err end
     end
 
     -- Build the SELECT query
@@ -560,7 +562,7 @@ function message_repo.find(message_id)
     local executor = query:run_with(db)
     local messages, err = executor:query()
 
-    db:release()
+    if not (opts and opts.tx) then db:release() end
 
     if err then
         return nil, "Failed to get message: " .. err
@@ -573,8 +575,8 @@ function message_repo.find(message_id)
     return decode_json_metadata(messages[1])
 end
 
-function message_repo.get(message_id)
-    local message, err = message_repo.find(message_id)
+function message_repo.get(message_id, opts)
+    local message, err = message_repo.find(message_id, opts)
     if err then
         return nil, err
     end

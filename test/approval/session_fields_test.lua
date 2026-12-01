@@ -245,12 +245,11 @@ local function define_tests()
             test.eq(published[1].grants[1].status, "suspended")
             test.eq(published[1].grants[1].suspension_reason, "agent_without_trait")
 
-            -- The gate's evaluation: an agent without the trait at the step.
-            -- The call then asks; the wait ends at once.
+            -- The gate suspends a grant the current mode no longer permits.
             approval_gate._wait = function() return { close_reason = "finish" } end
-            local gate_ctx, gate_captured = new_ctx({ live = 1, policy = { agent_opted_in = false } })
-            local gate_grant = fx.create_tool_grant(gate_ctx, fx.GRANTED)
-            local op = round(gate_ctx, { { id = "call-1", registry_id = fx.GRANTED, args = { invoice = 7 } } })
+            local gate_ctx, gate_captured = new_ctx({ live = 1, policy = { approve_all = "off" } })
+            local gate_grant = fx.create_tool_grant(gate_ctx, MARKED)
+            local op = round(gate_ctx, { { id = "call-1", registry_id = MARKED, args = { invoice = 7 } } })
             assert(message_handlers.process_tools(gate_ctx, op))
             published = tool_approval_updates(gate_captured)
             test.eq(#published, 1, "the evaluator's suspension is published")
@@ -434,7 +433,7 @@ local function define_tests()
             test.eq(captured.updates[settled_at].payload.row_type, "delegation")
         end)
 
-        it("publishes one approved tool_approval audit event for a grant-approved private or delegation call", function()
+        it("publishes a delegation grant audit and never a private grant audit", function()
             -- AC 38.
             local ctx, captured = new_ctx({ live = 1, policy = { require = "all", approve_all = "tool" } })
             fx.create_tool_grant(ctx, PRIVATE)
@@ -453,7 +452,9 @@ local function define_tests()
             })
             local _, err = message_handlers.process_tools(ctx, op)
             test.is_nil(err)
-            for _, call_id in ipairs({ "call-p", "call-d" }) do
+            for _, update in ipairs(captured.updates) do test.is_true(update.id ~= "call-p") end
+            test.is_true(op.caller.launches["call-p"])
+            for _, call_id in ipairs({ "call-d" }) do
                 local events_for = {}
                 for _, update in ipairs(updates_of(captured, approval_events.TOOL_APPROVAL)) do
                     if update.id == call_id then events_for[#events_for + 1] = update.payload end

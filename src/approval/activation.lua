@@ -33,6 +33,7 @@ local approval_repo = require("approval_repo")
 local approval_projection = require("approval_projection")
 local consts = require("consts")
 local time = require("time")
+local private_tools = require("private_tools")
 
 local activation = {}
 
@@ -47,8 +48,19 @@ activation._agent_registry = nil :: any
 activation._now = nil :: any
 activation._enforcement = nil :: any
 
-local REQUIRE_ALL = trait_config.REQUIRE.ALL
 local REQUIRE_MARKED = trait_config.REQUIRE.MARKED
+
+-- Bind checks do not activate or write a session. Invalid trait settings
+-- still take the existing fail-closed path before model generation.
+function activation.bind(ctx: any, agent: any): any
+    local settings, _, check_err = activation.check(activation.raw_traits(ctx), agent and agent.agent_options)
+    if check_err then return agent end
+    local effective, policy_err = trait_config.effective(ctx.config and ctx.config.tool_approval,
+        settings, activation.enforcement())
+    if policy_err then return agent end
+    if effective == nil then effective = { enforcement = activation.enforcement(), agent_opted_in = false } end
+    return private_tools.bind(ctx, agent, effective)
+end
 
 local function invalid(detail: string): string
     return activation.ERROR_CODE .. ": " .. detail
@@ -157,9 +169,7 @@ function activation.merge(stored: any, settings: any, declared_at: string?): any
         for key, value in pairs(stored) do base[key] = value end
     end
     if settings ~= nil then
-        local stricter = settings.require == REQUIRE_ALL
-            or (type(stored) == "table" and stored.require == REQUIRE_ALL)
-        base.require = stricter and REQUIRE_ALL or REQUIRE_MARKED
+        base.require = trait_config.stricter(base.require or REQUIRE_MARKED, settings.require)
         base.approve_all = settings.approve_all
         base.timeout_seconds = settings.timeout_seconds
         base.max_requests_per_turn = settings.max_requests_per_turn

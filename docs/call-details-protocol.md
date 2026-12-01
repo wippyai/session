@@ -344,9 +344,10 @@ metadata requires an explicit allow-list addition.
 A tool with `meta.private: true` has no transcript row and no
 `function_*` event, name, status, timing or reference in another row.
 Remove private calls from approval `display.batch_peers` too.
-Only its required approval card remains visible. Private approval records
-are projected under the same approval exception while pending and the
-normal thresholds after a decision. A delegation is not private merely
+There is no private approval exception, including for stored 0.7.x records.
+Private grant audits are also hidden. Privacy uses the shared rule for registry
+`private == true`, stored `private_function` rows, and validated or loaded
+schema metadata with `private == true`. A delegation is not private merely
 because it delegates; retain its existing descriptive text, such as
 `Hands the task to {agent}`, and apply normal detail levels.
 
@@ -369,7 +370,7 @@ Below a threshold, omit the field, rather than leaving an unfiltered copy.
 At or above it, rebuild from filtered arguments. At summary,
 `display.summary` remains, but `display.arguments`, `cut` and `numbers`
 are absent. At none, all argument-derived display fields are absent and
-`data` is null. A pending or decided private card obeys these rules.
+`data` is null. Private cards are never projected.
 
 The current approval `batch_peers` field is an array of static tool names,
 not an array of summary objects. Keep only public names, and do not add a

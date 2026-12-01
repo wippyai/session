@@ -103,8 +103,8 @@ end
 
 local function define_tests()
     describe("Tool approval policy: combination table", function()
-        for _, require_value in ipairs({ "marked", "all" }) do
-            for _, row_type in ipairs({ "function", "private_function", "delegation" }) do
+        for _, require_value in ipairs({ "marked", "all", "all_strict" }) do
+            for _, row_type in ipairs({ "function", "delegation" }) do
                 it(("offers the listed scope for all 12 pairs, require %s, %s calls"):format(require_value, row_type),
                     function()
                         for _, mode in ipairs({ "off", "batch", "tool", "session" }) do
@@ -165,11 +165,11 @@ local function define_tests()
         it("does not offer grant scopes when the current agent lacks the trait", function()
             local eff = effective("marked", "session", false)
             local out = batch({ call("c1", { required = true }), call("c2", { required = true, option = true }) }, eff)
-            test.eq(offered_scope(out.results[1]), "none")
-            test.eq(offered_scope(out.results[2]), "none")
+            test.eq(out.results[1].decision, "allow")
+            test.eq(out.results[2].decision, "allow")
             local batch_mode = batch({ call("c1", { required = true }), call("c2", { required = true }) },
                 effective("marked", "batch", false))
-            test.eq(offered_scope(batch_mode.results[1]), "batch", "batch scope stores no grant")
+            test.eq(batch_mode.results[1].decision, "allow", "no trait means approval is inactive")
         end)
     end)
 
@@ -234,12 +234,12 @@ local function define_tests()
             test.eq(result.suspend[1].reason, "tool_approve_all_false")
         end)
 
-        it("matches no grant for an agent without the trait while the gate stays on", function()
+        it("runs without grant matching when the current agent lacks the trait", function()
             local result = one(call("c1", { required = true }), effective("marked", "session", false),
                 { tool_grant("g1"), session_grant("g2") })
-            test.eq(result.decision, "ask")
-            test.eq(#result.suspend, 2)
-            test.eq(result.suspend[1].reason, "agent_without_trait")
+            test.eq(result.decision, "allow")
+            test.eq(result.reason, "not_required")
+            test.eq(#result.suspend, 0)
         end)
 
         it("never matches a suspended or revoked grant, even when the policy permits it again", function()
@@ -306,10 +306,11 @@ local function define_tests()
                 "ask", "a grant without a target does not match a delegation call")
         end)
 
-        it("matches private calls like public calls", function()
+        it("rejects private required calls before legacy grants", function()
             local result = one(call("c1", { row_type = "private_function", required = true }),
                 effective("marked", "tool"), { tool_grant("g1") })
-            test.eq(result.reason, "grant")
+            test.eq(result.reason, "private_approval_config_invalid")
+            test.is_nil(result.grant_id)
         end)
 
         it("returns each grant to suspend once per batch", function()

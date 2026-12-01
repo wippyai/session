@@ -20,6 +20,7 @@ local llm = require("llm")
 local activation = require("activation")
 local approval_gate = require("approval_gate")
 local approval_recovery = require("approval_recovery")
+local tool_meta = require("tool_meta")
 local details_policy = require("details_policy")
 local details_timing = require("details_timing")
 local details_stream = require("details_stream")
@@ -764,15 +765,11 @@ local function settle_cancelled_call(ctx, call, message_id, call_type, validated
         status = consts.FUNC_STATUS.CANCELLED, result = reason,
     })
     if err then return nil, err end
-    local private = call_type == consts.MSG_TYPE.PRIVATE_FUNCTION
-        or (call.meta and call.meta.private)
-        or (validated and validated.meta and validated.meta.private)
     local delegation = call_type == consts.MSG_TYPE.DELEGATION
         or (ctx.config.delegation_func_id and call.registry_id == ctx.config.delegation_func_id)
-    if not call_type and type(call.registry_id) == "string" then
-        local schema = tools.get_tool_schema(call.registry_id)
-        private = private or (schema and schema.meta and schema.meta.private)
-    end
+    local schema = type(call.registry_id) == "string" and tools.get_tool_schema(call.registry_id) or nil
+    local private = tool_meta.private(delegation and consts.MSG_TYPE.DELEGATION or call_type,
+        call.registry_id, call.meta, validated and validated.meta, schema and schema.meta)
     if not private and not delegation then
         -- outcome matches the REST projection in api/session_messages.lua.
         ctx.upstream:send_message_update(call.id, consts.UPSTREAM_TYPES.FUNCTION_ERROR, {
@@ -1694,6 +1691,9 @@ function message_handlers.agent_step(ctx, op)
         if activation_kind == activation.FAILURE.STORAGE then return nil, activation_err end
         return fail_turn(ctx, op, agent, response_id, activation.ERROR_CODE, activation_err)
     end
+    local lifecycle_agent = agent
+    agent = activation.bind(ctx, agent)
+    ctx.current_agent = agent
 
     if handed_off then
         state.route = nil
@@ -1745,7 +1745,7 @@ function message_handlers.agent_step(ctx, op)
     end
     session_context = with_agent_run_context(ctx, session_context, agent_ref_from(ctx, agent))
 
-    local activate_result, activate_err = ensure_agent_activated(ctx, agent, {
+    local activate_result, activate_err = ensure_agent_activated(ctx, lifecycle_agent, {
         message_id = op.message_id,
         request_id = op.request_id
     })
@@ -2193,9 +2193,8 @@ function message_handlers.agent_step(ctx, op)
             elseif type(call.registry_id) == "string" then
                 local validated = validated_tools and validated_tools[call.id]
                 local schema = tools.get_tool_schema(call.registry_id :: string)
-                if (call.meta and call.meta.private)
-                    or (validated and validated.meta and validated.meta.private)
-                    or (schema and schema.meta and schema.meta.private) then
+                if tool_meta.private(call_type, call.registry_id, call.meta,
+                    validated and validated.meta, schema and schema.meta) then
                     call_type = consts.MSG_TYPE.PRIVATE_FUNCTION
                 end
             end
@@ -2611,6 +2610,18 @@ function message_handlers.process_tools(ctx, op)
             return nil, "Tool call intent was not stored with the assistant response: " .. call_id
         end
         tool_call.message_id = op.call_message_ids[call_id]
+        local row_type = op.call_message_types and op.call_message_types[call_id]
+        if ctx.config.delegation_func_id and ctx.config.delegation_func_id == tool_call.registry_id then
+            row_type = consts.MSG_TYPE.DELEGATION
+        end
+        if tool_meta.private(row_type, tool_call.registry_id, tool_call.meta) then
+            -- Preserve loaded privacy even when a stale intent row was stored
+            -- as function and the current registry no longer carries the mark.
+            local _, privacy_err = write_row(tool_call.message_id, { private = true })
+            if privacy_err then return nil, privacy_err end
+            op.call_message_types = op.call_message_types or {}
+            op.call_message_types[call_id] = consts.MSG_TYPE.PRIVATE_FUNCTION
+        end
         if tool_call.valid and type(tool_call.args) == "string" then
             local _, decode_err = json.decode(tool_call.args)
             if decode_err then
@@ -2705,7 +2716,8 @@ function message_handlers.process_tools(ctx, op)
     for call_id, tool_call in pairs(run_tools or {}) do
         if tool_call.valid and (not ctx.config.delegation_func_id
             or tool_call.registry_id ~= ctx.config.delegation_func_id)
-            and not (tool_call.meta and tool_call.meta.private) then
+            and not tool_meta.private(op.call_message_types and op.call_message_types[call_id],
+                tool_call.registry_id, tool_call.meta) then
             ctx.upstream:send_message_update(call_id, consts.UPSTREAM_TYPES.FUNCTION_CALL, {
                 message_id = op.call_message_ids[call_id],
                 function_name = tool_call.name,
@@ -2782,7 +2794,9 @@ function message_handlers.process_tools(ctx, op)
         local message_id = result_data.tool_call.message_id
         local is_delegation = ctx.config.delegation_func_id
             and result_data.tool_call.registry_id == ctx.config.delegation_func_id
-        local is_private = result_data.tool_call.meta and result_data.tool_call.meta.private
+        local is_private = tool_meta.private(is_delegation and consts.MSG_TYPE.DELEGATION
+            or (op.call_message_types and op.call_message_types[call_id]),
+            result_data.tool_call.registry_id, result_data.tool_call.meta)
 
         if result_data.cancelled then
             calls_cancelled = true
@@ -2963,6 +2977,11 @@ function message_handlers.process_tools(ctx, op)
     end
     local settled, settle_err = settle_behavior_round(ctx, op, policies_cancelled)
     if not settled then return nil, settle_err end
+
+    if gated.end_turn then
+        ctx.approval_turn_end = approval_gate.turn_id(ctx, op)
+        ctx.upstream:session_error("agent_error", "I could not complete this request.")
+    end
 
     if end_turn then
         local referenced, reference_err = reference_inline_artifacts(ctx :: SessionContext)

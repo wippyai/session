@@ -145,9 +145,12 @@ local function run(args: any)
         end
     elseif point == "projection" then
         local publish = approval_events.publish_record
+        -- Callers read the send result (a record counts as published only
+        -- when it was delivered), so the wrapper passes it through.
         approval_events.publish_record = function(...)
-            publish(...)
+            local result = pack(publish(...))
             if in_decision and not fired then pause(point) end
+            return table.unpack(result, 1, result.n)
         end
     elseif point == "ack" then
         local command_success = upstream.command_success

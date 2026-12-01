@@ -76,7 +76,7 @@ local function define_tests()
 
         it("fails closed on invalid context, missing compiled options and options without a listing", function()
             local _, _, invalid_context = activation.check({ { id = TRAIT, context = { require = "some" } } }, MARKER)
-            test.contains(tostring(invalid_context), "tool_approval_config_invalid: require must be marked or all")
+            test.contains(tostring(invalid_context), "tool_approval_config_invalid: require must be marked, all or all_strict")
             local _, _, unknown_key = activation.check({ { id = TRAIT, context = { requre = "all" } } }, MARKER)
             test.contains(tostring(unknown_key), "tool_approval_config_invalid: unknown key requre")
             local _, _, no_options = activation.check({ TRAIT }, {})

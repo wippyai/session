@@ -45,9 +45,8 @@ JSON Pointer lists replace values with `[hidden: sensitive]`. Each call stores
 its visibility levels and masks when written. Reads also apply current limits
 and masks. Raising a setting or removing a sensitive mark cannot reveal an old
 value. Pending approvals retain masked consent previews; decided approvals
-follow the arguments level. Private calls remain absent except for their own
-approval cards. Bulk approval is omitted when its scope would disclose a
-private tool; individual decisions remain available.
+follow the arguments level. Private calls have no approval card, history row,
+live event or name in a list. Bulk approval includes only public tools that can ask.
 
 Trusted app code can update `config.call_details` through the Session service
 `update` method. Preserve the other config fields. The server assigns
@@ -847,7 +846,7 @@ traits:
 
 | Option | Default | Values |
 | --- | --- | --- |
-| `require` | `marked` | `marked`, `all` |
+| `require` | `marked` | `marked`, `all`, `all_strict` |
 | `approve_all` | `off` | `off`, `batch`, `tool`, `session` |
 | `timeout_seconds` | 900 | 30 to 3600 |
 | `max_requests_per_turn` | 10 | 1 to 50 |
@@ -855,17 +854,31 @@ traits:
 - With `require: marked`, only tools that set `approval` in their registry
   meta ask (`approval: required`, or `approval: { required: true,
   approve_all: true }`). Delegation calls never ask under `marked`. With
-  `require: all`, every call needs approval, delegation calls included, but an
+  `require: all`, every public call needs approval, delegation calls included, but an
   Approve all grant can cover a call, and a repeat of a call denied earlier in
-  the turn settles without a card. No tool is exempt because it only reads
-  data.
+  the turn settles without a card. Unmarked private tools run invisibly.
+  `require: all_strict` forbids private tools. A private tool marked as required
+  is a configuration error under every mode while approval is active.
 - With `approve_all: "off"`, Approve all is offered only for a tool whose
   author set `approval.approve_all: true`.
 - An invalid context, including an unknown key, fails the turn with
   `tool_approval_config_invalid` before any model call.
 - Activation is sticky. The first agent step with the trait stores the settings in
-  the session. Switching to an agent without the trait does not
-  turn approval off, and the stricter `require` wins.
+  the session. The stricter stored `require` wins in the order
+  `marked < all < all_strict`. Approval is inactive when the current agent
+  lacks the trait, or the operator switch is `off`. Every call then runs
+  without approval. Bind and startup still log private approval conflicts.
+
+The [private tool rule](docs/tool-approval-protocol.md#private-tools-and-requirement-modes)
+defines the complete table, exact error messages, INFO line and log limits.
+Bind removes conflicting tools from the model's list. Dispatch blocks stale
+calls with `private_approval_config_invalid`, without client events. Changed
+arguments do not reset the block. A second attempt ends the turn with a generic failure.
+
+Upgrade from 0.7.4: `all` previously asked for private tools with a card.
+It now runs unmarked private tools invisibly. Use `all_strict` to forbid
+private tools. `all_strict` needs this Session. Session 0.7.4 fails closed
+with `tool_approval_config_invalid` when it sees that value.
 
 `GET /api/v1/sessions/capabilities` reports `tool_approval: 1` when the Session
 supports it. A chat client must declare an approval surface for the session

@@ -6,6 +6,7 @@ local message_repo = require("message_repo")
 local fingerprint = require("fingerprint")
 local policy = require("policy")
 local tool_meta = require("tool_meta")
+local details_policy = require("details_policy")
 local activation = require("activation")
 local approval_gate = require("approval_gate")
 local events = require("approval_events")
@@ -89,6 +90,7 @@ end
 
 -- Whether the decision fields fit the request's offer (step 7).
 local function valid_fields(data: any, record: any): boolean
+    if tool_meta.private(record.row_type, record.registry_id) then return false end
     local offered = type(record.offered) == "table" and record.offered or {}
     local decision = data.decision
     local listed = false
@@ -106,6 +108,11 @@ local function valid_fields(data: any, record: any): boolean
     end
     if after ~= nil or reason ~= nil then return false end
     if decision == "approve_all" then
+        if details_policy.private_scope(record.display and record.display.approve_all_scope) then
+            logger:warn("stored approval disclosure was rejected", { approval_id = record.approval_id,
+                session_id = record.session_id, reason = "private_or_malformed_scope" })
+            return false
+        end
         return type(offered.approve_all) == "table" and data.approve_all_scope == offered.approve_all.scope
     end
     return data.approve_all_scope == nil

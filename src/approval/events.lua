@@ -8,6 +8,7 @@
 -- run is fixed server text; it never names approval IDs, digests or grants.
 local json = require("json")
 local consts = require("consts")
+local tool_meta = require("tool_meta")
 
 local events = {}
 
@@ -45,6 +46,7 @@ events.REASON = {
     REVOKED = "revoked",
     REPEATED_DENIED_CALL = "repeated_denied_call",
     APPROVAL_CHECK_FAILED = "approval_check_failed",
+    PRIVATE_CONFIG_INVALID = "private_approval_config_invalid",
 }
 local REASON = events.REASON
 
@@ -53,6 +55,10 @@ local DO_NOT_REPEAT = "The tool did not run. Do not call it again with the same 
 -- reason -> { instruction (model), text (the function_error event and the
 -- card's "Not run" line) }
 local TEXT = {
+    [REASON.PRIVATE_CONFIG_INVALID] = {
+        instruction = "This tool cannot run here. Do not call it again. Continue with the other tools.",
+        text = "This tool cannot run here.",
+    },
     [REASON.DENIED_BY_USER] = {
         instruction = DO_NOT_REPEAT .. " Follow the user's feedback.",
         text = "Not run: you denied this call.",
@@ -269,7 +275,8 @@ end
 
 -- Publishes one tool_approval event.
 function events.publish_record(upstream: any, record: any, function_name: any, server_now: string)
-    upstream:send_message_update(record.call_id, events.TOOL_APPROVAL,
+    if tool_meta.private(record.row_type, record.registry_id) then return true, nil end
+    return upstream:send_message_update(record.call_id, events.TOOL_APPROVAL,
         events.tool_approval_payload(record, function_name, server_now))
 end
 

@@ -1,6 +1,6 @@
--- Tool approval policy evaluator. Pure functions: the caller passes the frozen call, the effective policy
+-- Tool approval policy evaluator. The caller passes the frozen call, the effective policy
 -- (trait_config.effective) and the session's grants, and gets a decision. The
--- evaluator never reads or writes storage; a grant it would suspend is
+-- evaluator checks privacy through tool_meta and never writes storage; a grant it would suspend is
 -- returned in `suspend` for the caller to persist.
 --
 -- Evaluation order (the gate returns before the evaluator when the operator
@@ -20,6 +20,8 @@
 --   session_id, owner_id, epoch   whose grants may match (grant isolation; non-empty strings)
 --   denied_keys                   { [denial_key] = true } for calls denied earlier in this turn
 local consts = require("consts")
+local tool_meta = require("tool_meta")
+local private_tools = require("private_tools")
 
 local policy = {}
 
@@ -182,11 +184,20 @@ function policy.evaluate(call: any, effective: any, grants: any, scope: any): an
     }
     for _, warning in ipairs(approval.warnings or {}) do result.warnings[#result.warnings + 1] = warning end
 
-    -- The requirement. Under `require: marked` only marked tools ask,
-    -- and delegation calls never (only `all` gates them).
-    -- Private calls follow the same rules as public calls.
+    if not private_tools.active(effective) then
+        result.decision, result.reason = policy.DECISION.ALLOW, policy.REASON.NOT_REQUIRED
+        return result
+    end
+    if tool_meta.private(call.row_type, call.registry_id, call.meta) then
+        local invalid = approval.required == true or effective.require == "all_strict"
+        result.decision = invalid and policy.DECISION.SETTLE or policy.DECISION.ALLOW
+        result.reason = invalid and "private_approval_config_invalid" or policy.REASON.NOT_REQUIRED
+        return result
+    end
+
+    -- Public delegation asks only under all or all_strict.
     local required
-    if effective.require == "all" then
+    if effective.require == "all" or effective.require == "all_strict" then
         required = true
     else
         required = approval.required == true and call.row_type ~= consts.MSG_TYPE.DELEGATION
