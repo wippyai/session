@@ -206,9 +206,10 @@ local function freeze_calls(ctx: any, op: any, env: any): ({any}?, string?)
             else
                 item.kind = KIND.NOT_RUN
                 item.reason = events.REASON.APPROVAL_CHECK_FAILED
-                logger:warn("tool call could not be frozen for the approval check; it does not run", {
+                -- The outcome code only: the freeze message can describe the arguments (FR-015).
+                ;(gate._logger or logger):warn("tool call could not be frozen for the approval check; it does not run", {
                     session_id = ctx.session_id, call_id = call.id, registry_id = tostring(item.registry_id),
-                    error = type(failure) == "table" and tostring(failure.error) or nil,
+                    outcome = type(failure) == "table" and tostring(failure.outcome) or nil,
                 })
             end
         end
@@ -255,7 +256,7 @@ local function evaluate(ctx: any, items: {any}, effective: any, history: any): (
         local item = frozen_items[index]
         item.evaluation = result
         for _, warning in ipairs(result.warnings or {}) do
-            logger:warn("tool approval meta warning", { session_id = ctx.session_id,
+            (gate._logger or logger):warn("tool approval meta warning", { session_id = ctx.session_id,
                 call_id = item.call_id, registry_id = tostring(item.registry_id), warning = tostring(warning) })
         end
         if result.decision == policy.DECISION.ASK then
@@ -970,7 +971,7 @@ function gate.run(ctx: any, op: any, env: any): (any, string?)
         -- Operator switch off: the round runs as before and every skipped
         -- check is logged.
         for _, call in ipairs(op.tool_calls or {}) do
-            logger:warn("tool approval enforcement is off; the approval check was skipped", {
+            (gate._logger or logger):warn("tool approval enforcement is off; the approval check was skipped", {
                 session_id = ctx.session_id, call_id = call.id, registry_id = tostring(call.registry_id),
             })
         end

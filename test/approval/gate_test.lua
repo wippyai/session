@@ -504,8 +504,23 @@ local function define_tests()
                 { id = "call-deep", registry_id = PLAIN, raw_args = deep, stored_args = "{}" },
                 { id = "call-ok", registry_id = PLAIN, args = {} },
             })
+            local lines = {}
+            approval_gate._logger = { warn = function(_, message, fields)
+                lines[#lines + 1] = { message = message, fields = fields }
+            end }
             local result, err = message_handlers.process_tools(ctx, op)
+            approval_gate._logger = nil
             test.is_nil(err)
+            -- FR-015: the outcome code is logged, never the freeze message.
+            test.eq(#lines, 1)
+            test.eq(lines[1].message, "tool call could not be frozen for the approval check; it does not run")
+            test.eq(lines[1].fields.outcome, "freeze_failed")
+            test.eq(lines[1].fields.call_id, "call-deep")
+            test.is_nil(lines[1].fields.error)
+            for key in pairs(lines[1].fields) do
+                test.is_true(key == "session_id" or key == "call_id" or key == "registry_id" or key == "outcome",
+                    "only identifiers and the outcome code: " .. key)
+            end
             local stored = row(op.call_message_ids["call-deep"]).metadata
             test.eq(stored.status, consts.FUNC_STATUS.ERROR)
             test.is_false(stored.result.executed)

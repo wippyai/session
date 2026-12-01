@@ -88,10 +88,10 @@ end
 function private_tools.startup(): (number?, string?, number?)
     local entries, err = (private_tools._find or registry.find)({ ["meta.type"] = "tool" })
     if err or type(entries) ~= "table" then
-        local reason = tostring(err or "registry returned no tool list")
+        -- Logs carry a reason code, never the raw registry error (FR-015).
         ;(private_tools._logger or logger):warn("private tool scan could not read the registry",
-            { phase = "startup", error = reason })
-        return nil, reason
+            { phase = "startup", reason = "registry_unreadable" })
+        return nil, tostring(err or "registry returned no tool list")
     end
     local conflicts = 0
     for _, entry in ipairs(entries) do
@@ -101,6 +101,22 @@ function private_tools.startup(): (number?, string?, number?)
         end
     end
     return conflicts, nil, #entries
+end
+
+-- The node scan service's run: the startup scan plus one summary line. A
+-- failed read is already logged by startup; an empty result is a warning,
+-- never a clean scan (FR-016).
+function private_tools.report_startup(): (number?, string?, number?)
+    local conflicts, err, scanned = private_tools.startup()
+    local log = private_tools._logger or logger
+    if err then return conflicts, err, scanned end
+    if scanned == 0 then
+        -- No visible tools usually means the service cannot read the registry.
+        log:warn("private tool scan saw no tools; check the registry.get policy of this service", { scanned = 0 })
+    else
+        log:info("private tool scan completed", { conflicts = conflicts, scanned = scanned })
+    end
+    return conflicts, err, scanned
 end
 
 function private_tools.reset_logs()

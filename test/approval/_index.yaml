@@ -30,6 +30,26 @@ entries:
       gate_fixtures: app.approval:gate_fixtures
     method: run
 
+  # A logger stand-in for the modules' injectable _logger fields.
+  - name: log_capture
+    kind: library.lua
+    source: file://log_capture.lua
+
+  - name: private_tools_scan_test
+    kind: function.lua
+    meta:
+      name: Private tool node scan
+      type: test
+      suite: session
+    source: file://private_tools_scan_test.lua
+    imports:
+      test: wippy.test:test
+      log_capture: app.approval:log_capture
+      private_tools: wippy.session.approval:private_tools
+      tool_meta: wippy.session.approval:tool_meta
+      activation: wippy.session.approval:activation
+    method: run
+
   - name: canonical_json_test
     kind: function.lua
     meta:
@@ -229,6 +249,15 @@ entries:
       title: Delete customer
       description: Permanently deletes a customer and their orders.
       approval: required
+      test_only: true
+    data: {}
+
+  - name: malformed_tool
+    kind: registry.entry
+    meta:
+      type: test.approval_tool
+      title: Malformed approval fixture
+      approval: 17
       test_only: true
     data: {}
 

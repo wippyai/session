@@ -99,7 +99,6 @@ entries:
   - name: private_tools_scan
     kind: process.lua
     source: file://private_tools_scan.lua
-    modules: [logger]
     imports:
       private_tools: wippy.session.approval:private_tools
     method: run
