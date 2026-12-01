@@ -1290,7 +1290,13 @@ local function define_attention_tests()
                         context = { require = level, approve_all = "session" } } },
                 } }))
                 local handle = via_plugin(start_plugin(owner), session_id, owner, new_connection())
+                local opened = mark()
                 handle:open()
+                -- The session publishes opened before its startup idle. Wait for that
+                -- idle here, so a late one cannot pass as the idle after model call 2.
+                await(function(topic: any, data: any)
+                    return topic == "session:" .. session_id and type(data) == "table" and data.status == STATUS.IDLE
+                end, "the startup idle", opened)
                 handle:surface(true)
                 local since = mark()
                 handle:message("Ask in your own UI.")
