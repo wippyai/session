@@ -42,6 +42,14 @@ type ActiveSession = {
     stop_deadline: any?,
     -- Started to admit pending form answers (wake-up or scan), not by a client.
     answer_start: boolean?,
+    -- The start data, kept to start the session again after a handover.
+    session_init: any?,
+    -- The process that still holds the session's registered name while this
+    -- start waits for it, and the deadline of that wait (await_session_holder).
+    awaiting_holder: string?,
+    handover: any?,
+    -- A finish asked for while the start waited: the session is not started.
+    finish_when_released: boolean?,
 }
 
 -- Bounds of the periodic scan for sessions that hold pending form answers
@@ -516,6 +524,13 @@ local function run(args)
     end
 
     local function graceful_terminate_session(session_id: string, session_info: ActiveSession?, reason: string)
+        if session_info and not session_info.pid and session_info.awaiting_holder then
+            -- The start still waits for the holder of the session's name: it
+            -- is dropped when the holder exits, not started.
+            session_info.finish_when_released = true
+            session_info.terminate_reason = reason
+            return
+        end
         if not session_info or not session_info.pid then
             return
         end
@@ -747,6 +762,127 @@ local function run(args)
         end
     end
 
+    local function spawn_session_process(session_id: string, session_init: any)
+        return process.with_context({
+            session_id = session_id,
+            user_id = state.user_id,
+        }):spawn_linked_monitored(
+            consts.PROCESS.SESSION_ID,
+            state.base_config.default_host :: string,
+            session_init
+        )
+    end
+
+    -- With no session left the plugin stops, as after any failed start.
+    local function stop_when_empty(message: string): any
+        if state.session_count ~= 0 then return nil end
+        fail_inbox_requests(consts.ERROR_CODES.SESSION_SPAWN, message)
+        gc_ticker:stop()
+        clear_shutdown_deadline()
+        ui_action_ticker:stop()
+        return { status = "shutdown", user_id = state.user_id, reason = "no_active_sessions" }
+    end
+
+    -- A start that waits for another process to release the session's name.
+    --
+    -- When the relay replaces a user hub (a new sign-in), the old hub's Session
+    -- plugin keeps its sessions through the shutdown grace, and each of their
+    -- processes holds the session's registered name until it exits. If this
+    -- plugin opens such a session in that time, its new session process is
+    -- refused. The start then waits for the holder to exit and starts the
+    -- session again, for at most SESSION_HANDOVER; after that it fails as before.
+    local function clear_handover(session_info: ActiveSession)
+        local handover = session_info.handover
+        if not handover then return end
+        session_info.handover = nil
+        handover.timer:stop()
+        handover.cancel:send(true)
+    end
+
+    -- Fails the waiting start and forgets the session. Returns the plugin's
+    -- exit result when no session is left.
+    local function drop_waiting_session(session_id: string, session_info: ActiveSession, message: string): any
+        if session_info.awaiting_holder then
+            process.unmonitor(session_info.awaiting_holder :: string)
+            session_info.awaiting_holder = nil
+        end
+        clear_handover(session_info)
+        fail_start_requests(session_info, message)
+        if state.active_sessions[session_id] == session_info then
+            state.active_sessions[session_id] = nil
+            state.session_count = state.session_count - 1
+        end
+        logger:info("session start no longer waits for the previous process", {
+            user_id = state.user_id, session_id = session_id, reason = message,
+        })
+        return stop_when_empty(message)
+    end
+
+    local handover_generation = 0
+    -- Returns true when the start now waits for the holder.
+    local function await_session_holder(session_id: string, session_info: ActiveSession, refusal: string): boolean
+        if not session_info.session_init or (session_info.handover and session_info.handover.expired) then
+            return false
+        end
+        local found = process.registry.lookup(consts.REGISTRY.SESSION .. session_id)
+        if not found then return false end
+        local holder = tostring(found)
+        if holder == process.pid() or holder == session_info.pid then
+            return false
+        end
+        if not session_info.handover then
+            handover_generation = handover_generation + 1
+            local generation = handover_generation
+            local plugin_pid = process.pid()
+            local timer = time.timer(consts.TIMEOUTS.SESSION_HANDOVER)
+            local cancel = channel.new(1)
+            session_info.handover = { generation = generation, timer = timer, cancel = cancel, refusal = refusal }
+            coroutine.spawn(function()
+                local selected = channel.select({ timer:channel():case_receive(), cancel:case_receive() })
+                if selected.channel == timer:channel() then
+                    process.send(plugin_pid, consts.PLUGIN_TOPICS.SESSION_HANDOVER_DEADLINE,
+                        { session_id = session_id, generation = generation })
+                end
+            end)
+        end
+        if not process.monitor(holder) then
+            -- The holder exited between the lookup and the watch: the name is
+            -- free, so start again now. A new refusal waits again, within the
+            -- same deadline.
+            local session_pid = spawn_session_process(session_id, session_info.session_init)
+            if not session_pid then return false end
+            session_info.pid = session_pid
+            return true
+        end
+        session_info.pid = nil
+        session_info.awaiting_holder = holder
+        logger:info("session is still held by a finishing process; the start waits for it", {
+            user_id = state.user_id, session_id = session_id, holder_pid = holder,
+            wait = consts.TIMEOUTS.SESSION_HANDOVER,
+        })
+        return true
+    end
+
+    -- The holder exited: start the session again, or drop it when a finish
+    -- was asked for meanwhile. Returns the plugin's exit result when no
+    -- session is left.
+    local function release_waiting_session(session_id: string, session_info: ActiveSession): any
+        session_info.awaiting_holder = nil
+        if session_info.finish_when_released then
+            return drop_waiting_session(session_id, session_info, "Session finished before it started")
+        end
+        local session_pid, spawn_err = spawn_session_process(session_id, session_info.session_init)
+        if spawn_err or not session_pid then
+            return drop_waiting_session(session_id, session_info,
+                "Failed to create session: " .. tostring(spawn_err or "Session process did not start"))
+        end
+        session_info.pid = session_pid
+        logger:info("session started after the previous process released it", {
+            user_id = state.user_id, session_id = session_id,
+        })
+        return nil
+    end
+
     -- relay: the request came from the authenticated relay (from_relay).
     local function forward_request(session_info, session_id, topic_type, request_data, relay: boolean?)
         local conn_pid = request_data.conn_pid
@@ -899,14 +1035,7 @@ local function run(args)
             exists = session_exists
         })
 
-        local session_pid, spawn_err = process.with_context({
-            session_id = session_id,
-            user_id = state.user_id,
-        }):spawn_linked_monitored(
-            consts.PROCESS.SESSION_ID,
-            state.base_config.default_host :: string,
-            session_init
-        )
+        local session_pid, spawn_err = spawn_session_process(session_id, session_init)
 
         if spawn_err then
             send_error(payload_data.conn_pid, consts.ERROR_CODES.SESSION_SPAWN,
@@ -931,7 +1060,8 @@ local function run(args)
             created_at = now,
             last_activity = now,
             terminating = false,
-            terminate_reason = nil
+            terminate_reason = nil,
+            session_init = session_init,
         }
         state.session_count = state.session_count + 1
 
@@ -1383,6 +1513,18 @@ local function run(args)
                 begin_shutdown()
             elseif topic == consts.PLUGIN_TOPICS.SHUTDOWN_DEADLINE then
                 finish_sessions_for_shutdown(payload:data())
+            elseif topic == consts.PLUGIN_TOPICS.SESSION_HANDOVER_DEADLINE then
+                -- Only this plugin's own timer sends it, for the wait it started.
+                local deadline = payload:data()
+                local waiting = msg:from() == process.pid() and type(deadline) == "table"
+                    and state.active_sessions[deadline.session_id] or nil
+                if waiting and waiting.handover and waiting.handover.generation == deadline.generation then
+                    waiting.handover.expired = true
+                    if waiting.awaiting_holder then
+                        local stopped = drop_waiting_session(deadline.session_id, waiting, waiting.handover.refusal)
+                        if stopped then return stopped end
+                    end
+                end
             elseif topic == consts.PLUGIN_TOPICS.WAKE then
                 handle_wake(payload:data())
             elseif topic == consts.PLUGIN_TOPICS.SCAN_ANSWERS then
@@ -1474,6 +1616,7 @@ local function run(args)
                 local session_info = state.active_sessions[started.session_id]
                 if session_info and session_info.pid == started.from_pid and not session_info.open_notified then
                     session_info.open_notified = true
+                    clear_handover(session_info)
                     -- A new Session process gets the live approval UI
                     -- surfaces before any queued request.
                     push_surfaces(started.session_id)
@@ -1508,29 +1651,32 @@ local function run(args)
                 drop_connection_surfaces(event.from)
                 local exit_result = event.result and event.result.value
                 local exit_error = event.result and event.result.error
+                -- The process that held a waiting session's name exited.
+                for waiting_id, waiting_info in pairs(state.active_sessions) do
+                    if type(waiting_id) == "string" and waiting_info.awaiting_holder == event.from then
+                        local stopped = release_waiting_session(waiting_id, waiting_info)
+                        if stopped then return stopped end
+                    end
+                end
                 for session_id, session_info in pairs(state.active_sessions) do
                     if type(session_id) == "string" and session_info.pid == event.from then
                         action_intents:forget(session_id)
                         if type(exit_result) == "table" and exit_result.status == "refused" then
-                            fail_start_requests(session_info,
-                                "Failed to create session: " .. tostring(exit_result.error or "Session start refused"))
+                            local refusal = "Failed to create session: " ..
+                                tostring(exit_result.error or "Session start refused")
                             clear_stop_deadline(session_info)
+                            if await_session_holder(session_id, session_info, refusal) then break end
+                            clear_handover(session_info)
+                            fail_start_requests(session_info, refusal)
                             if state.active_sessions[session_id] == session_info then
                                 state.active_sessions[session_id] = nil
                                 state.session_count = state.session_count - 1
                             end
-                            if state.session_count == 0 then
-                                fail_inbox_requests(consts.ERROR_CODES.SESSION_SPAWN,
-                                    "Failed to create session: " ..
-                                    tostring(exit_result.error or "Session start refused"))
-                                gc_ticker:stop()
-                                clear_shutdown_deadline()
-                                ui_action_ticker:stop()
-                                return { status = "shutdown", user_id = state.user_id,
-                                    reason = "no_active_sessions" }
-                            end
+                            local stopped = stop_when_empty(refusal)
+                            if stopped then return stopped end
                             break
                         end
+                        clear_handover(session_info)
 
                         local start_failure = nil
                         if not session_info.open_notified then
