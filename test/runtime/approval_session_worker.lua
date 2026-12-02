@@ -49,6 +49,34 @@ local function run(args: any)
     local session_id = args.session_id
     local storage = assert(store.get(STATE))
     local reply = storage:get("reply:" .. tostring(session_id))
+    if fixture.b10_context_during_read then
+        local process_tools = message_handlers.process_tools
+        message_handlers.process_tools = function(ctx, op)
+            local runtime, err = message_handlers._resolve_tool_runtime_context(ctx, op,
+                { registry_id = "wippy.agent.tools:attention_context_set" }, "b10-context")
+            assert(runtime, err)
+            process.send(reply, "b10:context-ready", { session_id = session_id,
+                runtime = runtime.attention_context_runtime })
+            return process_tools(ctx, op)
+        end
+    end
+    if fixture.b10_pause_after_read then
+        local process_tools = message_handlers.process_tools
+        local paused = false
+        message_handlers.process_tools = function(ctx, op)
+            local result = pack(process_tools(ctx, op))
+            if not paused and op.call_message_ids and op.call_message_ids["b10-read"] then
+                paused = true
+                local resume = process.listen("b10:read-resume")
+                process.send(reply, "b10:read-stored", { session_id = session_id,
+                    message_id = op.call_message_ids["b10-read"], pid = process.pid() })
+                local selected = channel.select({ resume:case_receive(), time.after("10s"):case_receive() })
+                process.unlisten(resume)
+                assert(selected.channel == resume, "B10 stored read was not resumed")
+            end
+            return table.unpack(result, 1, result.n)
+        end
+    end
     if fixture.m2_context then
         local availability = require("attention_availability")
         local session_repo = require("session_repo")

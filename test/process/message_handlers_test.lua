@@ -284,6 +284,45 @@ local function define_tests()
             test.eq(model_steps, 2)
             test.eq(#captured.session_errors, 0)
         end)
+
+        it("FR-008 excludes configuration errors after switching to a different agent", function()
+            local first, next_agent = fake_agent(nil), fake_agent(nil)
+            first.tools = { public = { registry_id = "first-public" } }
+            next_agent.id = "agent:replacement"
+            next_agent.agent_options.tool_approval = {}
+            next_agent.tools = {
+                required = { registry_id = "next-private", meta = { private = true, approval = "required" } },
+                public = { registry_id = "next-public" },
+            }
+            local ctx = mock_ctx(first)
+            ctx.session_id = notice_fixtures.new_session()
+            local persisted = assert(notice_writer.new(ctx.session_id))
+            ctx.writer.update_tool_approval = function(_, update) return persisted:update_tool_approval(update) end
+            local offered = {}
+            local function provider_step(self)
+                local ids = {}
+                for _, tool in pairs(self.tools) do ids[#ids + 1] = tool.registry_id end
+                table.sort(ids)
+                offered[#offered + 1] = table.concat(ids, ",")
+                return { result = "Continue." }
+            end
+            first.step, next_agent.step = provider_step, provider_step
+            local _, err = user_step(ctx)
+            test.is_nil(err)
+            test.eq(offered[1], "first-public")
+            ctx.config.agent_id = next_agent.id
+            ctx.agent_ctx.load_agent = function(_, id)
+                test.eq(id, next_agent.id)
+                return next_agent
+            end
+            ctx.agent_ctx.get_current_agent = function() return next_agent end
+            ctx.agent_ctx.active_traits = { { id = activation.TRAIT_ID, context = { require = "marked" } } }
+            _, err = message_handlers.agent_step(ctx, { message_id = "switched-user", from_user = true })
+            test.is_nil(err)
+            test.eq(#offered, 2)
+            test.eq(offered[2], "next-public")
+            test.not_nil(next_agent.tools.required, "the replacement agent's cached definition stays intact")
+        end)
     end)
 
     describe("Attention notice delivery failures", function()
@@ -374,6 +413,52 @@ local function define_tests()
     end)
 
     describe("Attention at each model boundary", function()
+        it("FR-025 replaces the current note across off partial and on model steps", function()
+            local agent = fake_agent(nil)
+            agent.tools = { read = { registry_id = "wippy.agent.tools:attention_get_tree", meta = { private = true } } }
+            local ctx = mock_ctx(agent, { max_turn_iterations = 0 })
+            local full = {}
+            for _, group in ipairs(attention_availability.GROUPS) do full[group] = { available = true } end
+            local partial = {}
+            for _, group in ipairs(attention_availability.GROUPS) do partial[group] = { available = true } end
+            partial.visual_capture = { available = false, reason = "capture_off" }
+            local steps = { attention_availability.off("config_off"), partial, full }
+            local suffix = ". Continue with the conversation and the other tools. Earlier interface observations do not show the current interface. Do not claim to see the interface."
+            local expected = {
+                "Attention is unavailable: reads, ui_actions, visual_capture, context_control" .. suffix,
+                "Attention is unavailable: visual_capture" .. suffix,
+            }
+            local current, requests = 0, {}
+            ctx.writer.update_attention_announced = function() return nil, nil end
+            ctx.activate_attention_turn = function()
+                return { attention_snapshot = { browser = true, conn_pid = "own", groups = steps[current] } }
+            end
+            agent.step = function(_, builder)
+                local notes = {}
+                local messages = builder:get_messages()
+                for _, message in ipairs(messages) do
+                    for _, part in ipairs(message.content or {}) do
+                        if part.text and part.text:find("Attention is unavailable:", 1, true) then
+                            notes[#notes + 1] = part.text
+                        end
+                    end
+                end
+                test.eq(#notes, current < 3 and 1 or 0)
+                if current < 3 then test.eq(notes[1], expected[current]) end
+                requests[current] = json.encode(messages)
+                for previous = 1, current - 1 do
+                    test.is_nil((requests[current]:find(expected[previous], 1, true)), "earlier note was removed")
+                end
+                return { result = "Continue." }
+            end
+            for index = 1, 3 do
+                current = index
+                local _, err = message_handlers.agent_step(ctx, { message_id = "availability-" .. index, from_user = true })
+                test.is_nil(err)
+            end
+            test.eq(#requests, 3)
+        end)
+
         it("FR-031 a fresh internal step cannot inherit the last browser turn's authority", function()
             local agent = fake_agent(nil)
             agent.tools = { read = { registry_id = "wippy.agent.tools:attention_get_tree", meta = { private = true } } }

@@ -372,7 +372,7 @@ local function define_tests()
         it("reports an undocumented key and a missing documented key", function()
             -- The comparison itself: a positive control.
             local message = { type = "function_error", session_id = "s", message_id = "m", call_id = "c",
-                function_name = "f", error = "e", outcome = "not_approved", surprise = true,
+                function_name = "f", outcome = "not_approved", surprise = true,
                 approval = { approval_id = "a", state = "denied", ["then"] = "continue", reason = "r" } }
             test.eq(table.concat(problems(message, "function_error_not_approved.json"), "; "),
                 "extra surprise; missing approval.disposition")

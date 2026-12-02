@@ -12,7 +12,7 @@
     "agent_id": "app.agents:billing",
     "status": "error",
     "outcome": "not_approved",
-    "result": "Not run: you denied this call.",
+    "result": null,
     "duration_ms": null,
     "approval": {
       "approval_id": "019ad0ab-0000-7000-8000-0000000000a1",
@@ -81,14 +81,10 @@
     },
     "error": {
       "level": "full",
-      "availability": "available",
-      "summary": "The tool failed",
-      "preview": {
-        "value": "Not run: you denied this call.",
-        "cut": [],
-        "numbers": []
-      },
-      "has_full": true,
+      "availability": "not_captured",
+      "summary": null,
+      "preview": null,
+      "has_full": false,
       "masked_paths": []
     },
     "timing": {

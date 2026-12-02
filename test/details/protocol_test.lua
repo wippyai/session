@@ -522,14 +522,45 @@ local function define_tests()
             test.eq(#projection.rows(rows, { details_revision = 1, call_details = {} }), 10)
         end)
 
-        it("sends no error text in the live event of a call that did not run for an approval reason", function()
+        for _, reason in ipairs({ "expired", "denied", "superseded", "stopped" }) do
+            it("E06 FR-021 excludes the model instruction from every client payload for " .. reason, function()
+                local row, config = stored("call_not_approved_full", fixture("call_not_approved_full"))
+                local sentinel = "B10_MODEL_INSTRUCTION_" .. reason
+                row.metadata.result = { executed = false, reason = reason,
+                    instruction = sentinel .. ": continue without this tool." }
+                for _, kind in ipairs({ "function_call", "function_error", "function_success", "tool_approval" }) do
+                    local live = projection.event(kind, row, config)
+                    if kind == "function_error" then
+                        test.not_nil(live)
+                        test.eq(live.outcome, "not_approved")
+                        test.is_nil(live.error)
+                    end
+                    test.is_nil((json.encode(live):find(sentinel, 1, true)), kind)
+                end
+                local history = projection.rows({ row }, config)
+                test.eq(#history, 1)
+                test.is_nil((json.encode(history):find(sentinel, 1, true)), "full history payload")
+                test.contains(row.metadata.result.instruction, sentinel, "the stored model instruction is intact")
+            end)
+        end
+
+        it("E06 FR-021 excludes the model instruction of a call that Stop settled while its card waited", function()
+            -- Stop closes the batch with status and outcome cancelled and the
+            -- structured not-run result (events.not_run_settlement).
             local row, config = stored("call_not_approved_full", fixture("call_not_approved_full"))
-            row.metadata.result = { executed = false, reason = "expired",
-                instruction = "The tool did not run, because no decision arrived in time." }
-            local live = projection.event("function_error", row, config)
-            test.not_nil(live)
-            test.eq(live.outcome, "not_approved")
-            test.is_nil(live.error)
+            local sentinel = "B11_MODEL_INSTRUCTION_stopped"
+            row.metadata.status, row.metadata.outcome = "cancelled", "cancelled"
+            row.metadata.result = { executed = false, reason = "stopped", instruction = sentinel .. ": the user stopped." }
+            for _, kind in ipairs({ "function_call", "function_error", "function_success", "tool_approval" }) do
+                local live = projection.event(kind, row, config)
+                if kind == "function_error" then
+                    test.not_nil(live)
+                    test.eq(live.outcome, "cancelled")
+                    test.is_nil(live.error)
+                end
+                test.is_nil((json.encode(live):find(sentinel, 1, true)), kind)
+            end
+            test.is_nil((json.encode(projection.rows({ row }, config)):find(sentinel, 1, true)), "full history payload")
         end)
 
         it("omits decided arguments but rebuilds the summary", function()

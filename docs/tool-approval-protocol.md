@@ -507,7 +507,6 @@ an error chip.
   "message_id": "...",
   "call_id": "call_abc",
   "function_name": "delete_customer",
-  "error": "Not run: you denied this call.",
   "outcome": "not_approved",
   "approval": { "approval_id": "0199...", "state": "denied", "then": "continue", "reason": "Use the staging customer instead.", "disposition": "not_run" }
 }
@@ -515,6 +514,14 @@ an error chip.
 
 `outcome` is `not_approved` for every not-run approval outcome, and `cancelled`
 when Stop ended the call.
+
+A call that did not run for an approval reason (`not_approved`, or `cancelled`
+when Stop ended it while its card waited) carries no error value or result to
+clients in live events or history, at any detail level. Its `details.error` availability is
+`not_captured`, with null summary and preview, `has_full: false`, and no
+masked paths. History `metadata.result` is null, and live events omit `error`.
+Clients word the note from the approval state. The stored instruction remains
+available only to the model.
 
 When a call with an approval record does not run, the Session publishes its
 `tool_approval` state event before the `function_error`. `function_error`

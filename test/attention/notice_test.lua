@@ -76,6 +76,50 @@ local function define_tests()
             test.eq(events[1].data.date, message_repo.get(events[1].message_id).date)
         end)
 
+        it("FR-026 emits one notice and WARN per off on and group change and none when unchanged", function()
+            local id = fx.new_session()
+            local snapshot = { browser = true, groups = groups("declaration_full.json") }
+            local ctx = { session_id = id, config = { agent_id = "attention-agent" }, writer = assert(writer.new(id)),
+                turn_state = { ui_action_runtime = { attention_snapshot = snapshot } } }
+            local events, warnings = {}, {}
+            availability._logger = { warn = function(_, message, fields)
+                warnings[#warnings + 1] = { message = message, fields = fields }
+            end }
+            ctx.upstream = { send_message_update = function(_, message_id, kind, payload)
+                events[#events + 1] = { id = message_id, kind = kind, payload = payload }
+                return true
+            end }
+            local agent = { tools = { read = { registry_id = "wippy.agent.tools:attention_get_tree" } } }
+            test.is_true(availability.announce(ctx, agent, true))
+            test.eq(#events, 0)
+            test.eq(#warnings, 0)
+            local partial = groups("declaration_full.json")
+            partial.visual_capture = { available = false, reason = "capture_off" }
+            local changed_groups = groups("declaration_full.json")
+            changed_groups.ui_actions = { available = false, reason = "chat_hidden" }
+            changed_groups.visual_capture = { available = false, reason = "chat_hidden" }
+            for index, step in ipairs({
+                { groups = groups("declaration_config_off.json"), state = "unavailable",
+                    reason = "reads=config_off,ui_actions=config_off,visual_capture=config_off,context_control=config_off" },
+                { groups = groups("declaration_full.json"), state = "available", reason = "available" },
+                { groups = partial, state = "partial", reason = "visual_capture=capture_off" },
+                { groups = changed_groups, state = "partial", reason = "ui_actions=chat_hidden,visual_capture=chat_hidden" },
+            }) do
+                snapshot.groups = step.groups
+                test.is_true(availability.announce(ctx, agent, true))
+                test.eq(#events, index, "one notice per change")
+                test.eq(#warnings, index, "one WARN per change")
+                test.eq(fx.count("messages", id), index)
+                test.eq(events[index].kind, "attention_availability")
+                test.eq(events[index].payload.data.state, step.state)
+                test.eq(warnings[index].fields.reason, step.reason)
+                test.is_true(availability.announce(ctx, agent, true))
+                test.eq(#events, index, "unchanged step has no notice")
+                test.eq(#warnings, index, "unchanged step has no WARN")
+                test.eq(fx.count("messages", id), index, "unchanged step stores no notice")
+            end
+        end)
+
         it("FR-026 locks notice and state together and preserves unrelated config writers", function()
             local id = fx.new_session({ config = { existing = true } })
             local stale = assert(session_repo.get(id)).config

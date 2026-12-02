@@ -667,6 +667,16 @@ entries:
     prompt: Test only.
     tools: [app.runtime:approval_own_ui_tool]
 
+  - name: attention_full_agent
+    kind: registry.entry
+    meta:
+      type: agent.gen1
+      name: Attention provider inventory fixture
+    model: gpt-4o
+    prompt: Test only.
+    tools: [wippy.agent.tools:attention_read_receipt]
+    traits: [wippy.agent.traits:attention]
+
   - name: approval_own_ui_tool
     kind: function.lua
     meta:
@@ -688,7 +698,7 @@ entries:
       timeout: 180s
     source: file://approval_runtime_test.lua
     method: attention
-    modules: [security, store, uuid, time, json, sql, hash]
+    modules: [security, store, uuid, time, json, sql, hash, funcs]
     imports:
       test: wippy.test:test
       consts: wippy.session:consts
@@ -746,7 +756,7 @@ entries:
       timeout: 180s
     source: file://approval_runtime_test.lua
     method: wait
-    modules: [security, store, uuid, time, json, sql, hash]
+    modules: [security, store, uuid, time, json, sql, hash, funcs]
     imports:
       test: wippy.test:test
       consts: wippy.session:consts
@@ -768,7 +778,7 @@ entries:
       timeout: 240s
     source: file://approval_runtime_test.lua
     method: recovery
-    modules: [security, store, uuid, time, json, sql, hash]
+    modules: [security, store, uuid, time, json, sql, hash, funcs]
     imports:
       test: wippy.test:test
       consts: wippy.session:consts
@@ -790,7 +800,7 @@ entries:
       timeout: 180s
     source: file://approval_runtime_test.lua
     method: surfaces
-    modules: [security, store, uuid, time, json, sql, hash]
+    modules: [security, store, uuid, time, json, sql, hash, funcs]
     imports:
       test: wippy.test:test
       consts: wippy.session:consts
@@ -812,7 +822,7 @@ entries:
       timeout: 300s
     source: file://approval_runtime_test.lua
     method: injection
-    modules: [security, store, uuid, time, json, sql, hash]
+    modules: [security, store, uuid, time, json, sql, hash, funcs]
     imports:
       test: wippy.test:test
       consts: wippy.session:consts

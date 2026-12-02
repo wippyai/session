@@ -32,13 +32,13 @@ local function generate(request)
     local reply = storage:get("reply:" .. session_id)
     if reply then
         process.send(reply, "approval:provider_call", { session_id = session_id, call_number = number,
-            messages = request.messages })
+            messages = request.messages, tools = request.tools })
     end
     local script = storage:get("script:" .. session_id) or {}
     local step = script[number] or {}
     local calls = {}
     for _, call in ipairs(step.calls or {}) do
-        calls[#calls + 1] = { id = call.id, name = call.tool, registry_id = "app.runtime:" .. call.tool,
+        calls[#calls + 1] = { id = call.id, name = call.tool, registry_id = call.registry_id or "app.runtime:" .. call.tool,
             arguments = call.arguments or ('{"n":' .. tostring(call.n or 0) .. '}'),
             raw_arguments = call.raw_arguments, arguments_error = call.arguments_error }
     end

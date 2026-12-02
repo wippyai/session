@@ -193,7 +193,14 @@ function projection.row(row: any, config: any, private_names: any, memo: any?): 
     if outcome ~= "cancelled" and outcome ~= "not_approved" and outcome ~= "invalid_arguments" and outcome ~= "unknown" then outcome = NULL end
     local pending = status == "pending"
     local success = status == "success"
-    local value_captured = (meta.result ~= nil or meta.result_captured == true) and outcome ~= "unknown"
+    -- A call that did not run for an approval reason (outcome not_approved, or
+    -- Stop while its card waited, outcome cancelled) has no tool error: its
+    -- stored result is the Session's instruction to the model. Clients take
+    -- the reason from the approval record and word it themselves (FR-021).
+    local not_run = outcome == "not_approved"
+        or (type(meta.result) == "table" and meta.result.executed == false)
+    local value_captured = (meta.result ~= nil or meta.result_captured == true)
+        and outcome ~= "unknown" and not not_run
     local result_capture = pending and "pending" or (success and value_captured and "available" or "not_captured")
     local error_capture = pending and "pending" or (not success and value_captured and "available" or "not_captured")
     local duration = meta.duration_ms
@@ -272,9 +279,6 @@ function projection.event(kind: string, row: any, config: any): any
         details = value.details, outcome = value.metadata.outcome,
         duration_ms = value.metadata.duration_ms, details_revision = value.details_revision,
         approval = value.metadata.approval }
-    -- A call that did not run for an approval reason has no tool error: its
-    -- stored result is the Session's instruction to the model. Clients take
-    -- the reason from the approval record and word it themselves.
     if kind == "function_error" and value.metadata.outcome ~= "not_approved"
         and value.details.error.availability == "available" then
         if value.details.error.level == "summary" then payload.error = "The tool failed"

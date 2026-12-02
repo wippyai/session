@@ -281,6 +281,14 @@ A disconnection alone never creates `unknown`. These outcomes use projected
 status `error`; clients choose labels from status and outcome, without
 reading failure text.
 
+A call that did not run for an approval reason (`not_approved`, or `cancelled`
+when Stop ended it while its card waited) carries no error value or result to
+clients in live events or history, at any detail level. Its `details.error` availability is
+`not_captured`, with null summary and preview, `has_full: false`, and no
+masked paths. Its `metadata.result` is null, and live events omit `error`.
+Clients word the note from the approval state. The stored model instruction
+is not client error text.
+
 A successful empty string is stored and returned as `""`; a successful
 JSON null is returned as null but has an available descriptor. A missing
 result also returns null but has `availability: not_captured`.
@@ -290,7 +298,7 @@ decoded is not echoed as arguments; its arguments part is `not_captured`.
 Its failure explanation still follows the error level.
 
 When status is success, `metadata.result` belongs only to the result part.
-For a terminal failure it belongs only to error. At error summary, the error
+For other terminal failures it belongs only to error. At error summary, the error
 descriptor has `The tool failed`, but `metadata.result` stays null.
 In particular, `result: full` with `error: none` returns no error text
 through result, error, metadata or an approval display.

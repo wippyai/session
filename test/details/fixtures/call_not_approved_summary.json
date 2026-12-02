@@ -68,8 +68,8 @@
     },
     "error": {
       "level": "summary",
-      "availability": "available",
-      "summary": "The tool failed",
+      "availability": "not_captured",
+      "summary": null,
       "preview": null,
       "has_full": false,
       "masked_paths": []

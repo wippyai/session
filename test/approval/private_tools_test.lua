@@ -27,7 +27,9 @@ local function define_tests()
         before_each(function()
             saved = { registry = tool_meta._registry_get, schema = tool_meta._schema,
                 enforcement = activation._enforcement, wait = approval_gate._wait, find = message_repo.find,
-                gate = message_handlers._approval_gate }
+                gate = message_handlers._approval_gate, grants = approval_repo.list_grants,
+                request = approval_repo.create_request, timestamp = approval_repo.timestamp,
+                activity = approval_repo.write_activity, now = activation.now, transact = approval_repo.transact }
             clock, logs = 1000, {}
             sink = {}
             for _, level in ipairs({ "error", "info", "warn" }) do
@@ -44,6 +46,10 @@ local function define_tests()
             activation._enforcement, approval_gate._wait = saved.enforcement, saved.wait
             message_repo.find = saved.find
             message_handlers._approval_gate = saved.gate
+            approval_repo.list_grants, approval_repo.create_request = saved.grants, saved.request
+            approval_repo.timestamp, approval_repo.write_activity = saved.timestamp, saved.activity
+            activation.now = saved.now
+            approval_repo.transact = saved.transact
             private_tools._logger, private_tools._now, private_tools._find = nil, nil, nil
             approval_gate._logger, recovery._logger = nil, nil
             private_tools.reset_logs()
@@ -379,7 +385,26 @@ local function define_tests()
             test.eq(logs[102].fields.suppressed, 0, "reported process suppressions must not be counted twice")
         end)
 
-        it("B8 logs exact errors fields startup scan and rate limits without content", function()
+        it("S3.2 FR-013 binding a strict agent logs the required private tool error", function()
+            activation._enforcement = function() return "enforce" end
+            tool_meta._registry_get, tool_meta._schema = function() return nil end, function() return nil end
+            local ctx = { session_id = "strict-bind", config = { agent_id = "strict-agent" },
+                agent_ctx = { active_traits = { { id = activation.TRAIT_ID,
+                    context = { require = "all_strict" } } } } }
+            local agent = { agent_options = { tool_approval = {} }, tools = {
+                required = { registry_id = "required-private", meta = { private = true, approval = "required" } },
+            } }
+            local bound = activation.bind(ctx, agent)
+            test.is_nil(bound.tools.required)
+            test.eq(#logs, 1, "the bind itself emits the diagnostic")
+            test.eq(logs[1].level, "error")
+            test.eq(logs[1].fields.phase, "bind")
+            test.eq(logs[1].fields.tool_id, "required-private")
+            test.eq(logs[1].fields.require, "all_strict")
+            test.eq(logs[1].message, "Private tool needs approval, so it will not run. A private tool cannot show an approval card. Fix one of: remove its approval requirement (and use require: marked or all on the agent), or remove private: true and hide its content with display levels.")
+        end)
+
+        it("SC-003 logs exact errors fields startup scan and rate limits without content", function()
             private_tools._find = function() return {
                 { id = "private", meta = { private = true, approval = { required = "bad" } } },
                 { id = "public", meta = { approval = true } },
@@ -390,6 +415,7 @@ local function define_tests()
             test.eq(startup_log.level, "error")
             test.eq(startup_log.message, "Private tool needs approval, so it will not run. A private tool cannot show an approval card. Fix one of: remove its approval requirement (and use require: marked or all on the agent), or remove private: true and hide its content with display levels.")
             test.eq(startup_log.fields.phase, "startup")
+            test.eq(startup_log.fields.tool_id, "private")
             test.eq(startup_log.fields.agent_id, json.null)
             local ctx = { session_id = "s", config = { agent_id = "a" }, arguments = "SECRET" }
             for _, phase in ipairs({ "bind", "dispatch", "recovery" }) do
@@ -479,8 +505,18 @@ local function define_tests()
             end)
         end
 
-        it("B8 mixed approvals settle the private guard first and disclose only public scope", function()
+        it("FR-009 FR-019 settles private calls before grants requests deadlines or activity", function()
             local ctx, captured = fx.new_ctx({ live = 1, policy = { approve_all = "session" } })
+            local identity = fx.create_tool_grant(ctx, fx.PRIVATE)
+            local grant = assert(approval_repo.transact(ctx.session_id, function(dbtx)
+                return approval_repo.create_grant(dbtx, { grant_id = "session-" .. ctx.session_id,
+                    session_id = ctx.session_id, owner_id = ctx.user_id, epoch = ctx.session_id,
+                    scope = "session", created_by = ctx.user_id,
+                    manifest = { { registry_id = fx.PRIVATE, fingerprint = identity.fingerprint } } })
+            end))
+            test.eq(grant.status, "active")
+            test.eq(grant.manifest[1].registry_id, fx.PRIVATE)
+            test.eq(grant.manifest[1].fingerprint, identity.fingerprint)
             ctx.current_agent.tools = {
                 marked = { registry_id = fx.MARKED },
                 plain = { registry_id = fx.PLAIN },
@@ -491,6 +527,31 @@ local function define_tests()
                 { id = "public", registry_id = fx.MARKED },
             })
             op.validated_tools.private.meta = { private = true, approval = "required" }
+            local consulted = {}
+            local current_tx = nil
+            -- Clock spies also run inside repository writes, without a transaction argument.
+            approval_repo.transact = function(session_id, fn)
+                return saved.transact(session_id, function(dbtx)
+                    current_tx = dbtx
+                    local ok, result, err, extra = pcall(fn, dbtx)
+                    current_tx = nil
+                    if not ok then error(result, 0) end
+                    return result, err, extra
+                end)
+            end
+            local function after_settlement(name, original)
+                return function(...)
+                    local row = assert(message_repo.get(op.call_message_ids.private, { tx = current_tx }))
+                    test.eq(row.metadata.outcome, "not_approved", name)
+                    consulted[name] = (consulted[name] or 0) + 1
+                    return original(...)
+                end
+            end
+            approval_repo.list_grants = after_settlement("grant lookup", saved.grants)
+            approval_repo.create_request = after_settlement("request creation", saved.request)
+            activation.now = after_settlement("deadline clock", saved.now)
+            approval_repo.timestamp = after_settlement("deadline creation", saved.timestamp)
+            approval_repo.write_activity = after_settlement("activity creation", saved.activity)
             approval_gate._wait = function()
                 test.eq(fx.row(op.call_message_ids.private).metadata.outcome, "not_approved")
                 local records = fx.records_by_call(ctx.session_id, batch.batch_id)
@@ -509,6 +570,9 @@ local function define_tests()
             assert(message_handlers.process_tools(ctx, op))
             test.is_true(op.caller.launches.public)
             test.is_nil(op.caller.launches.private)
+            for _, name in ipairs({ "grant lookup", "request creation", "deadline clock", "deadline creation", "activity creation" }) do
+                test.is_true((consulted[name] or 0) > 0, name .. " spy was exercised by the public peer")
+            end
             for _, update in ipairs(captured.updates) do test.is_true(update.id ~= "private") end
             local row = fx.row(op.call_message_ids.public)
             row.metadata.approval.display.approve_all_scope = { scope = "session", tools = { "malformed" } }
@@ -581,24 +645,37 @@ local function define_tests()
             end
         end)
 
-        it("B8 rechecks privacy before release", function()
+        it("E01 rechecks the registry entry when a public card is approved", function()
             local ctx, captured = fx.new_ctx({ live = 1 })
+            local entry = tool_meta.entry(fx.MARKED)
+            local changed, rechecks = false, 0
+            tool_meta._registry_get = function(id)
+                if id == fx.MARKED then
+                    if changed then rechecks = rechecks + 1 end
+                    return entry
+                end
+                return saved.registry and saved.registry(id) or nil
+            end
             local op, batch = fx.round(ctx, { { id = "changed", registry_id = fx.MARKED } })
             approval_gate._wait = function()
                 local record = assert(fx.records_by_call(ctx.session_id, batch.batch_id).changed)
+                test.eq(record.state, "pending")
+                local replacement = {}
+                for key, value in pairs(entry) do replacement[key] = value end
+                replacement.meta = {}
+                for key, value in pairs(entry.meta) do replacement.meta[key] = value end
+                replacement.meta.private = true
+                entry, changed = replacement, true
                 assert(approval_repo.transact(ctx.session_id, function(dbtx)
                     return approval_repo.decide(dbtx, ctx.session_id, record.approval_id, record.revision,
                         { state = "approved", decided_via = "user", decided_by = ctx.user_id })
                 end))
-                tool_meta._schema = function(id)
-                    if id == fx.MARKED then return { meta = { private = true, approval = "required" } } end
-                    return nil
-                end
                 captured.updates = {}
                 return { release = true }
             end
             assert(message_handlers.process_tools(ctx, op))
             test.is_nil(op.caller.launches.changed)
+            test.is_true(rechecks > 0, "dispatch must read the changed registry entry")
             local row = fx.row(op.call_message_ids.changed)
             test.eq(row.metadata.outcome, "not_approved")
             test.eq(row.metadata.result.reason, "private_approval_config_invalid")
@@ -607,8 +684,10 @@ local function define_tests()
             test.eq(assert(logs[1]).fields.phase, "dispatch")
         end)
 
-        it("B8 recovery interrupts a pending 0.7.x private request without publication", function()
+        it("FR-032 recovery logs the private configuration error and interrupts without publication", function()
             for _, protected in ipairs({ true, false }) do
+                private_tools.reset_logs()
+                logs = {}
                 local ctx, op, batch, captured = fx.crashed_batch({ calls = {
                     { id = "call-a", registry_id = fx.PRIVATE, type = "private_function", args = { secret = "SECRET" } },
                 }, requests = { ["call-a"] = "pending" }, no_controls = true })
@@ -619,7 +698,12 @@ local function define_tests()
                 test.eq(fx.row(op.call_message_ids["call-a"]).metadata.outcome, "not_approved")
                 test.is_nil(assert(approval_repo.read_activity(nil, ctx.session_id)).activity)
                 test.eq(#captured.updates, 0)
-                test.eq(assert(logs[1]).fields.phase, "recovery")
+                local diagnostic = assert(logs[#logs])
+                test.eq(diagnostic.fields.phase, "recovery")
+                test.eq(diagnostic.level, "error")
+                test.eq(diagnostic.fields.tool_id, fx.PRIVATE)
+                test.eq(diagnostic.fields.reason, "private_approval_required")
+                test.eq(diagnostic.message, "Private tool needs approval, so it will not run. A private tool cannot show an approval card. Fix one of: remove its approval requirement (and use require: marked or all on the agent), or remove private: true and hide its content with display levels.")
                 test.is_nil((json.encode(logs):find("SECRET", 1, true)))
                 test.eq((recovery.recover_calls(ctx.session_id, nil, protected, ctx.upstream)), 0)
             end
@@ -661,6 +745,54 @@ local function define_tests()
             test.eq(fx.row(op.call_message_ids["call-a"]).metadata.outcome, "unknown")
             test.eq(#captured.updates, 0)
             test.eq(fx.launches(op.caller), 0)
+        end)
+
+        it("E05 FR-020 SC-002 retries a failed card send through the real gate wait", function()
+            local ctx = fx.new_ctx({ live = 1 })
+            local op, batch = fx.round(ctx, { { id = "public", registry_id = fx.MARKED } })
+            local attempts, delivered, waiting_without_card = 0, 0, 0
+            local running, approval_id, pending_revision
+            ctx.upstream.send_message_update = function(_, _, kind, payload)
+                if kind ~= "tool_approval" or payload.approval.state ~= "pending" then return true end
+                attempts = attempts + 1
+                local record = assert(fx.records_by_call(ctx.session_id, batch.batch_id).public)
+                approval_id, pending_revision = record.approval_id, record.revision
+                test.eq(delivered, 0)
+                if attempts == 1 then return nil, "injected card delivery failure" end
+                test.eq(attempts, 2, "one retry must deliver the card")
+                test.not_nil(running, "the retry must come from the real wait loop")
+                test.is_nil(running.published[approval_id], "a send in progress is not delivered")
+                delivered = delivered + 1
+                assert(approval_repo.transact(ctx.session_id, function(dbtx)
+                    return approval_repo.decide(dbtx, ctx.session_id, record.approval_id, record.revision,
+                        { state = "approved", decided_via = "user", decided_by = ctx.user_id })
+                end))
+                ctx.approval_wake:notify("decision")
+                return true
+            end
+            approval_gate._wait = function(context, run, waiting)
+                running = run
+                test.eq(attempts, 1)
+                test.eq(delivered, 0)
+                test.is_nil(run.published[approval_id])
+                test.eq(assert(approval_repo.read_activity(nil, ctx.session_id)).activity.kind, "awaiting_tool_approval")
+                waiting_without_card = waiting_without_card + 1
+                local warning = assert(logs[#logs])
+                test.eq(warning.level, "warn")
+                test.eq(warning.message, "tool approval record was not delivered")
+                test.eq(warning.fields.approval_id, approval_id)
+                test.eq(warning.fields.reason, "send_failed")
+                local outcome, err = saved.wait(context, run, waiting)
+                test.eq(attempts, 2)
+                test.eq(delivered, 1)
+                test.eq(run.published[approval_id], pending_revision)
+                return outcome, err
+            end
+            local _, err = message_handlers.process_tools(ctx, op)
+            test.is_nil(err)
+            test.eq(waiting_without_card, 1, "the wait without a card ends at the first retry")
+            test.is_true(op.caller.launches.public)
+            test.is_nil(assert(approval_repo.read_activity(nil, ctx.session_id)).activity)
         end)
 
         it("B8 publish retries failures and marks success once in gate and recovery", function()

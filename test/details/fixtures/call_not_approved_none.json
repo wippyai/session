@@ -65,7 +65,7 @@
     },
     "error": {
       "level": "none",
-      "availability": "restricted",
+      "availability": "not_captured",
       "summary": null,
       "preview": null,
       "has_full": false,

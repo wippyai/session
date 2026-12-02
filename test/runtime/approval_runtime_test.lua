@@ -1278,9 +1278,213 @@ end
 local function define_attention_tests()
     local attention_fixtures = require("availability_test")
     local hash = require("hash")
+    local funcs = require("funcs")
+    local function attention_session(script, fixture)
+        local owner = new_user()
+        local session_id = new_session(owner, script)
+        assert(session_repo.update_session_meta(session_id, { config = { agent_id = "app.runtime:attention_full_agent" } }))
+        if fixture and fixture.b10_context_during_read then
+            assert(session_repo.update_attention_context(session_id, true, nil, "test"))
+        end
+        local handle = via_plugin(start_plugin(owner, fixture), session_id, owner, new_connection())
+        local since = mark()
+        handle:open()
+        await(status_of(session_id, STATUS.IDLE), "Attention startup idle", since)
+        return handle
+    end
+    local function send_attention(handle, text)
+        local since = mark()
+        assert(process.send(handle.plugin, consts.PLUGIN_TOPICS.MESSAGE, { session_id = handle.session_id,
+            conn_pid = handle.conn, request_id = uuid.v7(), data = { text = text, runtime_context = { attention = {
+                host_instance_id = "host-1", agent_actions_enabled = true,
+                availability = attention_fixtures.fixture("declaration_full.json"),
+            } } } }))
+        return since
+    end
+    local function provider_call(session_id, number, since)
+        return await(function(topic, data)
+            return topic == "approval:provider_call" and data.session_id == session_id and data.call_number == number
+        end, "Attention provider call " .. number, since)
+    end
+    local function provider_ids(called)
+        local ids = {}
+        for _, tool in ipairs(called.tools or {}) do
+            test.not_nil(tool.registry_id, "provider tool must retain its registry identity")
+            ids[#ids + 1] = tool.registry_id
+        end
+        table.sort(ids)
+        return ids
+    end
+    local function read_row(session_id)
+        local rows = {}
+        for _, row in ipairs(assert(message_repo.list_by_session(session_id)).messages) do
+            if row.metadata and row.metadata.call_id == "b10-read" then rows[#rows + 1] = row end
+        end
+        test.eq(#rows, 1, "one stored read call")
+        test.eq(rows[1].metadata.registry_id, "wippy.agent.tools:attention_get_tree")
+        return rows[1]
+    end
+    local function pending_read(handle, since)
+        local forwarded = await(function(topic, data)
+            return topic == "approval:conn" and data.conn == handle.conn and data.topic == "session_ui_action_request"
+                and data.data.request_id == "b10-read"
+        end, "pending Attention read", since)
+        test.eq(forwarded.data.mode, "inspect")
+        test.eq(forwarded.data.session_id, handle.session_id)
+        test.eq(forwarded.data.host_instance_id, "host-1")
+        test.eq(forwarded.data.query.operation, "tree")
+        test.eq(read_row(handle.session_id).metadata.status, "pending")
+        return forwarded.data
+    end
+    local function answer_read(handle, action, sentinel)
+        local stamp = time.now():utc():format(time.RFC3339)
+        assert(process.send(handle.plugin, consts.PLUGIN_TOPICS.UI_ACTION_RESULT, {
+            session_id = handle.session_id, conn_pid = handle.conn, request_id = uuid.v7(), data = {
+                schema = "wippy.ui-action.v1", message_type = "result", result_id = uuid.v7(),
+                in_reply_to_action_id = action.action_id, request_id = action.request_id,
+                session_id = handle.session_id, host_instance_id = "host-1", completed_at = stamp,
+                status = "inspected", targets = {}, inspection = {
+                    request_id = "b10-query", host_instance_id = "host-1", measured_at = stamp, outcome = "ok",
+                    revisions = { tree = 1, observation = 1, geometry = 1 }, omissions = {}, data = { nodes = { {
+                        ref = { node_id = "b10-node", host_instance_id = "host-1", mount_id = "b10-mount", generation = 1 },
+                        kind = "semantic", state = "mounted", summary = { name = sentinel },
+                        path = { { kind = "host", mount_id = "b10-mount", generation = 1 } },
+                    } } },
+                },
+            },
+        }))
+    end
+    local function connection_reply(handle, request_id, since)
+        return await(function(topic, data)
+            return topic == "approval:conn" and data.conn == handle.conn and type(data.data) == "table"
+                and data.data.request_id == request_id
+        end, "Attention command reply", since).data
+    end
+    local function read_call()
+        return { id = "b10-read", tool = "attention_get_tree", registry_id = "wippy.agent.tools:attention_get_tree",
+            -- Providers return decoded arguments before the Attention trait guard runs.
+            arguments = {} }
+    end
     describe("Attention model requests through the Session plugin", function()
         before_all(function() wait_for_boot.run() end)
         after_each(function() cleanup() end)
+
+        it("FR-023 offers the exact Attention tool ids to the provider without the read receipt", function()
+            local handle = attention_session({})
+            local since = send_attention(handle, "List the available tools.")
+            local called = provider_call(handle.session_id, 1, since)
+            local expected = {
+                "wippy.agent.tools:attention_context_set", "wippy.agent.tools:attention_find_css",
+                "wippy.agent.tools:attention_find_semantic", "wippy.agent.tools:attention_get_cursor",
+                "wippy.agent.tools:attention_get_focus", "wippy.agent.tools:attention_get_geometry",
+                "wippy.agent.tools:attention_get_node", "wippy.agent.tools:attention_get_selection",
+                "wippy.agent.tools:attention_get_tree", "wippy.agent.tools:attention_hit_test",
+                "wippy.agent.tools:ui_action_capture_visual", "wippy.agent.tools:ui_action_confirm",
+                "wippy.agent.tools:ui_action_highlight", "wippy.agent.tools:ui_action_select",
+            }
+            table.sort(expected)
+            test.eq(json.encode(provider_ids(called)), json.encode(expected), "scan the entire provider list")
+            test.is_nil((json.encode(called.tools):find("attention_read_receipt", 1, true)))
+            turn_end(handle.session_id, 1, since)
+        end)
+
+        it("E18 retains a stored Attention read in the model request after availability loss with a separate note", function()
+            local handle = attention_session({ { calls = { read_call() } } }, { b10_pause_after_read = true })
+            local since = send_attention(handle, "Read the interface, then continue.")
+            local action = pending_read(handle, since)
+            local sentinel = "B10_OBSERVATION_BEFORE_LOSS"
+            answer_read(handle, action, sentinel)
+            local paused_read = await(function(topic, data)
+                return topic == "b10:read-stored" and data.session_id == handle.session_id
+            end, "stored Attention observation", since)
+            local stored = read_row(handle.session_id)
+            test.eq(stored.metadata.status, "success")
+            test.eq(stored.metadata.result.schema, "wippy.attention.model.v1")
+            test.eq(stored.metadata.result.status, "inspected")
+            test.eq(stored.metadata.result.outcome, "ok")
+            local observation = json.encode(stored.metadata.result)
+            test.contains(observation, sentinel)
+            local off = attention_fixtures.fixture("declaration_config_off.json")
+            off.revision = 2
+            local request_id = handle:command({ command = "attention_availability", availability = off })
+            test.is_true(connection_reply(handle, request_id, since).success)
+            -- The plugin sends the update to the Session before its reply, and then
+            -- forwards this command after it. The Session answers the command
+            -- through the relay hub (this process), not through the connection.
+            local barrier = handle:command({ command = "context_transport_capabilities", capabilities_version = 1 })
+            test.is_true(await(reply_to(barrier), "Session barrier reply", since).success)
+            assert(process.send(paused_read.pid, "b10:read-resume", true))
+            local called = provider_call(handle.session_id, 2, since)
+            test.eq(#provider_ids(called), 0)
+            test.contains(json.encode(called.messages), sentinel)
+            local notes = {}
+            for _, message in ipairs(called.messages) do
+                for _, part in ipairs(message.content or {}) do
+                    if part.text and part.text:find("Attention is unavailable:", 1, true) then
+                        notes[#notes + 1] = part.text
+                        test.is_nil((part.text:find(sentinel, 1, true)), "the observation is separate from the note")
+                    end
+                end
+            end
+            test.eq(#notes, 1)
+            test.eq(notes[1], "Attention is unavailable: reads, ui_actions, visual_capture, context_control. Continue with the conversation and the other tools. Earlier interface observations do not show the current interface. Do not claim to see the interface.")
+            turn_end(handle.session_id, 2, since)
+            test.eq(json.encode(read_row(handle.session_id).metadata.result), observation)
+        end)
+
+        it("FR-030 attention_context_set false preserves a pending read and later read tools without automatic context", function()
+            local handle = attention_session({ { calls = { read_call() } } }, { b10_context_during_read = true })
+            test.is_true(session_repo.get(handle.session_id).attention_context.enabled)
+            local since = send_attention(handle, "Read once and turn off automatic context.")
+            local action = pending_read(handle, since)
+            local ready = await(function(topic, data)
+                return topic == "b10:context-ready" and data.session_id == handle.session_id
+            end, "Session-issued context control authority", since)
+            test.eq(read_row(handle.session_id).metadata.status, "pending")
+            local changed, err = funcs.new():with_context({ call_id = "b10-context",
+                attention_context_runtime = ready.runtime }):call("wippy.agent.tools:attention_context_set", { enabled = false })
+            test.is_nil(err)
+            test.is_false(changed.attention_context.enabled)
+            local announced = await(function(_, data)
+                return type(data) == "table" and data.session_id == handle.session_id
+                    and type(data.attention_context) == "table" and data.attention_context.enabled == false
+            end, "automatic context setting sent to the client", since)
+            test.eq(announced.attention_context.revision, changed.attention_context.revision)
+            test.eq(read_row(handle.session_id).metadata.status, "pending", "disabling context did not settle the read")
+            local sentinel = "B10_READ_ACCEPTED_WITH_CONTEXT_OFF"
+            answer_read(handle, action, sentinel)
+            local called = provider_call(handle.session_id, 2, since)
+            local ids = provider_ids(called)
+            for _, id in ipairs({ "attention_find_semantic", "attention_find_css", "attention_get_node", "attention_get_tree",
+                "attention_get_geometry", "attention_get_cursor", "attention_get_focus", "attention_get_selection", "attention_hit_test" }) do
+                local found = 0
+                for _, offered in ipairs(ids) do if offered == "wippy.agent.tools:" .. id then found = found + 1 end end
+                test.eq(found, 1, id .. " remains offered after context is disabled")
+            end
+            local result = read_row(handle.session_id).metadata.result
+            test.eq(result.status, "inspected")
+            test.eq(result.outcome, "ok")
+            test.contains(json.encode(result), sentinel)
+            test.contains(json.encode(called.messages), sentinel)
+            turn_end(handle.session_id, 2, since)
+            local later = send_attention(handle, "Continue with automatic context off.")
+            local next_call = provider_call(handle.session_id, 3, later)
+            test.is_false(session_repo.get(handle.session_id).attention_context.enabled)
+            for _, message in ipairs(next_call.messages) do
+                if message.role == "user" then
+                    test.is_nil((json.encode(message):find('"kind":"wippy.attention"', 1, true)))
+                end
+            end
+            turn_end(handle.session_id, 3, later)
+            local users = 0
+            for _, row in ipairs(assert(message_repo.list_by_session(handle.session_id)).messages) do
+                if row.type == "user" then
+                    users = users + 1
+                    test.eq(#((row.metadata or {}).context_attachments or {}), 0, "no automatic context was added")
+                end
+            end
+            test.eq(users, 2)
+        end)
 
         it("M2 S7 refuses attention_context_set when the turn context control is unavailable", function()
             local owner = new_user()
