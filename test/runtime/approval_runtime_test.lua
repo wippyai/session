@@ -1277,9 +1277,75 @@ end
 
 local function define_attention_tests()
     local attention_fixtures = require("availability_test")
+    local hash = require("hash")
     describe("Attention model requests through the Session plugin", function()
         before_all(function() wait_for_boot.run() end)
         after_each(function() cleanup() end)
+
+        it("M2 S7 refuses attention_context_set when the turn context control is unavailable", function()
+            local owner = new_user()
+            local session_id = new_session(owner, {})
+            local initial = assert(session_repo.update_attention_context(session_id, true, nil, "test"))
+            local handle = direct(session_id, owner, { m2_context = "refuse" })
+            local since = mark()
+            handle:message("Check unavailable context control.")
+            local response = await(function(topic) return topic == "m2:context-refused" end,
+                "the unavailable context result", since)
+            test.is_nil(response.state)
+            test.eq(response.error, "ATTENTION_CONTEXT_UNAVAILABLE")
+            local current = assert(session_repo.get(session_id)).attention_context
+            test.is_true(current.enabled)
+            test.eq(current.revision, initial.revision)
+        end)
+
+        it("M2 S7 FR-029 settles context control on forced loss before commit exactly once", function()
+            local owner = new_user()
+            local session_id = new_session(owner, {})
+            local initial = assert(session_repo.update_attention_context(session_id, true, nil, "test"))
+            local handle = direct(session_id, owner, { m2_context = "loss" })
+            local since = mark()
+            handle:message("Hold the context write before commit.")
+            local ready = await(function(topic) return topic == "m2:context-ready" end, "context authority", since)
+            local reply_topic = "session_attention_context_result:" .. hash.sha256("m2-context")
+            handle:send("session_attention_context_request", {
+                request_id = "m2-context", reply_topic = reply_topic, capability = ready.capability,
+                session_id = session_id, agent_id = ready.agent_id, enabled = false,
+            })
+            await(function(topic) return topic == "m2:context-precommit" end, "the context precommit pause", since)
+            local loss = {}
+            for _, group in ipairs({ "reads", "ui_actions", "visual_capture", "context_control" }) do
+                loss[group] = { available = false, reason = "config_off" }
+            end
+            local loss_since = mark()
+            handle:send("attention_availability", {
+                session_id = session_id, conn_pid = process.pid(), revision = 2, groups = loss,
+            })
+            -- A missing settlement becomes a named assertion, after both pauses are released.
+            local early = nil
+            local timer = time.timer("1s")
+            while not early do
+                local entry = receive_one(timer)
+                if not entry then break end
+                if entry.topic == reply_topic then early = entry.data end
+            end
+            timer:stop()
+            handle:send("m2:write-resume", true)
+            local written = await(function(topic) return topic == "m2:context-write-done" end,
+                "the rolled back context write", loss_since)
+            handle:send("m2:turn-resume", true)
+            absent(function(topic) return topic == reply_topic end, "a duplicate context result", mark(), "100ms")
+            test.not_nil(early, "forced loss must settle the request while precommit is paused")
+            if early then
+                test.eq(early.error, "ATTENTION_CONTEXT_UNAVAILABLE")
+                test.eq(early.forced_reason, "config_off")
+            end
+            test.eq(count_logged(function(topic) return topic == reply_topic end, loss_since), 1)
+            test.is_nil(written.state)
+            test.eq(written.error, "ATTENTION_CONTEXT_UNAVAILABLE")
+            local current = assert(session_repo.get(session_id)).attention_context
+            test.is_true(current.enabled)
+            test.eq(current.revision, initial.revision)
+        end)
 
         it("S5.1 S5.2 FR-006 private tool_asks_user waits on its own UI without native cards at every level", function()
             for _, level in ipairs({ "marked", "all", "all_strict" }) do

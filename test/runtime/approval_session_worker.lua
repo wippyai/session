@@ -49,6 +49,55 @@ local function run(args: any)
     local session_id = args.session_id
     local storage = assert(store.get(STATE))
     local reply = storage:get("reply:" .. tostring(session_id))
+    if fixture.m2_context then
+        local availability = require("attention_availability")
+        local session_repo = require("session_repo")
+        local agent_step = message_handlers.agent_step
+        local injected = false
+        message_handlers.agent_step = function(ctx, op)
+            if not injected then
+                injected = true
+                local groups = availability.off("config_off")
+                if fixture.m2_context == "loss" then
+                    for _, group in ipairs(availability.GROUPS) do groups[group] = { available = true } end
+                end
+                ctx.turn_state = ctx.turn_state or {}
+                ctx.turn_state.ui_action_runtime = { attention_snapshot = {
+                    browser = true, conn_pid = args.parent_pid, revision = 1, groups = groups,
+                } }
+                if fixture.m2_context == "refuse" then
+                    local state, err = ctx.set_attention_context(false, nil, ctx.config.agent_id)
+                    process.send(reply, "m2:context-refused", { state = state, error = err })
+                else
+                    -- Keep the real turn alive while its inbox handles the request and loss.
+                    local resume = process.listen("m2:turn-resume")
+                    local capability = assert(ctx.issue_attention_control(ctx.config.agent_id, "m2-context"))
+                    process.send(reply, "m2:context-ready", { capability = capability, agent_id = ctx.config.agent_id })
+                    local selected = channel.select({ resume:case_receive(), time.after("10s"):case_receive() })
+                    process.unlisten(resume)
+                    assert(selected.channel == resume, "M2 turn was not resumed")
+                end
+            end
+            return agent_step(ctx, op)
+        end
+        if fixture.m2_context == "loss" then
+            local update = session_repo.update_attention_context
+            session_repo.update_attention_context = function(id, enabled, revision, actor, owner, can_commit, committed)
+                -- Pause inside the real transaction's precommit callback, after the write.
+                local function before_commit()
+                    local resume = process.listen("m2:write-resume")
+                    process.send(reply, "m2:context-precommit", true)
+                    local selected = channel.select({ resume:case_receive(), time.after("10s"):case_receive() })
+                    process.unlisten(resume)
+                    assert(selected.channel == resume, "M2 context write was not resumed")
+                    return can_commit()
+                end
+                local state, err, current = update(id, enabled, revision, actor, owner, before_commit, committed)
+                process.send(reply, "m2:context-write-done", { state = state, error = err })
+                return state, err, current
+            end
+        end
+    end
     if fixture.attention_observe then
         local agent_step = message_handlers.agent_step
         message_handlers.agent_step = function(ctx, op)

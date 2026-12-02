@@ -749,6 +749,18 @@ test build must use an isolated cell with matching runtime and test settings.
 | Agent module without the new marks, new Session | Existing Attention tools remain private and unmarked. Availability still filters by registry id. At active `marked` or `all`, available tools run invisibly. At `all_strict`, all fourteen are excluded by private policy, including confirm/select/capture. Do not synthesize marks based on tool names. |
 | Agent module with the marks, Session 0.7.4 | The old metadata parser treats the unknown short string as required and warns. It cannot provide the exemption or safe new availability behavior. Do not deploy this combination as support for `tool_asks_user`. |
 
+Release in this order: Host 1.0.74 first, then this Session, then the agent
+module with the marks. Roll back in the reverse order:
+
+1. Roll the agent module back to the version without the marks (for example
+   0.5.15). Do this before the Session rollback, because the row above shows
+   that the marks with Session 0.7.4 turn confirm, select and capture into
+   required approvals with cards.
+2. Roll the Session back to 0.7.4. Sessions and agents with `require:
+   all_strict` then fail the turn with `tool_approval_config_invalid` before
+   any model call (FR-034); `marked` and `all` keep the 0.7.4 behavior.
+3. Roll the Host back last, if needed.
+
 Hosts 1.0.72 and 1.0.73 cannot stop a child frame from sending a declaration
 through the Host's relay. The effect is at most the Session 0.7.4 behavior,
 where Attention reads stay available. A child holding the user's token can

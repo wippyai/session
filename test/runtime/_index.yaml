@@ -688,7 +688,7 @@ entries:
       timeout: 180s
     source: file://approval_runtime_test.lua
     method: attention
-    modules: [security, store, uuid, time, json, sql]
+    modules: [security, store, uuid, time, json, sql, hash]
     imports:
       test: wippy.test:test
       consts: wippy.session:consts
@@ -727,6 +727,8 @@ entries:
       message_handlers: wippy.session.process:message_handlers
       approval_recovery: wippy.session.approval:recovery
       details_policy: wippy.session.details:policy
+      attention_availability: wippy.session.process:attention_availability
+      session_repo: wippy.session.persist:session_repo
 
   - name: approval_plugin_worker
     kind: process.lua
@@ -744,7 +746,7 @@ entries:
       timeout: 180s
     source: file://approval_runtime_test.lua
     method: wait
-    modules: [security, store, uuid, time, json, sql]
+    modules: [security, store, uuid, time, json, sql, hash]
     imports:
       test: wippy.test:test
       consts: wippy.session:consts
@@ -766,7 +768,7 @@ entries:
       timeout: 240s
     source: file://approval_runtime_test.lua
     method: recovery
-    modules: [security, store, uuid, time, json, sql]
+    modules: [security, store, uuid, time, json, sql, hash]
     imports:
       test: wippy.test:test
       consts: wippy.session:consts
@@ -788,7 +790,7 @@ entries:
       timeout: 180s
     source: file://approval_runtime_test.lua
     method: surfaces
-    modules: [security, store, uuid, time, json, sql]
+    modules: [security, store, uuid, time, json, sql, hash]
     imports:
       test: wippy.test:test
       consts: wippy.session:consts
@@ -810,7 +812,7 @@ entries:
       timeout: 300s
     source: file://approval_runtime_test.lua
     method: injection
-    modules: [security, store, uuid, time, json, sql]
+    modules: [security, store, uuid, time, json, sql, hash]
     imports:
       test: wippy.test:test
       consts: wippy.session:consts
