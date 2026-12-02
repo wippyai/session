@@ -108,8 +108,10 @@ function tool_meta.read(meta: any)
     if approve_all == true or approve_all == false then
         out.approve_all = approve_all
     elseif approve_all ~= nil then
+        -- A malformed value is required (FR-002), also when required is absent or false.
+        out.required = true
         out.approve_all = false
-        out.warnings[#out.warnings + 1] = "meta.approval.approve_all must be a boolean; Approve all is not offered for this tool"
+        out.warnings[#out.warnings + 1] = "meta.approval.approve_all must be a boolean; the tool is treated as required and Approve all is not offered"
     end
     return out
 end

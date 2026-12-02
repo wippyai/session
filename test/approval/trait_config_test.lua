@@ -152,8 +152,17 @@ local function define_tests()
             local bad_required = tool_meta.read({ approval = { required = "yes" } })
             test.is_true(bad_required.required)
             local bad_option = tool_meta.read({ approval = { required = true, approve_all = "yes" } })
+            test.is_true(bad_option.required)
             test.is_false(bad_option.approve_all)
             test.eq(#bad_option.warnings, 1)
+            -- FR-002: a malformed option makes the tool required even without required = true.
+            for _, approval in ipairs({ { approve_all = "yes" }, { required = false, approve_all = 1 } }) do
+                local read = tool_meta.read({ approval = approval })
+                test.is_true(read.required, "malformed approve_all is required")
+                test.is_false(read.approve_all)
+                test.eq(#read.warnings, 1)
+                test.is_true(read.warnings[1]:find("treated as required", 1, true) ~= nil)
+            end
             local number = tool_meta.read({ approval = 1 })
             test.is_true(number.required)
         end)
