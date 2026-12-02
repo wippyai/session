@@ -166,8 +166,16 @@ local function run_start_through_session(actor, session_id, registry, session_pi
             registry.owner = session_pid
             if options.on_register then options.on_register() end
             return true, nil
-        end
+        end,
+        -- The holder of the session's name, for a start that waits for it.
+        lookup = function(name)
+            if name == "session." .. session_id then return registry.owner end
+            return nil
+        end,
     })
+    mock("process.monitor", function() return true end)
+    mock("process.unmonitor", function() return true end)
+    local exit_delivered = false
     mock("process.inbox", function() return in_session and session_inbox or plugin_inbox end)
     mock("process.events", function() return in_session and session_events or plugin_events end)
     local bus_done_issued = false
@@ -213,6 +221,14 @@ local function run_start_through_session(actor, session_id, registry, session_pi
         if #plugin_pending > 0 then
             return { ok = true, channel = plugin_inbox, value = table.remove(plugin_pending, 1) }
         end
+        if exit_delivered and session_result and session_result.status == "refused" then
+            -- The refused start waits for the owner; with the owner still
+            -- running, the plugin's own deadline ends the wait.
+            return { ok = true, channel = plugin_inbox, value = plugin_message(
+                consts.PLUGIN_TOPICS.SESSION_HANDOVER_DEADLINE,
+                { session_id = session_id, generation = 1 }, process.pid()) }
+        end
+        exit_delivered = true
         return { ok = true, channel = plugin_events, value = {
             kind = process.event.EXIT, from = session_pid,
             result = session_result.status and { value = session_result }
@@ -227,6 +243,8 @@ local function run_start_through_session(actor, session_id, registry, session_pi
     restore_mock("channel.new")
     restore_mock("process.events")
     restore_mock("process.inbox")
+    restore_mock("process.unmonitor")
+    restore_mock("process.monitor")
     restore_mock("process.registry")
     restore_mock("process.send")
     restore_mock("process.with_context")
@@ -1569,7 +1587,7 @@ local function define_tests()
             cleanup_session_fixture(session_id, context_id)
         end)
 
-        it("refuses a duplicate real start while its owner runs and restarts after owner exit", function()
+        it("waits for a running owner, refuses the duplicate start at the deadline, and restarts after owner exit", function()
             local actor = security.actor()
             local session_id, context_id = create_session_fixture(actor, "Single process", consts.STATUS.IDLE)
             local owner_pid = "live-session-owner"
@@ -1636,7 +1654,8 @@ local function define_tests()
             test.is_false(opened_event)
             test.is_false(closed_event)
             test.is_false(owner_touched)
-            test.eq(#loser.scheduled, 0)
+            -- The only scheduled work is the deadline of the wait for the owner.
+            test.eq(#loser.scheduled, 1)
             test.is_true(owner_received_input)
             test.is_true(owner_exit_ok)
             test.eq((owner_result or {}).status, "shutdown")

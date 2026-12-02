@@ -73,6 +73,9 @@ local consts = {
         RESUME = "resume",
         -- Internal: the grace period after SHUTDOWN ended with no client back.
         SHUTDOWN_DEADLINE = "shutdown_deadline",
+        -- Internal: a start that waits for the process holding the session's
+        -- name ran out of time (SESSION_HANDOVER).
+        SESSION_HANDOVER_DEADLINE = "session_handover_deadline",
         -- Server-side: start a stopped session so it admits a pending form answer.
         WAKE = "wake",
         -- Internal: start sessions that still hold unadmitted form answers.
@@ -310,6 +313,10 @@ local consts = {
         CANCEL = "5s",
         SESSION_INACTIVITY = "1800s",
         SHUTDOWN_GRACE = "10s",
+        -- How long a start waits for another process to release the session's
+        -- name: the shutdown grace of a replaced plugin plus time for its turn
+        -- to stop. Below the 30 s a Host waits for a request's response.
+        SESSION_HANDOVER = "20s",
         UI_ACTION_SWEEP = "250ms"
     },
 

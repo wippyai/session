@@ -22,6 +22,7 @@
 * When this fix and Agent's background-memory recall clarification are published and installed, affected users can remove their local checkpoint-task and memory-label patches. These changes are not included in Session 0.6.8.
 * PostgreSQL also requires the Runtime SQL timestamp-precision fix ([runtime #983](https://github.com/wippyai/runtime/pull/983)) so checkpoint cursors retain fractional seconds.
 * A Host answer to a UI action that has already ended (a repeat, or an answer after the action expired) is now logged as `UI action result ignored: the action already ended`. Before, it was logged as `UI action result accepted` with the Host's status, although the waiting tool kept the earlier result.
+* Opening a session right after the relay replaced the user hub (for example a new sign-in within 10 seconds of closing the session's last tab) no longer fails the first message with "Failed to create session: name already registered". The start waits until the old hub's plugin releases the session, at most 20 seconds, and then starts it.
 
 ## [0.7.4](https://github.com/wippyai/session/compare/v0.7.3...v0.7.4) (2026-11-30)
 
