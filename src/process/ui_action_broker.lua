@@ -1040,6 +1040,31 @@ function ui_action_broker:request(waiter_pid, request)
     return true, action.action_id
 end
 
+--- The log level, message and fields for a Host result that `result` handled.
+--- A `duplicate` answers an action that has already ended: a repeat, or an
+--- answer that came after the action expired. The broker ignores it, so it is
+--- not logged as accepted.
+function ui_action_broker.result_log(handled, classification, payload_data)
+    local data = type(payload_data) == "table" and payload_data or {}
+    local result_data = type(data.data) == "table" and data.data or {}
+    if not handled then
+        return "warn", "UI action result rejected", {
+            error = tostring(classification or "unknown rejection"),
+            request_id = data.request_id,
+            session_id = data.session_id,
+        }
+    end
+    local fields = {
+        request_id = result_data.request_id or data.request_id,
+        session_id = data.session_id,
+        status = result_data.status,
+    }
+    if classification == "duplicate" then
+        return "info", "UI action result ignored: the action already ended", fields
+    end
+    return "info", "UI action result accepted", fields
+end
+
 function ui_action_broker:result(sender_pid, conn_pid, session_id, result)
     local checked, validation_err = validate_result(result)
     if not checked then

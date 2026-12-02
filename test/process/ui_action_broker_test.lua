@@ -1108,6 +1108,41 @@ local function define_tests()
             test.eq(broker.bindings.s1.delivery_handle, runtime.delivery_handle)
             test.is_true(request(broker, runtime, "waiter-1", "call-1", target("host-1", "one")))
         end)
+
+        it("logs a Host answer after a read expired as ignored, not accepted", function()
+            local broker, sends, _, _, set_now = harness()
+            local runtime = bind(broker, "s1", "conn-1", "host-1")
+            local requested, action_id = inspect_request(broker, runtime, "late-read")
+            test.is_true(requested)
+            local action = broker.pending["s1\0" .. action_id]
+            set_now(1002)
+            broker:expire()
+            test.eq(sends[2].payload.status, "expired")
+
+            local payload = { request_id = "late-read", session_id = "s1", data = inspected_result(action) }
+            local handled, classification = broker:result("user-hub-pid", "conn-1", "s1", payload.data)
+            test.is_true(handled)
+            test.eq(classification, "duplicate")
+            test.eq(#sends, 2, "the waiting tool keeps the expired result")
+            local level, message, fields = ui_action_broker.result_log(handled, classification, payload)
+            test.eq(level, "info")
+            test.eq(message, "UI action result ignored: the action already ended")
+            test.eq(fields.status, "inspected")
+            test.eq(fields.session_id, "s1")
+        end)
+
+        it("logs an answer the broker took as accepted and a refused one as rejected", function()
+            local payload = { request_id = "read-1", session_id = "s1", data = { request_id = "read-1", status = "inspected" } }
+            local level, message, fields = ui_action_broker.result_log(true, "id-1", payload)
+            test.eq(level, "info")
+            test.eq(message, "UI action result accepted")
+            test.eq(fields.status, "inspected")
+            level, message, fields = ui_action_broker.result_log(false, "no pending UI action", payload)
+            test.eq(level, "warn")
+            test.eq(message, "UI action result rejected")
+            test.eq(fields.error, "no pending UI action")
+            test.eq(fields.request_id, "read-1")
+        end)
     end)
 end
 

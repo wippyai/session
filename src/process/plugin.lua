@@ -1505,20 +1505,14 @@ local function run(args)
                     payload_data.session_id,
                     payload_data.data
                 )
-                if not accepted then
-                    logger:warn("UI action result rejected", {
-                        error = tostring(result_err or "unknown rejection"),
-                        request_id = payload_data.request_id,
-                        session_id = payload_data.session_id,
-                    })
-                    send_error(payload_data.conn_pid, "ui_action_invalid", "UI action result rejected", payload_data.request_id)
+                local level, log_message, log_fields = ui_action_broker.result_log(accepted, result_err, payload_data)
+                if level == "warn" then
+                    logger:warn(log_message, log_fields)
                 else
-                    local result_data = payload_data.data or {}
-                    logger:info("UI action result accepted", {
-                        request_id = result_data.request_id or payload_data.request_id,
-                        session_id = payload_data.session_id,
-                        status = result_data.status,
-                    })
+                    logger:info(log_message, log_fields)
+                end
+                if not accepted then
+                    send_error(payload_data.conn_pid, "ui_action_invalid", "UI action result rejected", payload_data.request_id)
                 end
             elseif topic == consts.TOPICS.STOP_ESCALATION then
                 local stop_data = payload:data()
