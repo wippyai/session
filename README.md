@@ -240,6 +240,12 @@ reopen cancels pending retirement. Explicit Stop still cancels the turn; normal
 provider and turn limits continue to apply. Relay inactivity collection must
 also wait for the session plugin to exit instead of cancelling its parent hub.
 
+When the relay replaces a user hub (for example after a new sign-in), the old
+hub's plugin keeps its sessions through the shutdown grace. If the new plugin
+opens one of them in that time, the start waits until the old session process
+exits and then starts the session. The wait lasts at most `SESSION_HANDOVER`
+(20 seconds); after that the start fails with `session_spawn_error`.
+
 Retiring children occupy their live session slots until EXIT. A new session at
 capacity receives `session_limit_reached` and can be retried after a child exits;
 reopening an existing child needs no additional slot.
