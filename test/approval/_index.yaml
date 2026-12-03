@@ -22,6 +22,8 @@ entries:
       approval_gate: wippy.session.approval:gate
       approval_events: wippy.session.approval:events
       approval_repo: wippy.session.persist:approval_repo
+      approval_projection: wippy.session.approval:projection
+      details_timing: wippy.session.details:timing
       approval_recovery: wippy.session.approval:recovery
       message_repo: wippy.session.persist:message_repo
       message_handlers: wippy.session.process:message_handlers

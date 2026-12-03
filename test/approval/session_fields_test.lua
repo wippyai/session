@@ -144,6 +144,62 @@ local function define_tests()
             test.eq(plain.activity_revision, 0)
         end)
 
+        it("FR-007 excludes legacy private grants from every client grant output", function()
+            local ctx, captured = new_ctx({ live = 1, policy = { approve_all = "session" } })
+            assert(approval_repo.update_tool_approval(ctx.session_id, function() return ctx.config.tool_approval end))
+            local private_grant = fx.create_tool_grant(ctx, PRIVATE)
+            local public_grant = fx.create_tool_grant(ctx, fx.GRANTED)
+            local session_grant = assert(approval_repo.transact(ctx.session_id, function(dbtx)
+                return approval_repo.create_grant(dbtx, { grant_id = uuid.v7(), session_id = ctx.session_id,
+                    owner_id = ctx.user_id, epoch = ctx.session_id, scope = "session", created_by = ctx.user_id,
+                    manifest = {
+                        { registry_id = PRIVATE, fingerprint = private_grant.fingerprint },
+                        { registry_id = fx.GRANTED, fingerprint = public_grant.fingerprint },
+                    } })
+            end))
+            -- Stored legacy grants must remain present while client projections hide them.
+            local stored = assert(approval_repo.list_grants(nil, ctx.session_id))
+            test.eq(#stored, 3)
+            test.eq(private_grant.registry_id, PRIVATE)
+            test.eq(session_grant.manifest[1].registry_id, PRIVATE)
+            test.is_nil(approval_projection.grant(private_grant))
+            test.is_nil(approval_projection.grant(session_grant))
+            local function visible(field, label)
+                test.eq(#field.grants, 1, label .. " retains only the public grant")
+                test.eq(field.grants[1].grant_id, public_grant.grant_id, label)
+                test.eq(field.grants[1].registry_id, fx.GRANTED, label)
+                test.eq(field.grants[1].title, "Send invoice email", label)
+            end
+            local fields = assert(approval_projection.session_field(ctx.session_id, ctx.config, ctx.user_id))
+            visible(fields, "Session grants list")
+            local announcement = assert(approval_projection.announcement(ctx.session_id, ctx.config, ctx.user_id))
+            visible(announcement.tool_approval, "open announcement")
+            assert(approval_projection.publish(ctx))
+            local updates = tool_approval_updates(captured)
+            test.eq(#updates, 1)
+            visible(updates[1], "live update")
+            local projected = assert(approval_projection.apply_rest({ session_id = ctx.session_id,
+                user_id = ctx.user_id, config = ctx.config }))
+            visible(projected.tool_approval, "REST projection")
+            local status, body = rest(get_session, { session_id = ctx.session_id })
+            test.eq(status, 200)
+            test.is_true(body.success)
+            visible(body.session.tool_approval, "GET session")
+            local list_status, list_body = rest(list_sessions, { limit = "100" })
+            test.eq(list_status, 200)
+            test.is_true(list_body.success)
+            visible(assert(session_of(list_body, ctx.session_id)).tool_approval, "GET sessions")
+            local private_title = assert(assert(registry.get(PRIVATE)).meta.title)
+            for label, payload in pairs({ grants = fields, announcement = announcement, live = captured,
+                projection = projected, session = body, sessions = list_body }) do
+                local encoded = json.encode(payload)
+                for _, sentinel in ipairs({ PRIVATE, private_title, private_grant.grant_id, session_grant.grant_id }) do
+                    test.is_nil((encoded:find(sentinel, 1, true)), label .. " excludes " .. sentinel)
+                end
+            end
+            test.eq(#assert(approval_repo.list_grants(nil, ctx.session_id)), 3, "reads do not delete legacy grants")
+        end)
+
         it("publishes the tool_approval field live when the session becomes protected and when a grant changes", function()
             -- AC 37: live updates; committed responses and updates move the grants chip.
             local ctx, captured = new_ctx({ live = 1 })

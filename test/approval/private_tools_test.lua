@@ -8,6 +8,8 @@ local private_tools = require("private_tools")
 local approval_gate = require("approval_gate")
 local approval_events = require("approval_events")
 local approval_repo = require("approval_repo")
+local approval_projection = require("approval_projection")
+local details_timing = require("details_timing")
 local recovery = require("approval_recovery")
 local message_handlers = require("message_handlers")
 local message_repo = require("message_repo")
@@ -29,7 +31,8 @@ local function define_tests()
                 enforcement = activation._enforcement, wait = approval_gate._wait, find = message_repo.find,
                 gate = message_handlers._approval_gate, grants = approval_repo.list_grants,
                 request = approval_repo.create_request, timestamp = approval_repo.timestamp,
-                activity = approval_repo.write_activity, now = activation.now, transact = approval_repo.transact }
+                activity = approval_repo.write_activity, now = activation.now, transact = approval_repo.transact,
+                timing_now = details_timing._now }
             clock, logs = 1000, {}
             sink = {}
             for _, level in ipairs({ "error", "info", "warn" }) do
@@ -50,6 +53,7 @@ local function define_tests()
             approval_repo.timestamp, approval_repo.write_activity = saved.timestamp, saved.activity
             activation.now = saved.now
             approval_repo.transact = saved.transact
+            details_timing._now = saved.timing_now
             private_tools._logger, private_tools._now, private_tools._find = nil, nil, nil
             approval_gate._logger, recovery._logger = nil, nil
             private_tools.reset_logs()
@@ -83,6 +87,109 @@ local function define_tests()
                         if expected == "settle" then test.eq(result.reason, "private_approval_config_invalid") end
                     end
                 end)
+                for _, mark in ipairs({ "unmarked", "required", "tool_asks_user" }) do
+                    it("SC-001 FR-003 FR-007 private payloads " .. require_value .. " " .. mode .. " " .. mark, function()
+                        local ctx, captured = fx.new_ctx({ live = 1, policy = {
+                            require = require_value, approve_all = "session",
+                            enforcement = mode == "off" and "off" or "enforce", agent_opted_in = mode ~= "no_trait",
+                        } })
+                        local entries = {}
+                        for _, id in ipairs({ fx.PRIVATE, fx.PLAIN, fx.GRANTED }) do entries[id] = assert(tool_meta.entry(id)) end
+                        local entry = {}
+                        for key, value in pairs(entries[fx.PRIVATE]) do entry[key] = value end
+                        entry.meta = {}
+                        for key, value in pairs(entries[fx.PRIVATE].meta) do entry.meta[key] = value end
+                        entry.meta.approval = mark ~= "unmarked" and mark or nil
+                        entries[fx.PRIVATE] = entry
+                        tool_meta._registry_get = function(id) return entries[id] end
+                        tool_meta._schema = function() return nil end
+                        ctx.approval_surfaces.connections = { own = true }
+                        ctx.turn_state.ui_action_runtime = { attention_snapshot = { browser = true, conn_pid = "own", groups = {} } }
+                        ctx.current_agent.tools = { private = { registry_id = fx.PRIVATE }, public = { registry_id = fx.PLAIN } }
+                        local public_grant = fx.create_tool_grant(ctx, fx.GRANTED)
+                        local name, argument, result_value = "B14_PRIVATE_NAME", "B14_PRIVATE_ARGUMENT", "B14_PRIVATE_RESULT"
+                        local duration, tick = 731119, 0
+                        details_timing._now = function() return tick end
+                        local caller = fx.fake_caller()
+                        caller.executor = {
+                            with_context = function(self) return self end,
+                            call = function(_, id)
+                                tick = tick + (id == fx.PRIVATE and duration or 17)
+                                return id == fx.PRIVATE and result_value or "B14_PUBLIC_RESULT"
+                            end,
+                        }
+                        -- Like the real caller (wippy/agent tools/caller.lua), an entry the
+                        -- gate settled arrives with valid = false and never launches.
+                        caller.execute = function(self, _, tools)
+                            local results = {}
+                            for call_id, tool in pairs(tools) do
+                                if tool.valid then
+                                    self.launches[call_id] = true
+                                    results[call_id] = { tool_call = tool,
+                                        result = self.executor:with_context({ call_id = call_id }):call(tool.registry_id, tool.args) }
+                                else
+                                    results[call_id] = { error = tool.error, tool_call = tool }
+                                end
+                            end
+                            return results
+                        end
+                        local op, batch = fx.round(ctx, {
+                            { id = "private", name = name, registry_id = fx.PRIVATE, type = "private_function", args = { secret = argument } },
+                            { id = "public", name = "B14_PUBLIC_NAME", registry_id = fx.PLAIN, args = {} },
+                        }, caller)
+                        approval_gate._wait = function()
+                            local records = fx.records_by_call(ctx.session_id, batch.batch_id)
+                            test.is_nil(records.private)
+                            local record = assert(records.public)
+                            assert(approval_repo.transact(ctx.session_id, function(dbtx)
+                                return approval_repo.decide(dbtx, ctx.session_id, record.approval_id, record.revision,
+                                    { state = "approved", decided_via = "user", decided_by = ctx.user_id })
+                            end))
+                            return { release = true }
+                        end
+                        local outcome, err = message_handlers.process_tools(ctx, op)
+                        test.is_nil(err)
+                        test.not_nil(outcome)
+                        test.is_true(caller.launches.public, "public peer runs in every cell")
+                        local blocked = mode == "active" and mark ~= "tool_asks_user"
+                            and (mark == "required" or require_value == "all_strict")
+                        local private_row = fx.row(op.call_message_ids.private)
+                        test.contains(json.encode(private_row), argument, "the private argument was stored")
+                        if blocked then
+                            test.is_nil(caller.launches.private)
+                            test.eq(private_row.metadata.outcome, "not_approved")
+                            test.eq(private_row.metadata.result.reason, "private_approval_config_invalid")
+                            test.is_nil(private_row.metadata.duration_ms, "a blocked private call never starts its timer")
+                        else
+                            test.is_true(caller.launches.private)
+                            test.eq(private_row.metadata.result, result_value)
+                            test.eq(private_row.metadata.duration_ms, duration, "private timing was captured")
+                        end
+                        local full = { call_details = { arguments = "full", result = "full", error = "full", timing = "full" } }
+                        local history = projection.rows({ private_row, fx.row(op.call_message_ids.public) }, full)
+                        test.eq(#history, 1, "history keeps only the public peer")
+                        test.eq(history[1].metadata.registry_id, fx.PLAIN)
+                        for _, kind in ipairs({ "function_call", "function_success", "function_error", "tool_approval" }) do
+                            test.is_nil(projection.event(kind, private_row, full), kind)
+                        end
+                        test.eq(#fx.updates_of(captured, "function_call"), 1, "live public positive control")
+                        local public_asks = mode == "active" and require_value ~= "marked"
+                        test.eq(fx.count("session_tool_approvals", ctx.session_id), public_asks and 1 or 0)
+                        test.eq(#fx.updates_of(captured, approval_events.TOOL_APPROVAL) > 0, public_asks)
+                        test.eq(fx.count("session_tool_approval_grants", ctx.session_id), 1, "no private grant was created")
+                        assert(approval_projection.publish(ctx))
+                        local grants = assert(approval_projection.session_field(ctx.session_id, ctx.config, ctx.user_id))
+                        test.eq(#grants.grants, 1)
+                        test.eq(grants.grants[1].grant_id, public_grant.grant_id)
+                        for _, update in ipairs(captured.updates) do test.is_true(update.id ~= "private") end
+                        for label, payload in pairs({ live = captured, history = history, grants = grants }) do
+                            local encoded = json.encode(payload)
+                            for _, sentinel in ipairs({ fx.PRIVATE, entry.meta.title, name, argument, result_value, tostring(duration) }) do
+                                test.is_nil((encoded:find(sentinel, 1, true)), label .. " excludes " .. sentinel)
+                            end
+                        end
+                    end)
+                end
             end
         end
 
@@ -404,6 +511,27 @@ local function define_tests()
             test.eq(logs[1].message, "Private tool needs approval, so it will not run. A private tool cannot show an approval card. Fix one of: remove its approval requirement (and use require: marked or all on the agent), or remove private: true and hide its content with display levels.")
         end)
 
+        it("S3.2 FR-013 binding a strict agent logs the unmarked private tool error", function()
+            activation._enforcement = function() return "enforce" end
+            tool_meta._registry_get, tool_meta._schema = function() return nil end, function() return nil end
+            local ctx = { session_id = "strict-unmarked-bind", config = { agent_id = "strict-agent" },
+                agent_ctx = { active_traits = { { id = activation.TRAIT_ID,
+                    context = { require = "all_strict" } } } } }
+            local agent = { agent_options = { tool_approval = {} }, tools = {
+                private = { registry_id = "unmarked-private", meta = { private = true } },
+            } }
+            local bound = activation.bind(ctx, agent)
+            test.is_nil(bound.tools.private)
+            test.not_nil(agent.tools.private)
+            test.eq(#logs, 1, "the bind itself emits the strict diagnostic")
+            test.eq(logs[1].level, "error")
+            test.eq(logs[1].fields.phase, "bind")
+            test.eq(logs[1].fields.tool_id, "unmarked-private")
+            test.eq(logs[1].fields.reason, private_tools.STRICT)
+            test.eq(logs[1].fields.require, "all_strict")
+            test.eq(logs[1].message, "Private tool is not allowed under require: all_strict, so it will not run. A private tool cannot show an approval card. Fix one of: use require: all (private tools then run without approval), or remove private: true and hide its content with display levels.")
+        end)
+
         it("SC-003 logs exact errors fields startup scan and rate limits without content", function()
             private_tools._find = function() return {
                 { id = "private", meta = { private = true, approval = { required = "bad" } } },
@@ -421,6 +549,7 @@ local function define_tests()
             for _, phase in ipairs({ "bind", "dispatch", "recovery" }) do
                 private_tools.log(phase, private_tools.STRICT, ctx, "p", "c", effective("all_strict"))
                 local logged = assert(logs[#logs])
+                test.eq(logged.level, "error")
                 test.eq(logged.message, "Private tool is not allowed under require: all_strict, so it will not run. A private tool cannot show an approval card. Fix one of: use require: all (private tools then run without approval), or remove private: true and hide its content with display levels.")
                 test.eq(logged.fields.phase, phase)
                 test.eq(logged.fields.require, "all_strict")
