@@ -23,6 +23,14 @@
 * PostgreSQL also requires the Runtime SQL timestamp-precision fix ([runtime #983](https://github.com/wippyai/runtime/pull/983)) so checkpoint cursors retain fractional seconds.
 * A Host answer to a UI action that has already ended (a repeat, or an answer after the action expired) is now logged as `UI action result ignored: the action already ended`. Before, it was logged as `UI action result accepted` with the Host's status, although the waiting tool kept the earlier result.
 
+## [0.7.4](https://github.com/wippyai/session/compare/v0.7.3...v0.7.4) (2026-11-30)
+
+
+### Bug Fixes
+
+* **forms:** in the read-only view of a form, "Skipped" lines up with the other answers (it had a leading space), and a choice question has the same space under its label as the other fields. The answered time is written like the chat's message times (`Answered Nov 25, 2026 12:47`) instead of in the browser's locale format with seconds. Like the Web Host chat (1.0.65 and later), it shows the stored time in the browser's time zone, so it matches the answer message beside it; a stored value the chat would not show the same way, or one written before the year 2000, gets no answered time. ([#129](https://github.com/wippyai/session/issues/129)) ([5c4006a](https://github.com/wippyai/session/commit/5c4006a93c05c3dfc5c8ca0e66e6e36b98d6d448))
+* **forms:** the long text box of a fields form carries the `textarea` state of its input part (`part="field-input field-input-textarea"`, class `w-form__field-input--textarea`), like the date picker's `date` state, so a theme can style it apart from the other inputs. ([#129](https://github.com/wippyai/session/issues/129)) ([5c4006a](https://github.com/wippyai/session/commit/5c4006a93c05c3dfc5c8ca0e66e6e36b98d6d448))
+
 ## [0.7.3](https://github.com/wippyai/session/compare/v0.7.2...v0.7.3) (2026-11-25)
 
 
