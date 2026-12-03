@@ -1776,6 +1776,72 @@ local function define_tests()
                 test.eq(built[1].content[2].source.type, "base64")
             end)
 
+            local function replay_prepared_visual(file, encode_result)
+                local payload = { status = "prepared", prepared_file = file }
+                local stored_result = encode_result and json.encode(payload) or payload
+                local builder, err = prompt_builder.build({
+                    {
+                        type = consts.MSG_TYPE.FUNCTION,
+                        message_id = "capture-call",
+                        data = "{}",
+                        metadata = {
+                            function_name = "capture_visual",
+                            registry_id = "wippy.agent.tools:ui_action_capture_visual",
+                            status = consts.FUNC_STATUS.SUCCESS,
+                            result = stored_result,
+                        },
+                    },
+                }, {}, { user_id = "actor-visual", session_id = "session-visual" }, { cache_markers = false })
+                test.is_nil(err)
+                test.is_nil(payload._images)
+                return builder:get_messages(), payload, stored_result
+            end
+
+            it("replays the verified capture as a user image after the tool result", function()
+                local data = "authorized-visual-bytes"
+                install_visual_mocks(data)
+                local attachment_builder = assert(prompt_builder.build(
+                    { visual_message(data) }, {}, { session_id = "session-visual" }))
+                local attachment_image = attachment_builder:get_messages()[1].content[2]
+                for _, encode_result in ipairs({ false, true }) do
+                    local reads = install_visual_mocks(data)
+                    local file = prepared_file(data)
+                    file.delivery = "tool_result"
+                    local built = replay_prepared_visual(file, encode_result)
+                    test.eq(#reads, 1)
+                    test.eq(#built, 3)
+                    test.eq(built[2].role, "function_result")
+                    test.eq(json.decode(built[2].content[1].text).prepared_file.delivery, "tool_result")
+                    test.eq(built[3].role, "user")
+                    test.eq(built[3].content[1].source.data, attachment_image.source.data)
+                    test.eq(built[3].content[1].source.mime_type, attachment_image.source.mime_type)
+                    test.eq(built[3].content[1].type, "image")
+                end
+            end)
+
+            it("keeps composer and legacy captures as text without reading the upload", function()
+                local data = "authorized-visual-bytes"
+                local reads = install_visual_mocks(data)
+                local file = prepared_file(data)
+                local built = replay_prepared_visual(file)
+                test.eq(#built, 2)
+                file.delivery = "composer"
+                built = replay_prepared_visual(file)
+                test.eq(#built, 2)
+                test.eq(#reads, 0)
+            end)
+
+            it("keeps the original result text when the upload hash check fails", function()
+                local data = "authorized-visual-bytes"
+                local reads = install_visual_mocks(data)
+                local file = prepared_file(data, { sha256 = "sha256:" .. string.rep("0", 64) })
+                file.delivery = "tool_result"
+                local built, _, stored_result = replay_prepared_visual(file, true)
+                test.eq(#reads, 1)
+                test.eq(#built, 2)
+                test.eq(built[2].content[1].text, stored_result)
+            end)
+
             it("validates prepared visual ownership metadata bytes and hash", function()
                 local data = "authorized-visual-bytes"
                 local requested_bytes = install_visual_mocks(data)

@@ -1,3 +1,4 @@
+local base64 = require("base64")
 local json = require("json")
 local consts = require("consts")
 local contract = require("contract")
@@ -262,11 +263,11 @@ prompt_builder._authorize_file = function(file_uuid, actor_id, session_id)
     return upload_session_matches(upload, session_id) and upload_not_expired(upload)
 end
 
-function prompt_builder.validate_prepared_file(prepared_file, actor_id, session_id)
+local function resolve_prepared_file(prepared_file, actor_id, session_id)
     if type(prepared_file) ~= "table"
         or type(actor_id) ~= "string" or actor_id == ""
         or type(session_id) ~= "string" or session_id == "" then
-        return false, "prepared visual identity is invalid"
+        return nil, "prepared visual identity is invalid"
     end
     local file_uuid = prepared_file.uuid
     if type(file_uuid) ~= "string" or file_uuid == ""
@@ -280,13 +281,13 @@ function prompt_builder.validate_prepared_file(prepared_file, actor_id, session_
         or type(prepared_file.sha256) ~= "string"
         or #prepared_file.sha256 ~= 71
         or string.match(prepared_file.sha256, "^sha256:[a-f0-9]+$") == nil then
-        return false, "prepared visual identity is invalid"
+        return nil, "prepared visual identity is invalid"
     end
     local upload = resolve_file_via_contract(file_uuid)
     if type(upload) ~= "table" or upload.user_id ~= actor_id
         or not upload_session_matches(upload, session_id)
         or not upload_not_expired(upload) then
-        return false, "prepared visual is not owned by the session user"
+        return nil, "prepared visual is not owned by the session user"
     end
     local info = authorized_file_info(file_uuid)
     if not info
@@ -294,11 +295,11 @@ function prompt_builder.validate_prepared_file(prepared_file, actor_id, session_
         or prepared_file.mime_type ~= info.content_type
         or prepared_file.byte_size ~= upload.size
         or prepared_file.byte_size ~= info.size then
-        return false, "prepared visual metadata does not match the upload"
+        return nil, "prepared visual metadata does not match the upload"
     end
     local filename = type(upload.metadata) == "table" and upload.metadata.filename or nil
     if type(filename) == "string" and filename ~= "" and filename ~= prepared_file.name then
-        return false, "prepared visual filename does not match the upload"
+        return nil, "prepared visual filename does not match the upload"
     end
     local visual_request: VisualRequest = {
         reference = {
@@ -315,16 +316,35 @@ function prompt_builder.validate_prepared_file(prepared_file, actor_id, session_
         or type(resolved.data) ~= "string"
         or #resolved.data ~= prepared_file.byte_size
         or resolved.content_type ~= prepared_file.mime_type then
-        return false, "prepared visual content could not be resolved"
+        return nil, "prepared visual content could not be resolved"
     end
     local digest, digest_err = hash.sha256(resolved.data)
     if digest_err or prepared_file.sha256 ~= "sha256:" .. tostring(digest) then
-        return false, "prepared visual hash does not match the upload"
+        return nil, "prepared visual hash does not match the upload"
     end
-    return true, nil
+    return resolved, nil
 end
+function prompt_builder.validate_prepared_file(prepared_file, actor_id, session_id)
+    local resolved, err = resolve_prepared_file(prepared_file, actor_id, session_id)
+    return resolved ~= nil, err
+end
+
 prompt_builder._authorize_visual = authorize_visual_via_contract
 prompt_builder._resolve_visual = resolve_visual_via_contract
+
+local function capture_result_image(result, session_meta)
+    local prepared_file = type(result) == "table" and result.prepared_file
+    if not session_meta or type(prepared_file) ~= "table"
+        or result.status ~= "prepared" or prepared_file.delivery ~= "tool_result" then
+        return nil
+    end
+
+    local ok, resolved = pcall(resolve_prepared_file, prepared_file, session_meta.user_id, session_meta.session_id)
+    if ok and resolved then
+        return prompt_builder._prompt.image_base64(resolved.content_type, base64.encode(resolved.data))
+    end
+    return nil
+end
 
 local function has_text(value: any): boolean
     return type(value) == "string" and value:find("%S") ~= nil
@@ -604,6 +624,20 @@ function prompt_builder.build(messages, contexts, session_meta, options, checkpo
                             })
                         else
                             local result_content = metadata.result
+                            if metadata.status == consts.FUNC_STATUS.SUCCESS
+                                and metadata.registry_id == "wippy.agent.tools:ui_action_capture_visual" then
+                                local capture_result = result_content
+                                if type(capture_result) == "string" then
+                                    capture_result = json.decode(capture_result)
+                                end
+                                local image = capture_result_image(capture_result, session_meta)
+                                if image then
+                                    local with_image = {}
+                                    for key, value in pairs(capture_result) do with_image[key] = value end
+                                    with_image._images = { image }
+                                    result_content = with_image
+                                end
+                            end
                             if type(result_content) == "table" then
                                 result_content = json.encode(result_content)
                             elseif result_content == nil then

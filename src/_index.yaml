@@ -556,6 +556,7 @@ entries:
       comment: Prompt construction and formatting library for session messages
     source: file://prompt_builder.lua
     modules:
+      - base64
       - json
       - contract
       - fs
