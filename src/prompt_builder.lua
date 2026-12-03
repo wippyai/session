@@ -46,6 +46,7 @@ local CONTENT_PROVIDER_CONTRACT = "userspace.contract:content_provider"
 local UPLOAD_CONTENT_PROVIDER = "userspace.uploads:content_provider"
 local VISUAL_MAX_BYTES = 5 * 1024 * 1024
 local CAPTURE_REPLAY_LIMIT = 3
+local CAPTURE_RESOLVE_ATTEMPT_LIMIT = 6
 
 local function file_not_expired(value)
     if value == nil then
@@ -333,16 +334,17 @@ end
 prompt_builder._authorize_visual = authorize_visual_via_contract
 prompt_builder._resolve_visual = resolve_visual_via_contract
 
-local function capture_result_image(result, session_meta)
-    local prepared_file = type(result) == "table" and result.prepared_file
-    if not session_meta or type(prepared_file) ~= "table"
-        or result.status ~= "prepared" or prepared_file.delivery ~= "tool_result" then
+local function capture_result_image(prepared_file, session_meta)
+    local ok, resolved = pcall(resolve_prepared_file, prepared_file, session_meta.user_id, session_meta.session_id)
+    if not ok or not resolved then
         return nil
     end
 
-    local ok, resolved = pcall(resolve_prepared_file, prepared_file, session_meta.user_id, session_meta.session_id)
-    if ok and resolved then
-        return prompt_builder._prompt.image_base64(resolved.content_type, base64.encode(resolved.data))
+    local data = resolved.data
+    local mime_type = resolved.content_type
+    if (mime_type == "image/png" and data:sub(1, 8) == "\137PNG\r\n\026\n")
+        or (mime_type == "image/webp" and data:sub(1, 4) == "RIFF" and data:sub(9, 12) == "WEBP") then
+        return prompt_builder._prompt.image_base64(mime_type, base64.encode(data))
     end
     return nil
 end
@@ -412,9 +414,12 @@ function prompt_builder.build(messages, contexts, session_meta, options, checkpo
 
     local capture_results = {}
     local capture_count = 0
+    local capture_resolve_attempts = 0
     local function collect_capture_results(rows)
+        if not session_meta then return end
         for i = #rows, 1, -1 do
-            if capture_count >= CAPTURE_REPLAY_LIMIT then break end
+            if capture_count >= CAPTURE_REPLAY_LIMIT
+                or capture_resolve_attempts >= CAPTURE_RESOLVE_ATTEMPT_LIMIT then break end
             local msg = rows[i]
             local metadata = msg.metadata or {}
             if (msg.type == consts.MSG_TYPE.FUNCTION
@@ -427,13 +432,18 @@ function prompt_builder.build(messages, contexts, session_meta, options, checkpo
                 if type(result) == "string" then
                     result = json.decode(result)
                 end
-                local image = capture_result_image(result, session_meta)
-                if image then
-                    local with_image = {}
-                    for key, value in pairs(result) do with_image[key] = value end
-                    with_image._images = { image }
-                    capture_results[msg] = with_image
-                    capture_count = capture_count + 1
+                local prepared_file = type(result) == "table" and result.prepared_file
+                if type(prepared_file) == "table" and result.status == "prepared"
+                    and prepared_file.delivery == "tool_result" then
+                    capture_resolve_attempts = capture_resolve_attempts + 1
+                    local image = capture_result_image(prepared_file, session_meta)
+                    if image then
+                        local with_image = {}
+                        for key, value in pairs(result) do with_image[key] = value end
+                        with_image._images = { image }
+                        capture_results[msg] = with_image
+                        capture_count = capture_count + 1
+                    end
                 end
             end
         end
