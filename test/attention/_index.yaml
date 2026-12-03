@@ -1,0 +1,69 @@
+version: "1.0"
+namespace: app.attention
+
+entries:
+  - name: fixtures
+    kind: registry.entry
+    meta:
+      test_only: true
+    data:
+      fixtures:
+        capabilities.json: file://fixtures/capabilities.json
+        command_live.json: file://fixtures/command_live.json
+        command_stale.json: file://fixtures/command_stale.json
+        declaration_full.json: file://fixtures/declaration_full.json
+        declaration_reads_only.json: file://fixtures/declaration_reads_only.json
+        declaration_config_off.json: file://fixtures/declaration_config_off.json
+        declaration_chat_hidden.json: file://fixtures/declaration_chat_hidden.json
+        declaration_wippy_chat_no_action_host.json: file://fixtures/declaration_wippy_chat_no_action_host.json
+        malformed_missing_group.json: file://fixtures/malformed_missing_group.json
+        malformed_unknown_reason.json: file://fixtures/malformed_unknown_reason.json
+        malformed_wrong_type.json: file://fixtures/malformed_wrong_type.json
+        notice_available_again.json: file://fixtures/notice_available_again.json
+        notice_partial.json: file://fixtures/notice_partial.json
+        notice_unavailable.json: file://fixtures/notice_unavailable.json
+        sequence_equal_revision_conflict.json: file://fixtures/sequence_equal_revision_conflict.json
+        sequence_forced_loss_waiting_action.json: file://fixtures/sequence_forced_loss_waiting_action.json
+        sequence_malformed_then_valid.json: file://fixtures/sequence_malformed_then_valid.json
+        sequence_normalization.json: file://fixtures/sequence_normalization.json
+        sequence_queued_authorization.json: file://fixtures/sequence_queued_authorization.json
+        sequence_reconnect.json: file://fixtures/sequence_reconnect.json
+        sequence_restart_announced.json: file://fixtures/sequence_restart_announced.json
+
+  - name: availability_test
+    kind: function.lua
+    meta:
+      type: test
+      suite: session
+    source: file://availability_test.lua
+    modules: [json, registry]
+    imports:
+      test: wippy.test:test
+      attention_availability: wippy.session.process:attention_availability
+      attention_action_intents: wippy.session.process:attention_action_intents
+      context_attachments: wippy.session:context_attachments
+      tool_meta: wippy.session.approval:tool_meta
+      policy: wippy.session.approval:policy
+      private_tools: wippy.session.approval:private_tools
+      limited_log: wippy.session.approval:limited_log
+    method: run
+
+  - name: notice_test
+    kind: function.lua
+    meta:
+      type: test
+      suite: session
+    source: file://notice_test.lua
+    modules: [json, uuid]
+    imports:
+      test: wippy.test:test
+      attention_availability: wippy.session.process:attention_availability
+      approval_repo: wippy.session.persist:approval_repo
+      limited_log: wippy.session.approval:limited_log
+      session_repo: wippy.session.persist:session_repo
+      message_repo: wippy.session.persist:message_repo
+      writer: wippy.session.persist:writer
+      gate_fixtures: app.approval:gate_fixtures
+      availability_test: app.attention:availability_test
+      wait_for_boot: app:wait_for_boot
+    method: run

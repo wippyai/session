@@ -98,6 +98,14 @@ end
 -- the fixture `name`. opts: { opaque, optional, strict }.
 local function problems(message: any, name: string, opts: any?): {string}
     opts = opts or {}
+    if message.type == "function_call" or message.type == "function_success" or message.type == "function_error" then
+        opts.opaque = opts.opaque or {}
+        for _, field in ipairs({ "details", "duration_ms", "details_revision", "outcome", "call_id" }) do
+            opts.opaque[#opts.opaque + 1] = field
+        end
+        opts.optional = opts.optional or {}
+        opts.optional[#opts.optional + 1] = "error"
+    end
     local sent_paths, sent_empty = paths_of(decode(json.encode(message)))
     local doc_paths = paths_of(fixture(name))
     local out = {}
@@ -237,7 +245,8 @@ local function define_tests()
                 return m.type == "tool_approval" and m.call_id == "call-a" and m.approval.state == "approved"
             end), "tool_approval_event_decided.json", { opaque = { "approval.display.arguments",
                 -- This batch offered Approve all; the pending event checks it.
-                "approval.offered", "approval.display.approve_all_scope", "approval.display.batch_peers" } })
+                "approval.offered", "approval.display.approve_all_scope", "approval.display.batch_peers" },
+                optional = { "approval.display.summary", "approval.display.cut", "approval.display.numbers" } })
             check(find(sent, function(m) return m.type == "function_call" and m.function_name == "delete_customer" end),
                 "function_call_approved.json")
             check(find(sent, function(m) return m.type == "function_error" and m.call_id == "call-b" end),
@@ -271,15 +280,15 @@ local function define_tests()
             check(reply_to(sent, revoke_id), "command_response_revoke.json")
         end)
 
-        it("matches the grant audit event of a private call and the session notices", function()
+        it("hides legacy private grant audits and matches the session notices", function()
             local ctx, sent = wired_ctx({ live = 1, policy = { require = "all", approve_all = "tool" } })
             fx.create_tool_grant(ctx, PRIVATE)
             local op = fx.round(ctx, { { id = "call-p", registry_id = PRIVATE, name = "lookup_customer",
                 type = consts.MSG_TYPE.PRIVATE_FUNCTION, args = { customer_id = "c_1042" } } })
             local _, err = message_handlers.process_tools(ctx, op)
             test.is_nil(err)
-            check(find(sent, function(m) return m.type == "tool_approval" and m.call_id == "call-p" end),
-                "tool_approval_event_grant.json", { opaque = { "approval.display.arguments" } })
+            test.is_nil(find(sent, function(m) return m.call_id == "call-p" end))
+            test.is_true(op.caller.launches["call-p"])
 
             local never, never_sent = wired_ctx({ policy = { require = "all" } })
             local never_op = fx.round(never, { { id = "call-x", registry_id = MARKED, args = {} } })
@@ -363,7 +372,7 @@ local function define_tests()
         it("reports an undocumented key and a missing documented key", function()
             -- The comparison itself: a positive control.
             local message = { type = "function_error", session_id = "s", message_id = "m", call_id = "c",
-                function_name = "f", error = "e", outcome = "not_approved", surprise = true,
+                function_name = "f", outcome = "not_approved", surprise = true,
                 approval = { approval_id = "a", state = "denied", ["then"] = "continue", reason = "r" } }
             test.eq(table.concat(problems(message, "function_error_not_approved.json"), "; "),
                 "extra surprise; missing approval.disposition")

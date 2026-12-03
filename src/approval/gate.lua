@@ -8,6 +8,7 @@ local fingerprint = require("fingerprint")
 local policy = require("policy")
 local preview = require("preview")
 local tool_meta = require("tool_meta")
+local private_tools = require("private_tools")
 local activation = require("activation")
 local ui_action_broker = require("ui_action_broker")
 local events = require("approval_events")
@@ -54,6 +55,7 @@ local logger = require("logger"):named("session.approval.gate")
 -- requests and the wait (gate._wait), then one release transaction. A batch
 -- that needs no decision goes straight to the release.
 local gate = {}
+gate._logger = nil :: any
 
 local KIND = {
     RUN = "run",          -- no approval needed; runs as before
@@ -78,7 +80,7 @@ end
 -- on). nil otherwise, so an unprotected response writes no batch.
 function gate.response_options(ctx: any): any
     local current = ctx and ctx.tool_approval_policy
-    if type(current) ~= "table" or current.enforcement ~= "enforce" then return nil end
+    if not private_tools.active(current) then return nil end
     return { approval_batch = { turn_id = gate.turn_id(ctx) } }
 end
 
@@ -89,7 +91,7 @@ function gate.op_binding(ctx: any, batch: any): any
     local current = ctx and ctx.tool_approval_policy
     if type(current) ~= "table" then return nil end
     local binding: any = { policy = current }
-    if current.enforcement == "enforce" and type(batch) == "table" then
+    if private_tools.active(current) and type(batch) == "table" then
         binding.batch_id = batch.batch_id
         binding.turn_id = batch.turn_id
     end
@@ -153,7 +155,30 @@ local function freeze_calls(ctx: any, op: any, env: any): ({any}?, string?)
             validated = validated,
         }
         local frozen, failure
-        if type(validated) ~= "table" then
+        local effective = op.approval.policy
+        local reason = private_tools.conflict(effective, row_type, item.registry_id,
+            validated and validated.meta, call.meta)
+        local turn_id = gate.turn_id(ctx, op)
+        local quarantine = ctx.private_tool_quarantine
+        if not quarantine or quarantine.turn_id ~= turn_id then
+            quarantine = { turn_id = turn_id, tools = {} }
+            ctx.private_tool_quarantine = quarantine
+        end
+        local quarantine_id = item.registry_id or item.name or item.call_id
+        local blocked = quarantine.tools[quarantine_id]
+        local entry = tool_meta.entry(item.registry_id)
+        if tool_meta.read(entry and entry.meta).tool_asks_user then
+            blocked = nil
+            quarantine.tools[quarantine_id] = nil
+        end
+        if reason or blocked then
+            reason = reason or blocked.reason
+            private_tools.log("dispatch", reason, ctx, item.registry_id, item.call_id, effective)
+            item.kind, item.reason = KIND.NOT_RUN, events.REASON.PRIVATE_CONFIG_INVALID
+            item.row_type = consts.MSG_TYPE.PRIVATE_FUNCTION
+            item.repeated_private = blocked ~= nil
+            quarantine.tools[quarantine_id] = { reason = reason }
+        elseif type(validated) ~= "table" then
             failure = { outcome = freeze.OUTCOME.FREEZE_FAILED, error = "The call has no validated entry" }
         else
             local call_env = freeze_env(ctx, op, item, env.session_context)
@@ -163,7 +188,7 @@ local function freeze_calls(ctx: any, op: any, env: any): ({any}?, string?)
         if frozen then
             item.frozen = frozen
             item.row_type = frozen.row_type
-        else
+        elseif item.kind ~= KIND.NOT_RUN then
             local outcome = type(failure) == "table" and failure.outcome or freeze.OUTCOME.FREEZE_FAILED
             if outcome == freeze.OUTCOME.INVALID and validated.valid then
                 -- A truthy `valid` that is not true: the caller would run it,
@@ -181,9 +206,10 @@ local function freeze_calls(ctx: any, op: any, env: any): ({any}?, string?)
             else
                 item.kind = KIND.NOT_RUN
                 item.reason = events.REASON.APPROVAL_CHECK_FAILED
-                logger:warn("tool call could not be frozen for the approval check; it does not run", {
+                -- The outcome code only: the freeze message can describe the arguments (FR-015).
+                ;(gate._logger or logger):warn("tool call could not be frozen for the approval check; it does not run", {
                     session_id = ctx.session_id, call_id = call.id, registry_id = tostring(item.registry_id),
-                    error = type(failure) == "table" and tostring(failure.error) or nil,
+                    outcome = type(failure) == "table" and tostring(failure.outcome) or nil,
                 })
             end
         end
@@ -230,14 +256,15 @@ local function evaluate(ctx: any, items: {any}, effective: any, history: any): (
         local item = frozen_items[index]
         item.evaluation = result
         for _, warning in ipairs(result.warnings or {}) do
-            logger:warn("tool approval meta warning", { session_id = ctx.session_id,
+            (gate._logger or logger):warn("tool approval meta warning", { session_id = ctx.session_id,
                 call_id = item.call_id, registry_id = tostring(item.registry_id), warning = tostring(warning) })
         end
         if result.decision == policy.DECISION.ASK then
             item.kind = KIND.ASK
         elseif result.decision == policy.DECISION.SETTLE then
             item.kind = KIND.NOT_RUN
-            item.reason = events.REASON.REPEATED_DENIED_CALL
+            item.reason = result.reason == events.REASON.PRIVATE_CONFIG_INVALID
+                and events.REASON.PRIVATE_CONFIG_INVALID or events.REASON.REPEATED_DENIED_CALL
         elseif result.reason == policy.REASON.GRANT then
             item.kind = KIND.GRANT
         else
@@ -279,7 +306,9 @@ local function session_scope_tools(ctx: any): {any}
                 local target_fingerprint = target_entry and fingerprint.of_entry(target_entry) or nil
                 local grant_fingerprint = function_fingerprint and target_fingerprint
                     and fingerprint.delegation(function_fingerprint, target_fingerprint) or nil
-                if grant_fingerprint and tool_meta.approve_all(entry) ~= false then
+                local required = ctx.tool_approval_policy and ctx.tool_approval_policy.require
+                if grant_fingerprint and (required == "all" or required == "all_strict")
+                    and tool_meta.approve_all(entry) ~= false then
                     tools[#tools + 1] = { registry_id = delegation_id, title = tool_meta.title(target_entry, target),
                         fingerprint = grant_fingerprint, target_agent_id = target }
                 end
@@ -287,7 +316,11 @@ local function session_scope_tools(ctx: any): {any}
                 local registry_id = tool.registry_id
                 local entry = tool_meta.entry(registry_id)
                 local tool_fingerprint = entry and fingerprint.of_entry(entry) or nil
-                if tool_fingerprint and tool_meta.approve_all(entry) ~= false then
+                local required = ctx.tool_approval_policy and ctx.tool_approval_policy.require
+                local can_ask = required == "all" or required == "all_strict" or tool_meta.read(entry and entry.meta).required
+                if tool_fingerprint and can_ask and not tool_meta.read(entry and entry.meta).tool_asks_user
+                    and not tool_meta.read(tool.meta).tool_asks_user and tool_meta.approve_all(entry) ~= false
+                    and not tool_meta.private("function", registry_id, tool.meta) then
                     tools[#tools + 1] = { registry_id = registry_id, title = tool_meta.title(entry, registry_id),
                         fingerprint = tool_fingerprint }
                 end
@@ -330,12 +363,16 @@ local function approve_all_disclosure(ctx: any, offered: any, covered_items: {an
 end
 
 -- The server-built card content of one request.
+local details_policy = require("details_policy")
+
 local function display_for(item: any, items: {any}, agent_title: string): any
     local frozen = item.frozen
-    local built = preview.build(frozen.args)
+    local marks = details_policy.current({}, nil, frozen.identity.registry_id, frozen.args)
+    local built = preview.build(frozen.args, marks.masks.arguments)
     local peers = {}
     for _, other in ipairs(items) do
-        if other ~= item then peers[#peers + 1] = tostring(other.name or "") end
+        local private = tool_meta.private(other.row_type, other.registry_id, other.validated and other.validated.meta)
+        if other ~= item and not private then peers[#peers + 1] = tostring(other.name or "") end
     end
     local display: any = {
         title = frozen.title,
@@ -352,6 +389,8 @@ local function display_for(item: any, items: {any}, agent_title: string): any
     end
     return display
 end
+
+gate.display_for = display_for
 
 -- Assigns approval IDs and builds the record of every call that gets one:
 -- asks (state `ask_state`, pending ones expire at `deadline`), and grant
@@ -457,40 +496,40 @@ local function settlement(item: any, reason: string?, feedback: string?, record:
         metadata.result = tostring(item.error)
     else
         local not_run = events.not_run_settlement(reason :: string, feedback, cancelled)
-        metadata.status, metadata.result = not_run.status, not_run.result
+        metadata.status, metadata.result, metadata.outcome = not_run.status, not_run.result, not_run.outcome
     end
     if type(record) == "table" then metadata.approval = approval_repo.projection(record) end
     return metadata
 end
 
 local function is_public(item: any): boolean
-    if item.row_type == consts.MSG_TYPE.PRIVATE_FUNCTION or item.row_type == consts.MSG_TYPE.DELEGATION then
-        return false
-    end
-    local validated = item.validated
-    return not (type(validated) == "table" and type(validated.meta) == "table" and validated.meta.private)
+    return item.row_type ~= consts.MSG_TYPE.DELEGATION
+        and not tool_meta.private(item.row_type, item.registry_id, item.validated and item.validated.meta)
 end
 
 -- Publishes the settlement events of the calls the gate settled, in model
 -- order. `settled` holds { item, reason, record, cancelled }.
-local function publish_settlements(ctx: any, settled: {any})
+local function publish_settlements(ctx: any, settled: {any}, response_id: string?)
     for _, entry in ipairs(settled) do
         local item = entry.item
         if item.kind == KIND.ERROR then
             -- Today's event for a call the caller reports as failed.
             if is_public(item) then
                 ctx.upstream:send_message_update(item.call_id, consts.UPSTREAM_TYPES.FUNCTION_ERROR, {
+                    response_id = response_id,
                     message_id = item.message_id, call_id = item.call_id,
                     function_name = item.name, error = tostring(item.error),
                 })
             end
-        elseif is_public(item) or type(entry.record) == "table" then
-            -- A private or delegation call gets its function_error only after
+        elseif is_public(item) or (item.row_type == consts.MSG_TYPE.DELEGATION and type(entry.record) == "table") then
+            -- A delegation call gets its function_error only after
             -- its tool_approval event (published first), which names its row
             -- type: function events carry none. One without an approval
             -- record gets no event, as before this feature.
-            events.publish_not_run(ctx.upstream, item.call_id, events.not_run_payload(item.message_id,
-                item.call_id, item.name, entry.reason, entry.record, entry.cancelled))
+            local payload = events.not_run_payload(item.message_id,
+                item.call_id, item.name, entry.reason, entry.record, entry.cancelled)
+            payload.response_id = response_id
+            events.publish_not_run(ctx.upstream, item.call_id, payload)
         end
     end
 end
@@ -500,7 +539,7 @@ end
 -- given. A public call that a grant allows gets no tool_approval event; its
 -- function_call or function_error carries the audit. Callers publish these
 -- events before any settlement of the same calls, so a client knows a
--- private or delegation row's type before its function_error arrives.
+-- delegation row's type before its function_error arrives. Private records never publish.
 local function publish_records(ctx: any, run: any, records: {any}?)
     local names = {}
     for _, item in ipairs(run.items) do names[item.message_id] = item.name end
@@ -511,14 +550,21 @@ local function publish_records(ctx: any, run: any, records: {any}?)
         -- (written by the release or the closure), not also when created.
         local audit_unsettled = record.decided_via == "grant" and record.disposition == nil
         if not audit_unsettled and (seen == nil or record.revision > seen) then
-            run.published[record.approval_id] = record.revision
             local public_grant = record.decided_via == "grant" and record.row_type == consts.MSG_TYPE.FUNCTION
-            if not public_grant then
-                events.publish_record(ctx.upstream, record, names[record.tool_message_id], server_now)
+            if not public_grant and not tool_meta.private(record.row_type, record.registry_id) then
+                local sent = events.publish_record(ctx.upstream, record, names[record.tool_message_id], server_now, run.response_id)
+                if sent then
+                    run.published[record.approval_id] = record.revision
+                else
+                    (gate._logger or logger):warn("tool approval record was not delivered", { approval_id = record.approval_id,
+                        session_id = ctx.session_id, reason = "send_failed" })
+                end
             end
         end
     end
 end
+
+gate._publish_records = publish_records
 
 -- After a commit that stored the evaluator's grant suspensions: the grants
 -- chip reads the new statuses from the session's tool_approval field.
@@ -604,7 +650,7 @@ local function close_and_settle(ctx: any, run: any, reason: string, requests: {a
     run.suspend = nil
 
     publish_records(ctx, run, outcome.records)
-    publish_settlements(ctx, outcome.settled)
+    publish_settlements(ctx, outcome.settled, run.response_id)
     events.publish_activity(ctx.upstream, outcome.activity)
 
     return {
@@ -687,6 +733,8 @@ function gate._wait(ctx: any, run: any, waiting: any): (any, string?)
         local outcome, err = committed_outcome(ctx, run)
         if err then return nil, err end
         if outcome then return outcome, nil end
+        local records = approval_repo.list_by_batch(nil, ctx.session_id, run.binding.batch_id)
+        if records then publish_records(ctx, run, records) end
         if checked_at >= waiting.deadline then return { close_reason = "deadline" }, nil end
         -- The grace period and the timers use the clock after the read, so
         -- the grace period starts no earlier than the gate saw no surface.
@@ -793,6 +841,21 @@ local function release(ctx: any, op: any, env: any, run: any): (any, string?)
         local decisions, changed_runs = {}, {}
         for _, item in ipairs(items) do
             local record = by_message[item.message_id]
+            -- Registry or loaded schema metadata can change while a public
+            -- approval waits. Reapply the private guard at the dispatch boundary.
+            if item.reason ~= events.REASON.PRIVATE_CONFIG_INVALID then
+                local conflict = private_tools.conflict(run.binding.policy, item.row_type, item.registry_id,
+                    item.validated and item.validated.meta)
+                if conflict then
+                    private_tools.log("dispatch", conflict, ctx, item.registry_id, item.call_id, run.binding.policy)
+                    item.kind, item.reason = KIND.NOT_RUN, events.REASON.PRIVATE_CONFIG_INVALID
+                    item.row_type = consts.MSG_TYPE.PRIVATE_FUNCTION
+                    local key = item.registry_id or item.name or item.call_id
+                    local quarantine = ctx.private_tool_quarantine
+                    if quarantine.tools[key] then run.end_turn = true end
+                    quarantine.tools[key] = { reason = conflict }
+                end
+            end
             if not record and item.kind == KIND.RUN then
                 -- A call that needed no approval runs only with the tool
                 -- deployment it was evaluated with: a tool entry that changed
@@ -807,7 +870,8 @@ local function release(ctx: any, op: any, env: any, run: any): (any, string?)
             elseif record then
                 local disposition, why = approval_repo.DISPOSITION.NOT_RUN, nil
                 if record.state == approval_repo.STATE.APPROVED then
-                    why = recheck(dbtx, ctx, op, item, record, session_context, now, owner)
+                    why = item.reason == events.REASON.PRIVATE_CONFIG_INVALID and "intent_changed"
+                        or recheck(dbtx, ctx, op, item, record, session_context, now, owner)
                     if not why then disposition = approval_repo.DISPOSITION.DISPATCHED end
                 elseif record.state == approval_repo.STATE.DENIED then
                     why = "denied"
@@ -870,11 +934,11 @@ local function release(ctx: any, op: any, env: any, run: any): (any, string?)
     run.had_activity = false
 
     publish_records(ctx, run, outcome.changed)
-    publish_settlements(ctx, outcome.settled)
+    publish_settlements(ctx, outcome.settled, run.response_id)
     events.publish_activity(ctx.upstream, outcome.activity)
 
     local result: any = {
-        fenced = false, end_turn = false, skip_checkpoint = false,
+        fenced = false, end_turn = run.end_turn == true, skip_checkpoint = false,
         settled = {}, released = {}, not_run = {}, approvals = {}, session_context = session_context,
     }
     for _, entry in ipairs(outcome.settled) do
@@ -910,20 +974,39 @@ function gate.run(ctx: any, op: any, env: any): (any, string?)
         -- Operator switch off: the round runs as before and every skipped
         -- check is logged.
         for _, call in ipairs(op.tool_calls or {}) do
-            logger:warn("tool approval enforcement is off; the approval check was skipped", {
+            (gate._logger or logger):warn("tool approval enforcement is off; the approval check was skipped", {
                 session_id = ctx.session_id, call_id = call.id, registry_id = tostring(call.registry_id),
             })
         end
         return nil, nil
     end
     if effective.enforcement ~= "enforce" then return nil, "Unknown tool approval enforcement" end
+    if effective.agent_opted_in ~= true then return nil, nil end
     if type(binding.batch_id) ~= "string" or binding.batch_id == "" then
         return nil, "The tool round of a protected session has no approval batch"
     end
 
     local items, freeze_err = freeze_calls(ctx, op, env)
     if not items then return nil, freeze_err end
-    local run = { binding = binding, items = items, published = {}, had_activity = false }
+    local run = { binding = binding, items = items, published = {}, had_activity = false, response_id = op.response_id }
+    for _, item in ipairs(items) do if item.repeated_private then run.end_turn = true end end
+    -- Settle private configuration errors before any grant lookup, deadline,
+    -- approval record or activity write, including in a mixed public step.
+    local guarded = {}
+    for _, item in ipairs(items) do
+        if item.reason == events.REASON.PRIVATE_CONFIG_INVALID then guarded[#guarded + 1] = item end
+    end
+    if #guarded > 0 then
+        local written, write_err = approval_repo.transact(ctx.session_id, function(dbtx)
+            for _, item in ipairs(guarded) do
+                local _, row_err = message_repo.update_metadata(item.message_id,
+                    settlement(item, item.reason, nil, nil, false), ctx.session_id, { tx = dbtx })
+                if row_err then return nil, row_err end
+            end
+            return true
+        end)
+        if not written then return nil, tostring(write_err) end
+    end
     local history, history_err = turn_history(ctx, binding.turn_id)
     if not history then return nil, history_err end
     local evaluated, eval_err = evaluate(ctx, items, effective, history)

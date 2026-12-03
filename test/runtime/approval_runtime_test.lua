@@ -54,7 +54,7 @@ local function recent(): string
         local result = type(data.result) == "table" and data.result or {}
         out[#out + 1] = string.format("%s:%s:%s:%s", tostring(entry.topic), tostring(data.type or data.kind),
             tostring(data.call_id or data.request_id or data.point),
-            tostring(data.status or data.code or data.message or result.error))
+            tostring(data.message or data.status or data.code or result.error))
     end
     return table.concat(out, " | ")
 end
@@ -539,6 +539,158 @@ local function define_wait_tests()
     describe("Tool approval wait in a real Session process", function()
         before_all(function() wait_for_boot.run() end)
         after_each(function() cleanup() end)
+
+        it("FR-007 a real private-only step then an answer sends one response_started and no empty history row", function()
+            local owner = new_user()
+            local session_id = new_session(owner, {
+                { calls = { { id = "private-step-call", tool = "private_step_tool", n = 1 } } },
+                { content = "The answer." },
+            })
+            assert(session_repo.update_session_meta(session_id, { config = { agent_id = "app.runtime:private_step_agent" } }))
+            local handle = direct(session_id, owner, nil, true)
+            local since = mark()
+            local request_id = handle:message("Answer after the private step.")
+            turn_end(session_id, 2, since)
+            drain()
+            test.eq(model_calls(session_id), 2)
+            test.eq(launch_count(session_id), 1, "the private tool really ran")
+            local receipt = await(function(_, data)
+                return is_type(data, TYPES.RECEIVED) and data.session_id == session_id and data.request_id == request_id
+            end, "user message receipt", since)
+            local starts, answer_index, start_index = 0, nil, nil
+            for index = since + 1, #log do
+                local data = log[index].data
+                if type(data) == "table" and data.session_id == session_id then
+                    if data.type == TYPES.RESPONSE_STARTED then
+                        starts = starts + 1
+                        start_index = index
+                        test.eq(data.message_id, receipt.message_id)
+                    elseif data.type == TYPES.CONTENT and data.content == "The answer." then answer_index = index end
+                    test.is_false(data.call_id == "private-step-call")
+                end
+            end
+            test.eq(starts, 1)
+            test.not_nil(answer_index)
+            test.is_true(start_index < answer_index)
+            local raw = assert(message_repo.list_by_session(session_id))
+            local marked = 0
+            for _, row in ipairs(raw.messages) do
+                if row.type == "assistant" and row.data == "" then
+                    test.is_true(row.metadata.private_step)
+                    marked = marked + 1
+                end
+            end
+            test.eq(marked, 1, "the step stays stored for model replay")
+            local history = require("session_messages")
+            local old_http, old_security = history._http, history._security
+            local body
+            history._http = {
+                -- Like a real request, an absent parameter is a nil value, not no value.
+                request = function() return { query = function(_, key) if key == "session_id" then return session_id end return nil end } end,
+                response = function() return {
+                    set_header = function() end, set_status = function() end, set_content_type = function() end,
+                    write_json = function(_, value) body = value end,
+                } end,
+            }
+            history._security = { actor = function() return { id = function() return owner end } end }
+            local ok, err = pcall(history.handler)
+            history._http, history._security = old_http, old_security
+            assert(ok, err)
+            test.is_true(body.success)
+            local answers = 0
+            for _, row in ipairs(body.messages) do
+                test.is_false(row.type == "assistant" and row.data == "")
+                if row.type == "assistant" and row.data == "The answer." then answers = answers + 1 end
+            end
+            test.eq(answers, 1)
+            test.is_nil((json.encode(body):find("private_step_tool", 1, true)))
+            close(handle)
+        end)
+
+        it("settles malformed arguments in live events and REST and continues the model turn", function()
+            local policy = require("details_policy")
+            local history = require("session_messages")
+            local old_app = policy._app
+            policy._app = function() return "full" end
+            local ok, failure = pcall(function()
+                for _, level in ipairs({ "none", "summary", "full" }) do
+                    local owner = new_user()
+                    local raw = '{"n":BROKEN-ARGUMENTS'
+                    local session_id = new_session(owner, { { calls = {
+                        { id = "raw", tool = PLAIN, arguments = raw },
+                        { id = "signalled", tool = PLAIN, arguments = raw, raw_arguments = raw,
+                            arguments_error = "invalid JSON" },
+                        -- The current caller does not enforce input_schema. Keep
+                        -- this behavior until schema enforcement is authorized.
+                        { id = "schema", tool = PLAIN, arguments = '{"n":"schema-invalid"}' },
+                    } }, { content = "Recovered from tool error." } })
+                    assert(session_repo.update_session_meta(session_id, { config = { agent_id = AGENT, call_details = { error = level } } }))
+                    local handle = direct(session_id, owner, { details_full = true }, true)
+                    local since = mark()
+                    handle:message("Exercise argument decoding.")
+                    await(function(_topic: any, data: any)
+                        if type(data) == "table" and data.session_id == session_id and data.code == "agent_error" then
+                            error("Session agent error: " .. tostring(data.message))
+                        end
+                        return is_type(data, TYPES.FUNCTION_ERROR, "raw") and data.session_id == session_id
+                    end, "malformed argument settlement", since)
+                    settled_then_idle(session_id, { "raw", "signalled", "schema" }, since)
+                    local second = await(function(topic: any, data: any)
+                        return topic == "approval:provider_call" and data.session_id == session_id and data.call_number == 2
+                    end, "model continuation after malformed arguments", since)
+                    test.contains(json.encode(second.messages), "Failed to parse arguments:")
+                    local stored = call_rows(session_id)
+                    for _, id in ipairs({ "raw", "signalled" }) do
+                        test.eq(stored[id][1].metadata.outcome, "invalid_arguments")
+                        test.is_nil(stored[id][1].metadata.duration_ms)
+                        local live = await(function(_topic: any, data: any)
+                            return is_type(data, TYPES.FUNCTION_ERROR, id) and data.session_id == session_id
+                        end, "invalid arguments event", since)
+                        test.eq(live.outcome, "invalid_arguments")
+                        test.eq(live.details.arguments.availability, "not_captured")
+                        test.eq(live.details.timing.availability, "not_captured")
+                        test.eq(count_logged(function(_topic: any, data: any)
+                            return is_type(data, TYPES.FUNCTION_CALL, id) and data.session_id == session_id
+                        end, since), 0, "no dispatch announcement")
+                        if level == "none" then test.is_nil(live.error)
+                        elseif level == "summary" then test.eq(live.error, "The tool failed")
+                        else test.contains(live.error, "Failed to parse arguments:") end
+                    end
+                    test.eq(stored.schema[1].metadata.status, "success", "schema enforcement remains a separate decision")
+                    test.not_nil(storage():get("launch:" .. session_id .. ":schema-invalid"))
+                    test.is_nil(storage():get("launch:" .. session_id .. ":nil"), "undecodable calls never launched")
+                    local old_http, old_security = history._http, history._security
+                    local body
+                    history._http = {
+                        request = function() return { query = function(_, key) if key == "session_id" then return session_id end; return nil end } end,
+                        response = function() return {
+                            set_header = function() end, set_status = function() end, set_content_type = function() end,
+                            write_json = function(_, value) body = value end,
+                        } end,
+                    }
+                    history._security = { actor = function() return { id = function() return owner end } end }
+                    local read_ok, read_err = pcall(history.handler)
+                    history._http, history._security = old_http, old_security
+                    assert(read_ok, read_err)
+                    local found = 0
+                    for _, row in ipairs(body.messages) do
+                        if row.metadata.call_id == "raw" or row.metadata.call_id == "signalled" then
+                            found = found + 1
+                            test.eq(row.metadata.status, "error")
+                            test.eq(row.metadata.outcome, "invalid_arguments")
+                            test.eq(row.details.arguments.availability, "not_captured")
+                            test.eq(row.details.timing.availability, "not_captured")
+                            if level == "full" then test.contains(row.metadata.result, "Failed to parse arguments:")
+                            else test.is_true(row.metadata.result == nil or row.metadata.result == json.null) end
+                        end
+                    end
+                    test.eq(found, 2)
+                    close(handle)
+                end
+            end)
+            policy._app = old_app
+            assert(ok, failure)
+        end)
 
         -- AC 4, and the positive control for every "no tool ran" below.
         it("runs an approved call after tool_approval pending and approved, function_call, then function_success", function()
@@ -1190,6 +1342,413 @@ local function run_injection(point: string, signal: string)
     end
 end
 
+local function define_attention_tests()
+    local attention_fixtures = require("availability_test")
+    local hash = require("hash")
+    local funcs = require("funcs")
+    local function attention_session(script, fixture)
+        local owner = new_user()
+        local session_id = new_session(owner, script)
+        assert(session_repo.update_session_meta(session_id, { config = { agent_id = "app.runtime:attention_full_agent" } }))
+        if fixture and fixture.b10_context_during_read then
+            assert(session_repo.update_attention_context(session_id, true, nil, "test"))
+        end
+        local handle = via_plugin(start_plugin(owner, fixture), session_id, owner, new_connection())
+        local since = mark()
+        handle:open()
+        await(status_of(session_id, STATUS.IDLE), "Attention startup idle", since)
+        return handle
+    end
+    local function send_attention(handle, text)
+        local since = mark()
+        assert(process.send(handle.plugin, consts.PLUGIN_TOPICS.MESSAGE, { session_id = handle.session_id,
+            conn_pid = handle.conn, request_id = uuid.v7(), data = { text = text, runtime_context = { attention = {
+                host_instance_id = "host-1", agent_actions_enabled = true,
+                availability = attention_fixtures.fixture("declaration_full.json"),
+            } } } }))
+        return since
+    end
+    local function provider_call(session_id, number, since)
+        return await(function(topic, data)
+            return topic == "approval:provider_call" and data.session_id == session_id and data.call_number == number
+        end, "Attention provider call " .. number, since)
+    end
+    local function provider_ids(called)
+        local ids = {}
+        for _, tool in ipairs(called.tools or {}) do
+            test.not_nil(tool.registry_id, "provider tool must retain its registry identity")
+            ids[#ids + 1] = tool.registry_id
+        end
+        table.sort(ids)
+        return ids
+    end
+    local function read_row(session_id)
+        local rows = {}
+        for _, row in ipairs(assert(message_repo.list_by_session(session_id)).messages) do
+            if row.metadata and row.metadata.call_id == "b10-read" then rows[#rows + 1] = row end
+        end
+        test.eq(#rows, 1, "one stored read call")
+        test.eq(rows[1].metadata.registry_id, "wippy.agent.tools:attention_get_tree")
+        return rows[1]
+    end
+    local function pending_read(handle, since)
+        local forwarded = await(function(topic, data)
+            return topic == "approval:conn" and data.conn == handle.conn and data.topic == "session_ui_action_request"
+                and data.data.request_id == "b10-read"
+        end, "pending Attention read", since)
+        test.eq(forwarded.data.mode, "inspect")
+        test.eq(forwarded.data.session_id, handle.session_id)
+        test.eq(forwarded.data.host_instance_id, "host-1")
+        test.eq(forwarded.data.query.operation, "tree")
+        test.eq(read_row(handle.session_id).metadata.status, "pending")
+        return forwarded.data
+    end
+    local function answer_read(handle, action, sentinel)
+        local stamp = time.now():utc():format(time.RFC3339)
+        assert(process.send(handle.plugin, consts.PLUGIN_TOPICS.UI_ACTION_RESULT, {
+            session_id = handle.session_id, conn_pid = handle.conn, request_id = uuid.v7(), data = {
+                schema = "wippy.ui-action.v1", message_type = "result", result_id = uuid.v7(),
+                in_reply_to_action_id = action.action_id, request_id = action.request_id,
+                session_id = handle.session_id, host_instance_id = "host-1", completed_at = stamp,
+                status = "inspected", targets = {}, inspection = {
+                    request_id = "b10-query", host_instance_id = "host-1", measured_at = stamp, outcome = "ok",
+                    revisions = { tree = 1, observation = 1, geometry = 1 }, omissions = {}, data = { nodes = { {
+                        ref = { node_id = "b10-node", host_instance_id = "host-1", mount_id = "b10-mount", generation = 1 },
+                        kind = "semantic", state = "mounted", summary = { name = sentinel },
+                        path = { { kind = "host", mount_id = "b10-mount", generation = 1 } },
+                    } } },
+                },
+            },
+        }))
+    end
+    local function connection_reply(handle, request_id, since)
+        return await(function(topic, data)
+            return topic == "approval:conn" and data.conn == handle.conn and type(data.data) == "table"
+                and data.data.request_id == request_id
+        end, "Attention command reply", since).data
+    end
+    local function read_call()
+        return { id = "b10-read", tool = "attention_get_tree", registry_id = "wippy.agent.tools:attention_get_tree",
+            -- Providers return decoded arguments before the Attention trait guard runs.
+            arguments = {} }
+    end
+    describe("Attention model requests through the Session plugin", function()
+        before_all(function() wait_for_boot.run() end)
+        after_each(function() cleanup() end)
+
+        it("FR-023 offers the exact Attention tool ids to the provider without the read receipt", function()
+            local handle = attention_session({})
+            local since = send_attention(handle, "List the available tools.")
+            local called = provider_call(handle.session_id, 1, since)
+            local expected = {
+                "wippy.agent.tools:attention_context_set", "wippy.agent.tools:attention_find_css",
+                "wippy.agent.tools:attention_find_semantic", "wippy.agent.tools:attention_get_cursor",
+                "wippy.agent.tools:attention_get_focus", "wippy.agent.tools:attention_get_geometry",
+                "wippy.agent.tools:attention_get_node", "wippy.agent.tools:attention_get_selection",
+                "wippy.agent.tools:attention_get_tree", "wippy.agent.tools:attention_hit_test",
+                "wippy.agent.tools:ui_action_capture_visual", "wippy.agent.tools:ui_action_confirm",
+                "wippy.agent.tools:ui_action_highlight", "wippy.agent.tools:ui_action_select",
+            }
+            table.sort(expected)
+            test.eq(json.encode(provider_ids(called)), json.encode(expected), "scan the entire provider list")
+            test.is_nil((json.encode(called.tools):find("attention_read_receipt", 1, true)))
+            turn_end(handle.session_id, 1, since)
+        end)
+
+        it("E18 retains a stored Attention read in the model request after availability loss with a separate note", function()
+            local handle = attention_session({ { calls = { read_call() } } }, { b10_pause_after_read = true })
+            local since = send_attention(handle, "Read the interface, then continue.")
+            local action = pending_read(handle, since)
+            local sentinel = "B10_OBSERVATION_BEFORE_LOSS"
+            answer_read(handle, action, sentinel)
+            local paused_read = await(function(topic, data)
+                return topic == "b10:read-stored" and data.session_id == handle.session_id
+            end, "stored Attention observation", since)
+            local stored = read_row(handle.session_id)
+            test.eq(stored.metadata.status, "success")
+            test.eq(stored.metadata.result.schema, "wippy.attention.model.v1")
+            test.eq(stored.metadata.result.status, "inspected")
+            test.eq(stored.metadata.result.outcome, "ok")
+            local observation = json.encode(stored.metadata.result)
+            test.contains(observation, sentinel)
+            local off = attention_fixtures.fixture("declaration_config_off.json")
+            off.revision = 2
+            local request_id = handle:command({ command = "attention_availability", availability = off })
+            test.is_true(connection_reply(handle, request_id, since).success)
+            -- The plugin sends the update to the Session before its reply, and then
+            -- forwards this command after it. The Session answers the command
+            -- through the relay hub (this process), not through the connection.
+            local barrier = handle:command({ command = "context_transport_capabilities", capabilities_version = 1 })
+            test.is_true(await(reply_to(barrier), "Session barrier reply", since).success)
+            assert(process.send(paused_read.pid, "b10:read-resume", true))
+            local called = provider_call(handle.session_id, 2, since)
+            test.eq(#provider_ids(called), 0)
+            test.contains(json.encode(called.messages), sentinel)
+            local notes = {}
+            for _, message in ipairs(called.messages) do
+                for _, part in ipairs(message.content or {}) do
+                    if part.text and part.text:find("Attention is unavailable:", 1, true) then
+                        notes[#notes + 1] = part.text
+                        test.is_nil((part.text:find(sentinel, 1, true)), "the observation is separate from the note")
+                    end
+                end
+            end
+            test.eq(#notes, 1)
+            test.eq(notes[1], "Attention is unavailable: reads, ui_actions, visual_capture, context_control. Continue with the conversation and the other tools. Earlier interface observations do not show the current interface. Do not claim to see the interface.")
+            turn_end(handle.session_id, 2, since)
+            test.eq(json.encode(read_row(handle.session_id).metadata.result), observation)
+        end)
+
+        it("FR-030 attention_context_set false preserves a pending read and later read tools without automatic context", function()
+            local handle = attention_session({ { calls = { read_call() } } }, { b10_context_during_read = true })
+            test.is_true(session_repo.get(handle.session_id).attention_context.enabled)
+            local since = send_attention(handle, "Read once and turn off automatic context.")
+            local action = pending_read(handle, since)
+            local ready = await(function(topic, data)
+                return topic == "b10:context-ready" and data.session_id == handle.session_id
+            end, "Session-issued context control authority", since)
+            test.eq(read_row(handle.session_id).metadata.status, "pending")
+            local changed, err = funcs.new():with_context({ call_id = "b10-context",
+                attention_context_runtime = ready.runtime }):call("wippy.agent.tools:attention_context_set", { enabled = false })
+            test.is_nil(err)
+            test.is_false(changed.attention_context.enabled)
+            local announced = await(function(_, data)
+                return type(data) == "table" and data.session_id == handle.session_id
+                    and type(data.attention_context) == "table" and data.attention_context.enabled == false
+            end, "automatic context setting sent to the client", since)
+            test.eq(announced.attention_context.revision, changed.attention_context.revision)
+            test.eq(read_row(handle.session_id).metadata.status, "pending", "disabling context did not settle the read")
+            local sentinel = "B10_READ_ACCEPTED_WITH_CONTEXT_OFF"
+            answer_read(handle, action, sentinel)
+            local called = provider_call(handle.session_id, 2, since)
+            local ids = provider_ids(called)
+            for _, id in ipairs({ "attention_find_semantic", "attention_find_css", "attention_get_node", "attention_get_tree",
+                "attention_get_geometry", "attention_get_cursor", "attention_get_focus", "attention_get_selection", "attention_hit_test" }) do
+                local found = 0
+                for _, offered in ipairs(ids) do if offered == "wippy.agent.tools:" .. id then found = found + 1 end end
+                test.eq(found, 1, id .. " remains offered after context is disabled")
+            end
+            local result = read_row(handle.session_id).metadata.result
+            test.eq(result.status, "inspected")
+            test.eq(result.outcome, "ok")
+            test.contains(json.encode(result), sentinel)
+            test.contains(json.encode(called.messages), sentinel)
+            turn_end(handle.session_id, 2, since)
+            local later = send_attention(handle, "Continue with automatic context off.")
+            local next_call = provider_call(handle.session_id, 3, later)
+            test.is_false(session_repo.get(handle.session_id).attention_context.enabled)
+            for _, message in ipairs(next_call.messages) do
+                if message.role == "user" then
+                    test.is_nil((json.encode(message):find('"kind":"wippy.attention"', 1, true)))
+                end
+            end
+            turn_end(handle.session_id, 3, later)
+            local users = 0
+            for _, row in ipairs(assert(message_repo.list_by_session(handle.session_id)).messages) do
+                if row.type == "user" then
+                    users = users + 1
+                    test.eq(#((row.metadata or {}).context_attachments or {}), 0, "no automatic context was added")
+                end
+            end
+            test.eq(users, 2)
+        end)
+
+        it("M2 S7 refuses attention_context_set when the turn context control is unavailable", function()
+            local owner = new_user()
+            local session_id = new_session(owner, {})
+            local initial = assert(session_repo.update_attention_context(session_id, true, nil, "test"))
+            local handle = direct(session_id, owner, { m2_context = "refuse" })
+            local since = mark()
+            handle:message("Check unavailable context control.")
+            local response = await(function(topic) return topic == "m2:context-refused" end,
+                "the unavailable context result", since)
+            test.is_nil(response.state)
+            test.eq(response.error, "ATTENTION_CONTEXT_UNAVAILABLE")
+            local current = assert(session_repo.get(session_id)).attention_context
+            test.is_true(current.enabled)
+            test.eq(current.revision, initial.revision)
+        end)
+
+        it("M2 S7 FR-029 settles context control on forced loss before commit exactly once", function()
+            local owner = new_user()
+            local session_id = new_session(owner, {})
+            local initial = assert(session_repo.update_attention_context(session_id, true, nil, "test"))
+            local handle = direct(session_id, owner, { m2_context = "loss" })
+            local since = mark()
+            handle:message("Hold the context write before commit.")
+            local ready = await(function(topic) return topic == "m2:context-ready" end, "context authority", since)
+            local reply_topic = "session_attention_context_result:" .. hash.sha256("m2-context")
+            handle:send("session_attention_context_request", {
+                request_id = "m2-context", reply_topic = reply_topic, capability = ready.capability,
+                session_id = session_id, agent_id = ready.agent_id, enabled = false,
+            })
+            await(function(topic) return topic == "m2:context-precommit" end, "the context precommit pause", since)
+            local loss = {}
+            for _, group in ipairs({ "reads", "ui_actions", "visual_capture", "context_control" }) do
+                loss[group] = { available = false, reason = "config_off" }
+            end
+            local loss_since = mark()
+            handle:send("attention_availability", {
+                session_id = session_id, conn_pid = process.pid(), revision = 2, groups = loss,
+            })
+            -- A missing settlement becomes a named assertion, after both pauses are released.
+            local early = nil
+            local timer = time.timer("1s")
+            while not early do
+                local entry = receive_one(timer)
+                if not entry then break end
+                if entry.topic == reply_topic then early = entry.data end
+            end
+            timer:stop()
+            handle:send("m2:write-resume", true)
+            local written = await(function(topic) return topic == "m2:context-write-done" end,
+                "the rolled back context write", loss_since)
+            handle:send("m2:turn-resume", true)
+            absent(function(topic) return topic == reply_topic end, "a duplicate context result", mark(), "100ms")
+            test.not_nil(early, "forced loss must settle the request while precommit is paused")
+            if early then
+                test.eq(early.error, "ATTENTION_CONTEXT_UNAVAILABLE")
+                test.eq(early.forced_reason, "config_off")
+            end
+            test.eq(count_logged(function(topic) return topic == reply_topic end, loss_since), 1)
+            test.is_nil(written.state)
+            test.eq(written.error, "ATTENTION_CONTEXT_UNAVAILABLE")
+            local current = assert(session_repo.get(session_id)).attention_context
+            test.is_true(current.enabled)
+            test.eq(current.revision, initial.revision)
+        end)
+
+        it("FR-006 public own UI launch loses its originating surface with approval inactive", function()
+            local owner = new_user()
+            local session_id = new_session(owner, { { calls = {
+                { id = "own", tool = "approval_public_own_ui_tool", n = 1 },
+                { id = "other", tool = PLAIN, n = 2 },
+            } } })
+            assert(session_repo.update_session_meta(session_id, { config = {
+                agent_id = "app.runtime:own_ui_agent", active_traits = {},
+            } }))
+            local plugin = start_plugin(owner, { launch_guard = true })
+            local handle = via_plugin(plugin, session_id, owner, new_connection())
+            handle:open()
+            handle:surface(true)
+            handle:surface(true, new_connection())
+            local since = mark()
+            handle:message("Ask in your own UI and run the unrelated tool.")
+            await(function(topic, data)
+                return topic == "approval:launch_ready" and data.session_id == session_id
+            end, "the call after its batch check", since)
+            handle:surface(false)
+            turn_end(session_id, 2, since)
+            test.eq(launch_count(session_id), 1, "only the unrelated tool runs")
+            test.is_nil(storage():get("launch:" .. session_id .. ":1"))
+            test.not_nil(storage():get("launch:" .. session_id .. ":2"))
+            test.eq(count_logged(function(topic) return topic == "approval:own_ui" end, since), 0)
+            test.eq(count_logged(approval_event("pending", "own", session_id), since), 0)
+            test.eq(#assert(approval_repo.list_pending(nil, session_id)), 0)
+            test.eq(#assert(approval_repo.list_grants(nil, session_id)), 0)
+            local page = assert(message_repo.list_by_session(session_id, 100))
+            local settled = false
+            for _, row in ipairs(page.messages) do
+                if row.metadata and row.metadata.call_id == "own" then
+                    test.eq(row.metadata.outcome, "unavailable")
+                    settled = true
+                end
+            end
+            test.is_true(settled, "the unavailable call was stored")
+        end)
+
+        it("S5.1 S5.2 FR-006 private tool_asks_user waits on its own UI without native cards at every level", function()
+            for _, level in ipairs({ "marked", "all", "all_strict" }) do
+                local owner = new_user()
+                local session_id = new_session(owner, { { calls = { { id = "own", tool = "approval_own_ui_tool", n = 1 } } } })
+                assert(session_repo.update_session_meta(session_id, { config = {
+                    agent_id = "app.runtime:own_ui_agent", active_traits = { { id = "wippy.session.traits:tool_approval",
+                        context = { require = level, approve_all = "session" } } },
+                } }))
+                local handle = via_plugin(start_plugin(owner), session_id, owner, new_connection())
+                local opened = mark()
+                handle:open()
+                -- The session publishes opened before its startup idle. Wait for that
+                -- idle here, so a late one cannot pass as the idle after model call 2.
+                await(function(topic: any, data: any)
+                    return topic == "session:" .. session_id and type(data) == "table" and data.status == STATUS.IDLE
+                end, "the startup idle", opened)
+                handle:surface(true)
+                local since = mark()
+                handle:message("Ask in your own UI.")
+                local question = await(function(topic, data)
+                    return topic == "approval:own_ui" and data.session_id == session_id
+                end, "the tool's own question", since)
+                test.eq(count_logged(approval_event("pending", "own", session_id), since), 0)
+                test.eq(launch_count(session_id), 0, "the own UI still waits")
+                assert(process.send(question.pid, "own_ui_answer", true))
+                turn_end(session_id, 2, since)
+                test.eq(launch_count(session_id), 1)
+                local pending = assert(approval_repo.list_pending(nil, session_id))
+                test.eq(#pending, 0)
+                local grants = assert(approval_repo.list_grants(nil, session_id))
+                test.eq(#grants, 0)
+                cleanup()
+            end
+        end)
+
+        it("S7.1 S7.2 S7.3 S7.4 S7.5 S7.9 FR-031 filters tools and persists transitions for the sending surface", function()
+            local owner = new_user()
+            local session_id = new_session(owner, {})
+            assert(session_repo.update_session_meta(session_id, { config = { agent_id = "app.runtime:attention_agent" } }))
+            local plugin = start_plugin(owner, { attention_observe = true })
+            local conn = new_connection()
+            local handle = via_plugin(plugin, session_id, owner, conn)
+            handle:open()
+            local function send(declaration, expected_tools, expected_note)
+                local since, request_id = mark(), uuid.v7()
+                assert(process.send(plugin, consts.PLUGIN_TOPICS.MESSAGE, { session_id = session_id, conn_pid = conn,
+                    request_id = request_id, data = { text = "Continue.", runtime_context = { attention = {
+                        host_instance_id = "host-1", agent_actions_enabled = true, availability = declaration,
+                    } } } }))
+                local called = await(function(topic, data)
+                    return topic == "approval:provider_call" and data.session_id == session_id
+                end, "Attention model request", since)
+                local offered = await(function(topic, data)
+                    return topic == "attention:offered_tools" and data.session_id == session_id
+                end, "Session offered tools", since)
+                test.eq(#offered.tools, expected_tools)
+                local encoded = json.encode(called.messages)
+                test.eq(encoded:find("Attention is unavailable:", 1, true) ~= nil, expected_note)
+                await(status_of(session_id, STATUS.IDLE), "Attention turn idle", since)
+                return since
+            end
+            local full = attention_fixtures.fixture("declaration_full.json")
+            send(full, 2, false)
+            test.eq(count_logged(function(_, data) return is_type(data, "attention_availability") end), 0)
+            local off = attention_fixtures.fixture("command_live.json").data.availability
+            send(off, 0, true)
+            local announced = assert(session_repo.get(session_id)).config.attention_announced.message_id
+            test.not_nil(announced)
+            test.eq(message_repo.get(announced).metadata.system_action, "attention_availability")
+            send(off, 0, true)
+            test.eq(session_repo.get(session_id).config.attention_announced.message_id, announced)
+            local hidden = attention_fixtures.fixture("declaration_chat_hidden.json"); hidden.revision = 3
+            send(hidden, 1, true)
+            conn = new_connection()
+            send(full, 2, false)
+            local before = session_repo.get(session_id).config.attention_announced.message_id
+            local since = mark()
+            assert(process.send(handle:session_pid(), consts.TOPICS.MESSAGE, { request_id = uuid.v7(),
+                data = { type = "user", text = "Continue without a browser." } }))
+            local called = await(function(topic, data) return topic == "approval:provider_call" and data.session_id == session_id end,
+                "non-browser model request", since)
+            local offered = await(function(topic, data)
+                return topic == "attention:offered_tools" and data.session_id == session_id
+            end, "non-browser Session tools", since)
+            test.eq(#offered.tools, 0)
+            test.contains(json.encode(called.messages), "Attention is unavailable:")
+            await(status_of(session_id, STATUS.IDLE), "non-browser turn idle", since)
+            test.eq(session_repo.get(session_id).config.attention_announced.message_id, before)
+        end)
+    end)
+end
+
 local function define_injection_tests()
     describe("Tool approval failure injection in a real Session process", function()
         before_all(function() wait_for_boot.run() end)
@@ -1211,4 +1770,5 @@ return {
     recovery = test.run_cases(define_recovery_tests),
     surfaces = test.run_cases(define_surface_tests),
     injection = test.run_cases(define_injection_tests),
+    attention = test.run_cases(define_attention_tests),
 }

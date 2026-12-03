@@ -11,16 +11,17 @@ end
 -- message. It does not acknowledge the user message or schedule agent execution.
 function runtime:activate(op)
     local intent = op.ui_action_runtime
-    if not intent and not self.has_binding then return nil end
     local parent = self.context.upstream.parent_pid
     if not parent then return nil end
     local nonce, mailbox = uuid.v7(), channel.new(1)
     self.pending = { nonce = nonce, request_id = op.request_id, mailbox = mailbox }
-    local intent_nonce
-    if type(intent) == 'table' then intent_nonce = (intent :: any).deferred_action_nonce end
+    local intent_nonce, browser_connection
+    if type(intent) == 'table' then
+        intent_nonce, browser_connection = (intent :: any).deferred_action_nonce, (intent :: any).browser_connection
+    end
     local sent = process.send(parent, 'session_attention_activate', {
         nonce = nonce, session_id = self.context.session_id, message_id = op.message_id,
-        request_id = op.request_id, intent_nonce = intent_nonce,
+        request_id = op.request_id, intent_nonce = intent_nonce, browser_connection = browser_connection,
     })
     local bound
     if sent then

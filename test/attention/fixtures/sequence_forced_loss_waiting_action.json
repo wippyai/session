@@ -1,0 +1,33 @@
+{
+  "steps": [
+    { "event": "connect", "connection": "conn-1", "user_id": "user-1", "session_id": "session-1", "host_instance_id": "host-1" },
+    { "event": "message", "connection": "conn-1", "request_id": "message-1", "turn_id": "turn-1", "agent_actions_enabled": true, "availability_fixture": "declaration_full.json" },
+    { "event": "activate", "turn_id": "turn-1" },
+    { "event": "ui_action_waiting", "turn_id": "turn-1", "action_id": "action-1", "request_id": "call-1", "receiver": "tool-process-1", "group": "ui_actions", "tool_id": "wippy.agent.tools:ui_action_confirm" },
+    { "event": "terminal_send_outcomes", "request_id": "call-1", "outcomes": ["failed", "sent"], "receiver_alive": true, "result_id": "result-1", "completed_at": "2026-12-01T10:00:00Z" },
+    { "event": "live_command", "connection": "conn-1", "request_id": "forced-loss", "availability": { "surface_id": "host-chat-1", "revision": 2, "groups": { "reads": { "available": true }, "ui_actions": { "available": false, "reason": "actions_off" }, "visual_capture": { "available": false, "reason": "actions_off" }, "context_control": { "available": true } } } },
+    { "event": "browser_answer", "connection": "conn-1", "action_id": "action-1", "request_id": "call-1", "status": "completed" },
+    { "event": "model_step", "turn_id": "turn-1" }
+  ],
+  "expect": {
+    "terminal_results": [
+      { "schema": "wippy.ui-action.v1", "message_type": "result", "result_id": "result-1", "in_reply_to_action_id": "action-1", "request_id": "call-1", "session_id": "session-1", "host_instance_id": "host-1", "completed_at": "2026-12-01T10:00:00Z", "status": "unavailable", "reason": "actions_off" }
+    ],
+    "settlement_count": 1,
+    "terminal_send_attempts": 2,
+    "retry_uses_same_terminal_result": true,
+    "pending_retained_after_failed_send": true,
+    "pending_removed_after_successful_send": true,
+    "terminal_send_warn_count": 1,
+    "terminal_send_warn_fields": ["session_id", "call_id"],
+    "late_browser_answer_ignored": true,
+    "ui_closed": true,
+    "waiter_removed": true,
+    "timer_removed": true,
+    "timeout_waited": false,
+    "snapshots": [
+      { "turn_id": "turn-1", "connection": "conn-1", "surface_id": "host-chat-1", "revision": 1, "groups": { "reads": { "available": true }, "ui_actions": { "available": false, "reason": "actions_off" }, "visual_capture": { "available": false, "reason": "actions_off" }, "context_control": { "available": true } } }
+    ],
+    "model_note": "Attention is unavailable: ui_actions, visual_capture. Continue with the conversation and the other tools. Earlier interface observations do not show the current interface. Do not claim to see the interface."
+  }
+}

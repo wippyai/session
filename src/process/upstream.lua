@@ -1,12 +1,17 @@
 local consts = require("consts")
 local owner_events = require("owner_events")
+local details_projection = require("details_projection")
+local details_policy = require("details_policy")
+local message_repo = require("message_repo")
+local limited_log = require("limited_log")
+local logger = require("logger"):named("session.upstream")
 
 type UpstreamPayload = {
     type: string?,
     session_id: string?,
 }
 
-local session_upstream = { _session_repo = require("session_repo") }
+local session_upstream = { _session_repo = require("session_repo"), _logger = nil :: any }
 session_upstream.__index = session_upstream
 
 function session_upstream.new(session_id, conn_pid, parent_pid)
@@ -14,6 +19,8 @@ function session_upstream.new(session_id, conn_pid, parent_pid)
     self.session_id = session_id
     self.conn_pid = conn_pid
     self.parent_pid = parent_pid
+    -- Response starts held until the step shows visible output (FR-007).
+    self.pending_responses = {}
     return self
 end
 
@@ -42,6 +49,7 @@ function session_upstream.notify_external(session_id, changes, user_id)
         session_id = session_id,
         deleted = changes.deleted or nil,
         refresh = not changes.deleted or nil,
+        details_revision = changes.config and details_policy.revision(changes.config) or nil,
     })
 end
 
@@ -61,6 +69,7 @@ function session_upstream:refresh_external(changes)
         if changes[key] ~= nil then update[key] = current[key] end
     end
     if changes.meta ~= nil or changes.config ~= nil then update.refresh = true end
+    if changes.config ~= nil then update.details_revision = details_policy.revision(current.config) end
     -- Never forward private metadata, config or caller-supplied row contents.
     update.session_id = self.session_id
     self:_send_session_update(consts.UPSTREAM_TYPES.UPDATE, update)
@@ -104,12 +113,39 @@ end
 -- MESSAGE-LEVEL UPDATES --
 
 -- Announce new assistant response beginning
-function session_upstream:response_beginning(response_id, message_id)
-    self:send_message_update(response_id, consts.UPSTREAM_TYPES.RESPONSE_STARTED, {
+function session_upstream:response_beginning(response_id, message_id, options)
+    -- Only one model step generates at a time. Drop any unannounced earlier
+    -- step, including one that exited before its normal cleanup.
+    self.pending_responses = {}
+    if options and options.defer then
+        local response = { message_id = message_id, visible = false }
+        self.pending_responses[response_id] = response
+        return response
+    end
+    return self:send_message_update(response_id, consts.UPSTREAM_TYPES.RESPONSE_STARTED, {
         response_id = response_id,
         message_id = message_id,
         timestamp = os.time()
     })
+end
+
+function session_upstream:flush_response(response_id)
+    local response = self.pending_responses and self.pending_responses[response_id]
+    if not response then return true end
+    local sent, err = self:send_message_update(response_id, consts.UPSTREAM_TYPES.RESPONSE_STARTED, {
+        response_id = response_id,
+        message_id = response.message_id,
+        timestamp = os.time()
+    })
+    if sent then
+        response.visible = true
+        self.pending_responses[response_id] = nil
+    end
+    return sent, err
+end
+
+function session_upstream:discard_response(response_id)
+    if self.pending_responses then self.pending_responses[response_id] = nil end
 end
 
 -- Confirm message reception
@@ -187,7 +223,56 @@ function session_upstream:_send_session_update(type, payload)
 end
 
 -- Send message-level update
+function session_upstream:_projection_inputs(message_id: string?): (any, any)
+    for _ = 1, 2 do
+        local row_ok, row = pcall(message_repo.get, message_id)
+        if row_ok and row then
+            local session_ok, session = pcall(session_upstream._session_repo.get, self.session_id)
+            if session_ok and session then return row, session end
+        end
+    end
+    limited_log.emit(session_upstream._logger or logger, "warn", "call event was not delivered",
+        "call_details_delivery", "projection_read_failed", { session_id = self.session_id },
+        nil, nil, nil, nil, "storage")
+    return nil, nil
+end
+
 function session_upstream:send_message_update(message_id, type, payload)
+    local response_id = payload and payload.response_id or message_id
+    if type == consts.UPSTREAM_TYPES.INVALIDATE and self.pending_responses
+        and self.pending_responses[response_id] then
+        self:discard_response(response_id)
+        return true
+    end
+    if type == consts.UPSTREAM_TYPES.FUNCTION_CALL or type == consts.UPSTREAM_TYPES.FUNCTION_SUCCESS
+        or type == consts.UPSTREAM_TYPES.FUNCTION_ERROR then
+        local row, session = self:_projection_inputs(payload and payload.message_id)
+        if not row then return nil, "Call projection unavailable" end
+        local existing = payload
+        payload = details_projection.event(type, row, session.config)
+        if not payload then return true end
+        if _G.type(existing.approval) == "table" and _G.type(payload.approval) == "table" then
+            local filtered = {}
+            for key in pairs(existing.approval) do filtered[key] = payload.approval[key] end
+            payload.approval = filtered
+        else
+            payload.approval = nil
+        end
+    end
+    if type == "tool_approval" then
+        local row, session = self:_projection_inputs(payload and payload.message_id)
+        if not row or not session then return nil, "Approval projection unavailable" end
+        local public = details_projection.row(row, session.config)
+        if not public or not public.metadata.approval then return nil, "Approval projection unavailable" end
+        if payload.approval and payload.approval.call_id == nil then public.metadata.approval.call_id = nil end
+        payload.approval = public.metadata.approval
+    end
+    if type == consts.UPSTREAM_TYPES.CONTENT or type == "thinking"
+        or type == consts.UPSTREAM_TYPES.FUNCTION_CALL or type == "tool_approval"
+        or type == consts.UPSTREAM_TYPES.FUNCTION_ERROR or type == consts.UPSTREAM_TYPES.FUNCTION_SUCCESS then
+        local sent, err = self:flush_response(response_id)
+        if not sent then return nil, err end
+    end
     local topic = self:get_message_topic(message_id)
     local message = { type = type, session_id = self.session_id }
 
@@ -196,7 +281,7 @@ function session_upstream:send_message_update(message_id, type, payload)
         message[k] = v
     end
 
-    self:_send_message(topic, message)
+    return self:_send_message(topic, message)
 end
 
 -- Send message to appropriate recipients. Returns true, or nil and an error

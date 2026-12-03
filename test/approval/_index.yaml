@@ -4,6 +4,55 @@ namespace: app.approval
 # Tool approval suites. The fixtures are the machine-readable examples of
 # docs/tool-approval-protocol.md; the loader inlines each file:// value.
 entries:
+  - name: private_tools_test
+    kind: function.lua
+    meta:
+      name: Private tools are invisible
+      type: test
+      suite: session
+    source: file://private_tools_test.lua
+    modules: [json]
+    imports:
+      limited_log: wippy.session.approval:limited_log
+      test: wippy.test:test
+      policy: wippy.session.approval:policy
+      trait_config: wippy.session.approval:trait_config
+      activation: wippy.session.approval:activation
+      tool_meta: wippy.session.approval:tool_meta
+      private_tools: wippy.session.approval:private_tools
+      approval_gate: wippy.session.approval:gate
+      approval_events: wippy.session.approval:events
+      approval_repo: wippy.session.persist:approval_repo
+      approval_projection: wippy.session.approval:projection
+      details_timing: wippy.session.details:timing
+      approval_recovery: wippy.session.approval:recovery
+      message_repo: wippy.session.persist:message_repo
+      message_handlers: wippy.session.process:message_handlers
+      details_projection: wippy.session.details:projection
+      wait_for_boot: app:wait_for_boot
+      gate_fixtures: app.approval:gate_fixtures
+    method: run
+
+  # A logger stand-in for the modules' injectable _logger fields.
+  - name: log_capture
+    kind: library.lua
+    source: file://log_capture.lua
+
+  - name: private_tools_scan_test
+    kind: function.lua
+    meta:
+      name: Private tool node scan
+      type: test
+      suite: session
+    source: file://private_tools_scan_test.lua
+    imports:
+      test: wippy.test:test
+      log_capture: app.approval:log_capture
+      private_tools: wippy.session.approval:private_tools
+      tool_meta: wippy.session.approval:tool_meta
+      activation: wippy.session.approval:activation
+    method: run
+
   - name: canonical_json_test
     kind: function.lua
     meta:
@@ -78,6 +127,7 @@ entries:
       comment: Trait context validation and defaults, the sticky effective policy, tool meta short and object form
     source: file://trait_config_test.lua
     imports:
+      private_tools: wippy.session.approval:private_tools
       test: wippy.test:test
       trait_config: wippy.session.approval:trait_config
       tool_meta: wippy.session.approval:tool_meta
@@ -92,6 +142,7 @@ entries:
       comment: Raw trait list, fail-closed checks, the sticky and monotonic stored record, ui_declared_at once, the operator switch
     source: file://activation_test.lua
     imports:
+      approval_gate: wippy.session.approval:gate
       test: wippy.test:test
       activation: wippy.session.approval:activation
       trait_config: wippy.session.approval:trait_config
@@ -203,6 +254,15 @@ entries:
       title: Delete customer
       description: Permanently deletes a customer and their orders.
       approval: required
+      test_only: true
+    data: {}
+
+  - name: malformed_tool
+    kind: registry.entry
+    meta:
+      type: test.approval_tool
+      title: Malformed approval fixture
+      approval: 17
       test_only: true
     data: {}
 
@@ -362,6 +422,7 @@ entries:
       test: wippy.test:test
       consts: wippy.session:consts
       approval_commands: wippy.session.approval:commands
+      limited_log: wippy.session.approval:limited_log
       approval_repo: wippy.session.persist:approval_repo
       session_repo: wippy.session.persist:session_repo
       fingerprint: wippy.session.approval:fingerprint
@@ -438,6 +499,8 @@ entries:
       approval_commands: wippy.session.approval:commands
       approval_recovery: wippy.session.approval:recovery
       approval_projection: wippy.session.approval:projection
+      limited_log: wippy.session.approval:limited_log
+      session: wippy.session.process:session
       activation: wippy.session.approval:activation
       fingerprint: wippy.session.approval:fingerprint
       message_handlers: wippy.session.process:message_handlers

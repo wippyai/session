@@ -57,6 +57,15 @@ local function define_tests()
             test.eq(row.metadata.status, "success")
             test.eq(reads, 1, "A metadata patch must reuse its ownership read")
         end)
+        test.it("stores a response without calls without reading the session call policy", function()
+            local saved_get, reads = writer._session_repo.get, 0
+            writer._session_repo.get = function() reads = reads + 1; return nil, "unexpected policy read" end
+            local ok, id, calls, err = pcall(persistence.add_response, persistence, "ordinary answer", {}, {})
+            writer._session_repo.get = saved_get
+            test.is_true(ok, tostring(id)); test.is_nil(err); test.not_nil(id)
+            test.eq(reads, 0); test.eq(next(calls), nil)
+            messages[#messages + 1] = id
+        end)
         test.it("rejects another session before changing its metadata", function()
             local id = message({protected = true})
             local result, err = message_repo.update_metadata(id, {protected = false}, uuid.v7())

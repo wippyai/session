@@ -1,6 +1,7 @@
 -- Reads the `approval` field of a tool's registry meta. Two forms:
 --
 --   approval: required                       short form
+--   approval: tool_asks_user                 the tool's own consent UI
 --   approval: { required: true, approve_all: true | false }   object form
 --
 -- read() never fails: tool metadata belongs to the tool author, and a mistake
@@ -13,19 +14,48 @@
 --   - unknown object keys are ignored, so a tool written for a later phase
 --     still asks on this Session.
 -- `approval: true` marks the tool and `approval: false` does not.
--- The field does nothing unless the session is protected (the gate decides).
+-- Native approval requirements apply only in protected sessions. The
+-- tool_asks_user UI condition also applies while approval is inactive.
 local registry = require("registry")
+local tools = require("tools")
 
 local tool_meta = {}
 
 -- Test seam: replaces registry.get.
 tool_meta._registry_get = nil :: any
+tool_meta._schema = nil :: any
+
+function tool_meta.schema(id: any): any
+    if type(id) ~= "string" or id == "" then return nil end
+    return (tool_meta._schema or tools.get_tool_schema)(id)
+end
 
 tool_meta.SHORT_REQUIRED = "required"
 
+-- One privacy rule for dispatch, storage and every client projection.
+-- Delegation describes an agent handoff, never a private tool call.
+function tool_meta.private_entry(row_type: any, id: any, entry: any, ...): boolean
+    if row_type == "delegation" then return false end
+    if row_type == "private_function" then return true end
+    if type(entry) == "table" and type(entry.meta) == "table" and entry.meta.private == true then return true end
+    local schema = tool_meta.schema(id)
+    if type(schema) == "table" and type(schema.meta) == "table" and schema.meta.private == true then return true end
+    for index = 1, select("#", ...) do
+        local meta = select(index, ...)
+        if type(meta) == "table" and meta.private == true then return true end
+    end
+    return false
+end
+
+function tool_meta.private(row_type: any, id: any, ...): boolean
+    if row_type == "delegation" then return false end
+    if row_type == "private_function" then return true end
+    return tool_meta.private_entry(row_type, id, tool_meta.entry(id), ...)
+end
+
 local KNOWN_KEYS = { required = true, approve_all = true }
 
--- Returns { required = boolean, approve_all = true | false | nil, warnings = {string} }.
+-- Returns { required, approve_all, tool_asks_user?, warnings }.
 -- approve_all nil means "tool option absent" (the combination table column).
 function tool_meta.read(meta: any)
     local out = { required = false, approve_all = nil, warnings = {} }
@@ -39,6 +69,10 @@ function tool_meta.read(meta: any)
     if approval == false then return out end
 
     if type(approval) == "string" then
+        if approval == "tool_asks_user" then
+            out.tool_asks_user = true
+            return out
+        end
         out.required = true
         if approval ~= tool_meta.SHORT_REQUIRED then
             out.warnings[#out.warnings + 1] = "meta.approval '" .. approval
@@ -54,6 +88,11 @@ function tool_meta.read(meta: any)
     end
 
     local unknown = {}
+    if approval.tool_asks_user ~= nil or approval.type == "tool_asks_user" then
+        out.required = true
+        out.warnings[#out.warnings + 1] = "meta.approval tool_asks_user accepts only the short string; the tool is treated as required"
+        return out
+    end
     for key in pairs(approval) do
         if not KNOWN_KEYS[key] then unknown[#unknown + 1] = tostring(key) end
     end
@@ -74,8 +113,10 @@ function tool_meta.read(meta: any)
     if approve_all == true or approve_all == false then
         out.approve_all = approve_all
     elseif approve_all ~= nil then
+        -- A malformed value is required (FR-002), also when required is absent or false.
+        out.required = true
         out.approve_all = false
-        out.warnings[#out.warnings + 1] = "meta.approval.approve_all must be a boolean; Approve all is not offered for this tool"
+        out.warnings[#out.warnings + 1] = "meta.approval.approve_all must be a boolean; the tool is treated as required and Approve all is not offered"
     end
     return out
 end

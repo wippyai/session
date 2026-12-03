@@ -20,6 +20,11 @@ local llm = require("llm")
 local activation = require("activation")
 local approval_gate = require("approval_gate")
 local approval_recovery = require("approval_recovery")
+local tool_meta = require("tool_meta")
+local attention_availability = require("attention_availability")
+local details_policy = require("details_policy")
+local details_timing = require("details_timing")
+local details_stream = require("details_stream")
 local logger = require("logger"):named("session.message_handlers")
 
 type SessionContext = {
@@ -753,7 +758,7 @@ local function call_row_writer(ctx: any, op: any): any
     return function(message_id, metadata) return ctx.writer:update_message_meta(message_id, metadata) end
 end
 
-local function settle_cancelled_call(ctx, call, message_id, call_type, validated, reason, write)
+local function settle_cancelled_call(ctx, call, message_id, call_type, validated, reason, write, response_id)
     call_type = call_type or call.type
     reason = reason or "Session stopped before the call executed"
     write = write or call_row_writer(ctx, nil)
@@ -761,18 +766,15 @@ local function settle_cancelled_call(ctx, call, message_id, call_type, validated
         status = consts.FUNC_STATUS.CANCELLED, result = reason,
     })
     if err then return nil, err end
-    local private = call_type == consts.MSG_TYPE.PRIVATE_FUNCTION
-        or (call.meta and call.meta.private)
-        or (validated and validated.meta and validated.meta.private)
     local delegation = call_type == consts.MSG_TYPE.DELEGATION
         or (ctx.config.delegation_func_id and call.registry_id == ctx.config.delegation_func_id)
-    if not call_type and type(call.registry_id) == "string" then
-        local schema = tools.get_tool_schema(call.registry_id)
-        private = private or (schema and schema.meta and schema.meta.private)
-    end
+    local schema = type(call.registry_id) == "string" and tools.get_tool_schema(call.registry_id) or nil
+    local private = tool_meta.private(delegation and consts.MSG_TYPE.DELEGATION or call_type,
+        call.registry_id, call.meta, validated and validated.meta, schema and schema.meta)
     if not private and not delegation then
         -- outcome matches the REST projection in api/session_messages.lua.
         ctx.upstream:send_message_update(call.id, consts.UPSTREAM_TYPES.FUNCTION_ERROR, {
+            response_id = response_id,
             message_id = message_id, call_id = call.id, function_name = call.name,
             error = reason, outcome = consts.FUNC_STATUS.CANCELLED,
         })
@@ -1081,14 +1083,12 @@ end
 function message_handlers.note_tool_round(ctx: SessionContext, results: any): number
     local state = turn_state(ctx)
     local parts = {}
-    local tools = {}
     local failures = {}
     local successes = {}
     for _, entry in pairs(results or {}) do
         local call = (type(entry) == "table" and entry.tool_call) or {}
         local fingerprint = action_fingerprint(call)
         parts[#parts + 1] = fingerprint
-        tools[tostring(call.name)] = true
         if entry.error then failures[fingerprint] = true else successes[fingerprint] = true end
     end
     local count: number = tonumber(state.round_repeats) or 0
@@ -1119,13 +1119,6 @@ function message_handlers.note_tool_round(ctx: SessionContext, results: any): nu
     state.failed_actions = failed_actions
     state.failed_repeats = failed_repeats
     state.repeated_calls = math.max(count, failed_repeats)
-
-    local names = {}
-    for name in pairs(tools) do
-        names[#names + 1] = name
-    end
-    table.sort(names)
-    state.last_round_tools = table.concat(names, ", ")
 
     return state.repeated_calls
 end
@@ -1659,12 +1652,15 @@ function message_handlers.agent_step(ctx, op)
         if op.from_user and state.message_id == op.message_id then idle_seconds = state.idle_seconds end
         state.idle_seconds = nil
     end
-    if not state or state.active == false or (op.from_user and state.message_id ~= op.message_id) then
+    local fresh_turn = not state or state.active == false or (op.from_user and state.message_id ~= op.message_id)
+    if fresh_turn then
         state = begin_turn(ctx, op.message_id)
     end
     if op.from_user then state.request_id = op.request_id end
     -- Steered input continues the same turn, so it keeps the turn's Host binding.
-    state.ui_action_runtime = op.ui_action_runtime
+    if op.from_user then state.ui_action_runtime = op.ui_action_runtime
+    elseif fresh_turn then state.ui_action_runtime = nil end
+    op.ui_action_runtime = state.ui_action_runtime
     state.steps = state.steps + 1
     local max_steps, max_repeats = loop_limits(ctx, agent)
     if max_steps > 0 and state.steps > max_steps then
@@ -1674,11 +1670,11 @@ function message_handlers.agent_step(ctx, op)
     if max_repeats > 0 and state.repeated_calls >= max_repeats then
         local detail
         if (state.failed_repeats or 0) >= max_repeats then
-            detail = string.format("the same failed action (%s) repeated %d rounds without successful progress (limit %d).",
-                tostring(state.last_round_tools), state.repeated_calls, max_repeats)
+            detail = string.format("the same failed action repeated %d rounds without successful progress (limit %d).",
+                state.repeated_calls, max_repeats)
         else
-            detail = string.format("the same tool round (%s) repeated %d times in a row with identical arguments (limit %d).",
-                tostring(state.last_round_tools), state.repeated_calls, max_repeats)
+            detail = string.format("the same tool round repeated %d times in a row with identical arguments (limit %d).",
+                state.repeated_calls, max_repeats)
         end
         return stop_turn(ctx, op, agent, state, "repeated_tool_calls", detail)
     end
@@ -1691,6 +1687,10 @@ function message_handlers.agent_step(ctx, op)
         if activation_kind == activation.FAILURE.STORAGE then return nil, activation_err end
         return fail_turn(ctx, op, agent, response_id, activation.ERROR_CODE, activation_err)
     end
+    local lifecycle_agent = agent
+    agent = activation.bind(ctx, agent)
+    agent = attention_availability.bind(ctx, agent)
+    ctx.current_agent = agent
 
     if handed_off then
         state.route = nil
@@ -1742,7 +1742,7 @@ function message_handlers.agent_step(ctx, op)
     end
     session_context = with_agent_run_context(ctx, session_context, agent_ref_from(ctx, agent))
 
-    local activate_result, activate_err = ensure_agent_activated(ctx, agent, {
+    local activate_result, activate_err = ensure_agent_activated(ctx, lifecycle_agent, {
         message_id = op.message_id,
         request_id = op.request_id
     })
@@ -1806,7 +1806,17 @@ function message_handlers.agent_step(ctx, op)
         builder:add_system(turn_note, metadata)
     end
     append_notes(builder, step_notes)
-    ctx.upstream:response_beginning(response_id, op.message_id)
+    local attention_snapshot = attention_availability.snapshot(ctx)
+    local announced, announce_err = attention_availability.announce(ctx, lifecycle_agent,
+        (op.from_user == true and not handed_off) or attention_snapshot.dirty == true)
+    if not announced then return nil, announce_err end
+    agent = attention_availability.bind(ctx, agent)
+    ctx.current_agent = agent
+    if attention_availability.has_tools(lifecycle_agent) then
+        local note = attention_availability.note(attention_snapshot.groups)
+        if note then builder:add_system(note) end
+    end
+    local response = ctx.upstream:response_beginning(response_id, op.message_id, { defer = true })
 
     local runtime_options = {
         context_id = ctx.session_id,
@@ -1888,6 +1898,10 @@ function message_handlers.agent_step(ctx, op)
                 end
                 if not replacement then return nil, build_err end
                 append_notes(replacement, step_notes)
+                if attention_availability.has_tools(lifecycle_agent) then
+                    local note = attention_availability.note(attention_availability.snapshot(ctx).groups)
+                    if note then replacement:add_system(note) end
+                end
                 return replacement
             end,
         }
@@ -1906,7 +1920,19 @@ function message_handlers.agent_step(ctx, op)
         }
     end
 
-    local result, exec_err, exec_details = agent:step(builder, runtime_options)
+    local visible_stream = false
+    local filtered_target, close_stream, stream_err = details_stream.open(runtime_options.stream_target, response_id, function()
+        local sent = ctx.upstream:flush_response(response_id)
+        visible_stream = sent == true
+        return visible_stream
+    end)
+    if stream_err then return nil, stream_err end
+    runtime_options.stream_target = filtered_target
+    agent = attention_availability.bind(ctx, agent)
+    ctx.current_agent = agent
+    local stepped, result, exec_err, exec_details = pcall(agent.step, agent, builder, runtime_options)
+    close_stream()
+    if not stepped then error(result) end
     if expiring_prompt_cache(agent) then
         remember_cache_activity(ctx, type(result) == "table" and result.tokens or nil)
     end
@@ -2185,9 +2211,8 @@ function message_handlers.agent_step(ctx, op)
             elseif type(call.registry_id) == "string" then
                 local validated = validated_tools and validated_tools[call.id]
                 local schema = tools.get_tool_schema(call.registry_id :: string)
-                if (call.meta and call.meta.private)
-                    or (validated and validated.meta and validated.meta.private)
-                    or (schema and schema.meta and schema.meta.private) then
+                if tool_meta.private(call_type, call.registry_id, call.meta,
+                    validated and validated.meta, schema and schema.meta) then
                     call_type = consts.MSG_TYPE.PRIVATE_FUNCTION
                 end
             end
@@ -2198,6 +2223,17 @@ function message_handlers.agent_step(ctx, op)
             })
             call_message_types[call.id] = call_type
         end
+        -- Keep the complete step for model replay and checkpoints. Only its
+        -- client projection is hidden, using the same classification as calls.
+        metadata.private_step = nil
+        if output_text == "" and not visible_stream and not (response and response.visible)
+            and not terminal_presentation and #intents > 0 then
+            local private_step = true
+            for _, intent in ipairs(intents) do
+                if intent.type ~= consts.MSG_TYPE.PRIVATE_FUNCTION then private_step = false; break end
+            end
+            if private_step then metadata.private_step = true end
+        end
         -- A protected response stores its approval batch record with the
         -- rows; an unprotected one passes no options.
         local stored_id, call_message_ids, store_err, stored_date, approval_batch = ctx.writer:add_response(
@@ -2207,6 +2243,7 @@ function message_handlers.agent_step(ctx, op)
             return nil, store_err
         end
         assistant_message_id = stored_id
+        if metadata.private_step then ctx.upstream:discard_response(response_id) end
         result.approval = approval_gate.op_binding(ctx, approval_batch)
         commit_inline_artifacts(ctx :: SessionContext, pending_inline_artifacts)
         result.call_message_ids = call_message_ids
@@ -2222,7 +2259,7 @@ function message_handlers.agent_step(ctx, op)
                 if not intent then return nil, "Tool intent missing before cancellation" end
                 local _, cancel_err = settle_cancelled_call(ctx, call,
                     (call_message_ids :: table)[call.id], intent.type,
-                    validated_tools and validated_tools[call.id])
+                    validated_tools and validated_tools[call.id], nil, nil, response_id)
                 if cancel_err then return nil, cancel_err end
             end
         end
@@ -2342,10 +2379,14 @@ function message_handlers.agent_step(ctx, op)
 end
 
 message_handlers._resolve_tool_runtime_context = function(context: AttentionToolContext, operation: any, tool_call: any, call_id: string?): (table?, string?)
+    if not attention_availability.allowed(context, tool_call.registry_id, tool_call.meta) then
+        return nil, "Attention tool unavailable for this turn"
+    end
     local active = current_agent(context)
     local expected_agent = type(operation.agent) == "table" and operation.agent.id
         or context.config and context.config.agent_id
     local tool_id = tostring(tool_call.registry_id)
+    if not attention_availability.TOOLS[tool_id] and tool_id ~= "wippy.agent.tools:attention_inspect" then return {}, nil end
     if not active or active.id ~= expected_agent then
         return nil, "Attention authority requires the current effective agent"
     end
@@ -2514,7 +2555,28 @@ function message_handlers.process_tools(ctx, op)
     -- and the guards below write as before.
     local write_call_row = call_row_writer(ctx, op)
     local owned = {}
+    local durations = {}
     local function write_row(message_id, metadata)
+        if metadata.status ~= nil then
+            local row = message_repo.get(message_id)
+            if row then
+                local stored = row.metadata or {}
+                local arguments = type(row.data) == "string" and require("details_masks").decode(row.data) or row.data
+                local config = ctx.config
+                local repo = ctx.writer._session_repo
+                if repo and type(repo.get) == "function" then
+                    local session, read_err = repo.get(ctx.session_id, ctx.user_id)
+                    if not session then return nil, read_err or "Failed to read result visibility" end
+                    config = session.config
+                end
+                local current = details_policy.current(config, stored.agent_id, stored.registry_id, arguments)
+                metadata.details = details_policy.read(stored.details, current)
+                metadata.details.v, metadata.details.policy_revision = 1, 1
+            end
+            for call_id, row_id in pairs(op.call_message_ids or {}) do
+                if row_id == message_id then metadata.duration_ms = durations[call_id]; break end
+            end
+        end
         local written, err = write_call_row(message_id, metadata, owned[message_id] == true)
         if written and metadata.status ~= nil then owned[message_id] = true end
         return written, err
@@ -2524,7 +2586,7 @@ function message_handlers.process_tools(ctx, op)
         for _, call in ipairs(op.tool_calls) do
             local _, err = settle_cancelled_call(ctx, call, op.call_message_ids[call.id],
                 op.call_message_types and op.call_message_types[call.id],
-                op.validated_tools and op.validated_tools[call.id])
+                op.validated_tools and op.validated_tools[call.id], nil, nil, op.response_id)
             if err then return nil, err end
         end
         local settled, settle_err = settle_behavior_round(ctx, op, true)
@@ -2564,7 +2626,7 @@ function message_handlers.process_tools(ctx, op)
     if validate_err and (not validated_tools or next(validated_tools) == nil) then
         for _, call in ipairs(op.tool_calls) do
             local _, update_err = ctx.writer:update_message_meta(op.call_message_ids[call.id], {
-                status = consts.FUNC_STATUS.ERROR, result = "Tool validation failed: " .. validate_err
+                status = consts.FUNC_STATUS.ERROR, outcome = "invalid_arguments", result = "Tool validation failed: " .. validate_err
             })
             if update_err then return nil, update_err end
         end
@@ -2573,11 +2635,34 @@ function message_handlers.process_tools(ctx, op)
 
     -- The message IDs and the session context are set before the approval
     -- gate, which freezes both.
+    -- Some providers leave raw argument text for the caller to decode at
+    -- launch. Reject it here so the gate, live events and settlement all see
+    -- the same non-dispatched failure. Keep the caller's normal error/replay
+    -- path, including the continuation that lets the model repair the call.
     for call_id, tool_call in pairs(validated_tools or {}) do
         if not op.call_message_ids[call_id] then
             return nil, "Tool call intent was not stored with the assistant response: " .. call_id
         end
         tool_call.message_id = op.call_message_ids[call_id]
+        local row_type = op.call_message_types and op.call_message_types[call_id]
+        if ctx.config.delegation_func_id and ctx.config.delegation_func_id == tool_call.registry_id then
+            row_type = consts.MSG_TYPE.DELEGATION
+        end
+        if tool_meta.private(row_type, tool_call.registry_id, tool_call.meta) then
+            -- Preserve loaded privacy even when a stale intent row was stored
+            -- as function and the current registry no longer carries the mark.
+            local _, privacy_err = write_row(tool_call.message_id, { private = true })
+            if privacy_err then return nil, privacy_err end
+            op.call_message_types = op.call_message_types or {}
+            op.call_message_types[call_id] = consts.MSG_TYPE.PRIVATE_FUNCTION
+        end
+        if tool_call.valid and type(tool_call.args) == "string" then
+            local _, decode_err = json.decode(tool_call.args)
+            if decode_err then
+                tool_call.valid = false
+                tool_call.error = "Failed to parse arguments: " .. tostring(decode_err)
+            end
+        end
     end
 
     local function read_session_context()
@@ -2662,11 +2747,30 @@ function message_handlers.process_tools(ctx, op)
         end
     end
 
+    local available_tools, unavailable_calls = {}, {}
     for call_id, tool_call in pairs(run_tools or {}) do
+        if not attention_availability.allowed(ctx, tool_call.registry_id, tool_call.meta) then
+            local refused = {}
+            for key, value in pairs(tool_call) do refused[key] = value end
+            refused.valid, refused.error = false, "Tool unavailable for this turn"
+            unavailable_calls[call_id] = true
+            available_tools[call_id] = refused
+        else available_tools[call_id] = tool_call end
+    end
+    run_tools = available_tools
+
+    for call_id, tool_call in pairs(run_tools or {}) do
+        if tool_call.valid and ctx.config.delegation_func_id == tool_call.registry_id then
+            -- Delegation publishes its agent change during execution, without
+            -- a function_call event. Announce its originating step first.
+            ctx.upstream:flush_response(op.response_id)
+        end
         if tool_call.valid and (not ctx.config.delegation_func_id
             or tool_call.registry_id ~= ctx.config.delegation_func_id)
-            and not (tool_call.meta and tool_call.meta.private) then
+            and not tool_meta.private(op.call_message_types and op.call_message_types[call_id],
+                tool_call.registry_id, tool_call.meta) then
             ctx.upstream:send_message_update(call_id, consts.UPSTREAM_TYPES.FUNCTION_CALL, {
+                response_id = op.response_id,
                 message_id = op.call_message_ids[call_id],
                 function_name = tool_call.name,
                 approval = gated.approvals and gated.approvals[call_id] or nil,
@@ -2679,9 +2783,14 @@ function message_handlers.process_tools(ctx, op)
     -- channel, so released calls are not cancelled by steering or finish.
     if gated.session_context ~= nil then session_context = gated.session_context end
 
+    local restore_timing
+    durations, restore_timing = details_timing.attach(caller)
+    local restore_availability = attention_availability.attach(caller, ctx, validated_tools, unavailable_calls)
     local executed, results, execute_err = pcall(function()
         return caller:execute(session_context, run_tools, ctx.coordinator and ctx.coordinator.cancel)
     end)
+    restore_availability()
+    restore_timing()
     if not executed then
         execute_err = tostring(results)
         results = nil
@@ -2703,6 +2812,7 @@ function message_handlers.process_tools(ctx, op)
     local end_turn = gated.end_turn == true
     local function announce_function_error(call_id, message_id, function_name, detail)
         ctx.upstream:send_message_update(call_id, consts.UPSTREAM_TYPES.FUNCTION_ERROR, {
+            response_id = op.response_id,
             message_id = message_id,
             call_id = call_id,
             function_name = function_name,
@@ -2728,7 +2838,7 @@ function message_handlers.process_tools(ctx, op)
         local result_data = results[call_id]
         if not result_data then
             local failure = execute_err and tostring(execute_err) or "Call outcome unknown"
-            result_data = { error = failure, tool_call = (validated_tools or {})[call_id] or {
+            result_data = { outcome = "unknown", error = failure, tool_call = (validated_tools or {})[call_id] or {
                 name = call.name, registry_id = call.registry_id, args = call.arguments,
                 meta = { private = call.type == consts.MSG_TYPE.PRIVATE_FUNCTION },
             } }
@@ -2736,16 +2846,21 @@ function message_handlers.process_tools(ctx, op)
             results[call_id] = result_data
         end
 
+        if unavailable_calls[call_id] then
+            result_data.outcome, result_data.error = "unavailable", "Tool unavailable for this turn"
+        end
         local message_id = result_data.tool_call.message_id
         local is_delegation = ctx.config.delegation_func_id
             and result_data.tool_call.registry_id == ctx.config.delegation_func_id
-        local is_private = result_data.tool_call.meta and result_data.tool_call.meta.private
+        local is_private = tool_meta.private(is_delegation and consts.MSG_TYPE.DELEGATION
+            or (op.call_message_types and op.call_message_types[call_id]),
+            result_data.tool_call.registry_id, result_data.tool_call.meta)
 
         if result_data.cancelled then
             calls_cancelled = true
             local _, cancel_err = settle_cancelled_call(ctx, call, message_id,
                 op.call_message_types and op.call_message_types[call_id],
-                validated_tools and validated_tools[call_id], "Session stopped while the call was running", write_row)
+                validated_tools and validated_tools[call_id], "Session stopped while the call was running", write_row, op.response_id)
             if cancel_err then return fail_remaining(index, cancel_err) end
             goto continue_call
         end
@@ -2777,8 +2892,11 @@ function message_handlers.process_tools(ctx, op)
         end
 
         if result_data.error then
+            local failure = type(result_data.error) == "table" and result_data.error or error_text(result_data.error)
             local _, update_err = write_row(message_id, {
-                result = error_text(result_data.error),
+                result = failure,
+                model_error_text = error_text(result_data.error),
+                outcome = result_data.outcome or (result_data.tool_call.valid == false and "invalid_arguments" or nil),
                 status = consts.FUNC_STATUS.ERROR,
                 function_name = result_data.tool_call.name,
                 call_id = call_id,
@@ -2787,7 +2905,7 @@ function message_handlers.process_tools(ctx, op)
             if update_err then return fail_remaining(index, update_err) end
 
             if not is_delegation and not is_private then
-                announce_function_error(call_id, message_id, result_data.tool_call.name, error_text(result_data.error))
+                announce_function_error(call_id, message_id, result_data.tool_call.name, failure)
             end
         else
             local tool_result = result_data.result
@@ -2804,7 +2922,8 @@ function message_handlers.process_tools(ctx, op)
             end
 
             local settled = {
-                result = tool_result,
+                result = tool_result == nil and json.null or tool_result,
+                result_captured = true,
                 status = consts.FUNC_STATUS.SUCCESS,
                 function_name = result_data.tool_call.name,
                 call_id = call_id,
@@ -2894,6 +3013,7 @@ function message_handlers.process_tools(ctx, op)
                 end
             elseif not is_delegation and not is_private then
                 ctx.upstream:send_message_update(call_id, consts.UPSTREAM_TYPES.FUNCTION_SUCCESS, {
+                    response_id = op.response_id,
                     message_id = message_id,
                     call_id = call_id,
                     function_name = result_data.tool_call.name
@@ -2916,6 +3036,11 @@ function message_handlers.process_tools(ctx, op)
     end
     local settled, settle_err = settle_behavior_round(ctx, op, policies_cancelled)
     if not settled then return nil, settle_err end
+
+    if gated.end_turn then
+        ctx.approval_turn_end = approval_gate.turn_id(ctx, op)
+        ctx.upstream:session_error("agent_error", "I could not complete this request.")
+    end
 
     if end_turn then
         local referenced, reference_err = reference_inline_artifacts(ctx :: SessionContext)

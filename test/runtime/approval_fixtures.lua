@@ -32,14 +32,15 @@ local function generate(request)
     local reply = storage:get("reply:" .. session_id)
     if reply then
         process.send(reply, "approval:provider_call", { session_id = session_id, call_number = number,
-            messages = request.messages })
+            messages = request.messages, tools = request.tools })
     end
     local script = storage:get("script:" .. session_id) or {}
     local step = script[number] or {}
     local calls = {}
     for _, call in ipairs(step.calls or {}) do
-        calls[#calls + 1] = { id = call.id, name = call.tool, registry_id = "app.runtime:" .. call.tool,
-            arguments = '{"n":' .. tostring(call.n or 0) .. '}' }
+        calls[#calls + 1] = { id = call.id, name = call.tool, registry_id = call.registry_id or "app.runtime:" .. call.tool,
+            arguments = call.arguments or ('{"n":' .. tostring(call.n or 0) .. '}'),
+            raw_arguments = call.raw_arguments, arguments_error = call.arguments_error }
     end
     return { success = true, result = {
         content = step.content or (#calls > 0 and "" or "Done."),
@@ -82,6 +83,18 @@ local function tool(args)
     return { ok = true, n = n }
 end
 
+local function own_ui(args)
+    local run = ctx.get("agent_run")
+    local session_id = run.host.session_id
+    local reply = state():get("reply:" .. session_id)
+    local answer = process.listen("own_ui_answer")
+    process.send(reply, "approval:own_ui", { session_id = session_id, pid = process.pid() })
+    local result = channel.select({ answer:case_receive(), time.after("10s"):case_receive() })
+    process.unlisten(answer)
+    assert(result.channel == answer, "Own UI answer timed out")
+    return tool(args)
+end
+
 -- A client connection: it only exists, so the plugin can monitor it, until
 -- it gets `approval:close` or is terminated (at most 300 s). It forwards what
 -- it receives to `args.forward_to`.
@@ -100,4 +113,4 @@ local function connection(args)
     end
 end
 
-return { generate = generate, status = status, tool = tool, connection = connection }
+return { generate = generate, status = status, tool = tool, own_ui = own_ui, connection = connection }

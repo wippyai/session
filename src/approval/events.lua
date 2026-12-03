@@ -8,6 +8,7 @@
 -- run is fixed server text; it never names approval IDs, digests or grants.
 local json = require("json")
 local consts = require("consts")
+local tool_meta = require("tool_meta")
 
 local events = {}
 
@@ -45,6 +46,7 @@ events.REASON = {
     REVOKED = "revoked",
     REPEATED_DENIED_CALL = "repeated_denied_call",
     APPROVAL_CHECK_FAILED = "approval_check_failed",
+    PRIVATE_CONFIG_INVALID = "private_approval_config_invalid",
 }
 local REASON = events.REASON
 
@@ -53,6 +55,10 @@ local DO_NOT_REPEAT = "The tool did not run. Do not call it again with the same 
 -- reason -> { instruction (model), text (the function_error event and the
 -- card's "Not run" line) }
 local TEXT = {
+    [REASON.PRIVATE_CONFIG_INVALID] = {
+        instruction = "This tool cannot run here. Do not call it again. Continue with the other tools.",
+        text = "This tool cannot run here.",
+    },
     [REASON.DENIED_BY_USER] = {
         instruction = DO_NOT_REPEAT .. " Follow the user's feedback.",
         text = "Not run: you denied this call.",
@@ -122,6 +128,7 @@ end
 function events.not_run_settlement(reason: string, feedback: string?, cancelled: boolean?): any
     return {
         status = cancelled and consts.FUNC_STATUS.CANCELLED or consts.FUNC_STATUS.ERROR,
+        outcome = cancelled and events.OUTCOME.CANCELLED or events.OUTCOME.NOT_APPROVED,
         result = events.model_result(reason, feedback),
     }
 end
@@ -267,9 +274,11 @@ function events.not_run_payload(message_id: string, call_id: string, function_na
 end
 
 -- Publishes one tool_approval event.
-function events.publish_record(upstream: any, record: any, function_name: any, server_now: string)
-    upstream:send_message_update(record.call_id, events.TOOL_APPROVAL,
-        events.tool_approval_payload(record, function_name, server_now))
+function events.publish_record(upstream: any, record: any, function_name: any, server_now: string, response_id: string?)
+    if tool_meta.private(record.row_type, record.registry_id) then return true, nil end
+    local payload = events.tool_approval_payload(record, function_name, server_now)
+    payload.response_id = response_id
+    return upstream:send_message_update(record.call_id, events.TOOL_APPROVAL, payload)
 end
 
 -- Publishes the not-run settlement of one call (every row type).

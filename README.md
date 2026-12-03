@@ -25,6 +25,50 @@ zone settings do not change these stored instants.
 SQLite list and cursor comparisons use the existing timestamp comparison key,
 so stored offset timestamps and new UTC timestamps retain chronological order.
 
+## Tool call details
+
+Phase 1 (P1) of the [call details protocol](docs/call-details-protocol.md)
+filters history, session reads and live tool events on the server. Set the Session dependency
+requirement `session_show_tool_details`, or `SESSION_SHOW_TOOL_DETAILS`, to
+`none` (default), `summary` or `full`. Boolean `true` and the string
+`"true"` mean full; false means none. Invalid values mean none and log a warning.
+
+The chat UI shows nothing new or less for apps that do not use the new
+features. An app that displays stored tool values outside the chat, for
+example an admin message view that prints REST history `data` or
+`metadata.result`, sets `session_show_tool_details: full` to keep seeing
+those values. Private tools and fields marked sensitive stay hidden.
+
+The `wippy.session.traits:call_details` agent trait accepts `arguments`,
+`result`, `error` and `timing` levels in its context. Optional
+`tools: { "<registry_id>": { result: summary } }` entries lower individual
+tools further. Tool `meta.display` and session `config.call_details` can also
+lower each part. The lowest level wins. Unknown agent contexts hide every part;
+unknown part levels hide the affected part.
+
+Input-schema `writeOnly` marks and `meta.display.sensitive.arguments/result`
+JSON Pointer lists replace values with `[hidden: sensitive]`. Each call stores
+its visibility levels and masks when written. Reads also apply current limits
+and masks. Raising a setting or removing a sensitive mark cannot reveal an old
+value. Pending approvals retain masked consent previews; decided approvals
+follow the arguments level. Private calls have no approval card, history row,
+live event or name in a list. Bulk approval includes only public tools that can ask.
+
+Trusted app code can update `config.call_details` through the Session service
+`update` method. Preserve the other config fields. The server assigns
+`details_revision` under the session lock and publishes it in an update.
+Model controls cannot change these settings. There is no owner command for
+changing call details in P1.
+
+Capabilities advertise `call_details: 1`, the normalized app switch and preview
+limits. Session reads expose effective default levels; row descriptors remain
+authoritative. Detail responses use `Cache-Control: no-store`. P1 drops provider
+tool-call and thinking stream chunks while forwarding visible answer chunks.
+
+Run `make.ps1 test` with `TEST_FILTER=app.details:` for the protocol and security
+suite. The Unix bootstrap tests require Bash, jq, make and sqlite3 in their
+child shell; they skip when those prerequisites are missing.
+
 ## Session steering
 
 Sessions block new messages during an active turn by default. Add the
@@ -239,6 +283,12 @@ accepted turns and queued writes finish before the process exits. Reconnect or
 reopen cancels pending retirement. Explicit Stop still cancels the turn; normal
 provider and turn limits continue to apply. Relay inactivity collection must
 also wait for the session plugin to exit instead of cancelling its parent hub.
+
+When the relay replaces a user hub (for example after a new sign-in), the old
+hub's plugin keeps its sessions through the shutdown grace. If the new plugin
+opens one of them in that time, the start waits until the old session process
+exits and then starts the session. The wait lasts at most `SESSION_HANDOVER`
+(20 seconds); after that the start fails with `session_spawn_error`.
 
 Retiring children occupy their live session slots until EXIT. A new session at
 capacity receives `session_limit_reached` and can be retried after a child exits;
@@ -785,6 +835,33 @@ answers, and how an answer is admitted into the conversation, and
 for the `wippy-form` / `wippy-form-answers` components and the HTTP contract
 from the browser side.
 
+## Attention availability
+
+Attention needs Web Host 1.0.74 and `attention.enabled: true` in the app
+configuration. Missing configuration, `{}`, and values other than the boolean
+`true` leave Attention off. UI actions also need `agentActions.enabled: true`.
+Visual capture also needs `visualCapture.enabled: true` and a capture provider.
+
+The Host declares `reads`, `ui_actions`, `visual_capture`, and `context_control`
+for each chat connection when the Session advertises `attention.availability: 1`.
+A turn uses only its sending surface's declaration. Unavailable groups lose
+their tools, and the model receives a temporary note at every model step.
+A change produces one informational system row and WARN. The stored comparison
+survives Session restarts. Automatic context attachment settings do not disable
+explicit reads or change availability.
+
+A hidden but mounted chat keeps an action that is already waiting. Hiding
+affects interactive tools on the next turn. Configuration losses and disconnects
+end affected calls immediately as unavailable. Reconnecting restores tools only
+on a new turn. Turns without a browser have no Attention tools or user notice.
+
+Hosts 1.0.72 and 1.0.73 send no declaration, so the Session hides Attention.
+Those Hosts do not display the informational notice. They also cannot prevent
+a child relay from declaring availability; Host 1.0.74 closes that route.
+Release Host first, Session second, and the agent module with the new marks last.
+See [the availability contract](docs/attention-availability-protocol.md) for the
+wire shapes, reasons, consent rules, and compatibility limits.
+
 ## Tool approval
 
 Tool approval asks the user before a tool call runs. The user approves the
@@ -808,7 +885,7 @@ traits:
 
 | Option | Default | Values |
 | --- | --- | --- |
-| `require` | `marked` | `marked`, `all` |
+| `require` | `marked` | `marked`, `all`, `all_strict` |
 | `approve_all` | `off` | `off`, `batch`, `tool`, `session` |
 | `timeout_seconds` | 900 | 30 to 3600 |
 | `max_requests_per_turn` | 10 | 1 to 50 |
@@ -816,17 +893,41 @@ traits:
 - With `require: marked`, only tools that set `approval` in their registry
   meta ask (`approval: required`, or `approval: { required: true,
   approve_all: true }`). Delegation calls never ask under `marked`. With
-  `require: all`, every call needs approval, delegation calls included, but an
+  `require: all`, every public call needs approval, delegation calls included, but an
   Approve all grant can cover a call, and a repeat of a call denied earlier in
-  the turn settles without a card. No tool is exempt because it only reads
-  data.
+  the turn settles without a card. Unmarked private tools run invisibly.
+  `require: all_strict` forbids unmarked private tools. A private tool marked as required
+  is a configuration error under every mode while approval is active.
+- A tool with `approval: tool_asks_user` asks for consent in its own UI under
+  every requirement mode. It creates no native card or Approve all grant.
+  Attention tools need an available group for the turn. Other tools with this
+  mark need a mounted approval surface on the turn's own connection, including
+  a hidden but mounted chat. These conditions also apply when approval is inactive.
+  For a `tool_asks_user` tool outside the Attention map, the Session checks the
+  mounted surface when it builds the batch and again immediately before launch,
+  for both `async` and `call` execution. If the surface disappears in that window,
+  the call settles as unavailable without launching. Unrelated calls continue.
 - With `approve_all: "off"`, Approve all is offered only for a tool whose
   author set `approval.approve_all: true`.
 - An invalid context, including an unknown key, fails the turn with
   `tool_approval_config_invalid` before any model call.
 - Activation is sticky. The first agent step with the trait stores the settings in
-  the session. Switching to an agent without the trait does not
-  turn approval off, and the stricter `require` wins.
+  the session. The stricter stored `require` wins in the order
+  `marked < all < all_strict`. Approval is inactive when the current agent
+  lacks the trait, or the operator switch is `off`. Calls then run
+  without native approval. Availability checks still apply. Bind and startup
+  still log private approval conflicts.
+
+The [private tool rule](docs/tool-approval-protocol.md#private-tools-and-requirement-modes)
+defines the complete table, exact error messages, INFO line and log limits.
+Bind removes conflicting tools from the model's list. Dispatch blocks stale
+calls with `private_approval_config_invalid`, without client events. Changed
+arguments do not reset the block. A second attempt ends the turn with a generic failure.
+
+Upgrade from 0.7.4: `all` previously asked for private tools with a card.
+It now runs unmarked private tools invisibly. Use `all_strict` to forbid
+private tools. `all_strict` needs this Session. Session 0.7.4 fails closed
+with `tool_approval_config_invalid` when it sees that value.
 
 `GET /api/v1/sessions/capabilities` reports `tool_approval: 1` when the Session
 supports it. A chat client must declare an approval surface for the session

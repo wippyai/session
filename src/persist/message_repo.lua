@@ -63,9 +63,11 @@ end
 
 -- Replaces the JSON text in row.metadata with the table it decodes to. A
 -- missing, empty or malformed value stays as it is.
+local details_masks = require("details_masks")
+
 local function decode_json_metadata(row: any): any
     if type(row.metadata) == "string" and row.metadata ~= "" then
-        local decoded, err = json.decode(row.metadata :: string)
+        local decoded, err = details_masks.decode(row.metadata :: string)
         if not err then row.metadata = decoded end
     end
     return row
@@ -134,17 +136,24 @@ function message_repo.create_batch(session_id, rows, batch)
                 type = row.type, data = row.data, metadata = metadata
             }):run_with(dbtx):exec()
             if insert_err then return nil, insert_err end
-            last_date = date
+            -- A private call row or a private-only model step never moves the
+            -- session's date: its time would show a hidden step (FR-007).
+            local hidden = row.type == consts.MSG_TYPE.PRIVATE_FUNCTION
+                or (row.type == consts.MSG_TYPE.ASSISTANT and type(row_metadata) == "table"
+                    and row_metadata.private_step == true)
+            if not hidden then last_date = date end
             dates[row.message_id] = date
         end
 
         if #rows == 0 then return true end
 
-        local update_result, update_err = sql.builder.update("sessions"):set("last_message_date", last_date)
-            :where("session_id = ?", session_id):run_with(dbtx):exec()
-        if update_err then return nil, update_err end
-        if update_result.rows_affected == 0 then
-            return nil, "Session not found"
+        if last_date ~= nil then
+            local update_result, update_err = sql.builder.update("sessions"):set("last_message_date", last_date)
+                :where("session_id = ?", session_id):run_with(dbtx):exec()
+            if update_err then return nil, update_err end
+            if update_result.rows_affected == 0 then
+                return nil, "Session not found"
+            end
         end
         for _, row in ipairs(rows) do
             if row.type == consts.MSG_TYPE.ASSISTANT and row.metadata and row.metadata.behavior_control_state == "pending" then
@@ -248,7 +257,8 @@ function message_repo.recover_pending(session_id, anchor_id, settle)
                 if not written then
                     local _, update_err = message_repo.update_metadata(row.message_id, update or {
                         status = consts.FUNC_STATUS.ERROR,
-                        result = message_repo.INTERRUPTED_RESULT
+                        result = message_repo.INTERRUPTED_RESULT,
+                        outcome = "unknown"
                     })
                     if update_err then return nil, update_err end
                 end
@@ -536,15 +546,17 @@ function message_repo.admit(message_id, session_id, msg_type, data, metadata, se
 end
 
 -- The message `message_id` with its metadata decoded, or nil without an
--- error when there is none.
-function message_repo.find(message_id)
+-- error when there is none. opts.tx reads on the caller's transaction.
+function message_repo.find(message_id, opts)
     if not message_id or message_id == "" then
         return nil, "Message ID is required"
     end
 
-    local db, err = get_db()
-    if err then
-        return nil, err
+    local db = opts and opts.tx
+    if not db then
+        local err
+        db, err = get_db()
+        if err then return nil, err end
     end
 
     -- Build the SELECT query
@@ -557,7 +569,7 @@ function message_repo.find(message_id)
     local executor = query:run_with(db)
     local messages, err = executor:query()
 
-    db:release()
+    if not (opts and opts.tx) then db:release() end
 
     if err then
         return nil, "Failed to get message: " .. err
@@ -570,8 +582,8 @@ function message_repo.find(message_id)
     return decode_json_metadata(messages[1])
 end
 
-function message_repo.get(message_id)
-    local message, err = message_repo.find(message_id)
+function message_repo.get(message_id, opts)
+    local message, err = message_repo.find(message_id, opts)
     if err then
         return nil, err
     end
@@ -1105,7 +1117,7 @@ local function position_filter(db_type: string, anchor_id, direction, inclusive:
 end
 
 -- List messages by session ID with cursor-based pagination
-function message_repo.list_by_session(session_id, limit, cursor, direction)
+function message_repo.list_by_session(session_id, limit: number?, cursor: string?, direction: string?, privacy_only: boolean?)
     if not session_id or session_id == "" then
         return nil, "Session ID is required"
     end
@@ -1170,7 +1182,14 @@ function message_repo.list_by_session(session_id, limit, cursor, direction)
         table.remove(messages)
     end
 
-    for _, message in ipairs(messages) do decode_json_metadata(message) end
+    for _, message in ipairs(messages) do
+        if privacy_only and type(message.metadata) == "string" and message.metadata ~= "" then
+            message.metadata_json = message.metadata
+            message.metadata = nil
+        else
+            decode_json_metadata(message)
+        end
+    end
 
     -- Reverse to chronological ASC order when query used DESC
     if not (cursor and direction == "after") then
@@ -1268,7 +1287,15 @@ function message_repo.list_after_message(session_id, after_message_id, limit: nu
         return nil, "Failed to list messages after message ID: " .. err
     end
 
-    for _, message in ipairs(messages) do decode_json_metadata(message) end
+    -- Prompt replay retains the ordinary decoder used by Session 0.7.4.
+    -- Null-preserving decoding belongs to public call-detail projection.
+    for _, message in ipairs(messages) do
+        if type(message.metadata) == "string" and message.metadata ~= "" then
+            local decoded, decode_err = json.decode(message.metadata)
+            if decode_err then return nil, "Failed to decode message metadata: " .. decode_err end
+            message.metadata = decoded
+        end
+    end
 
     if bounded then
         local chronological = {}

@@ -1,6 +1,10 @@
 local uuid = require("uuid")
 local json = require("json")
 local security = require("security")
+local details_policy = require("details_policy")
+local details_masks = require("details_masks")
+local limited_log = require("limited_log")
+local logger = require("logger"):named("session.writer")
 
 type WriteResult = {
     success: boolean,
@@ -90,6 +94,7 @@ function session_writer:update_meta(updates)
             -- names another one. The caller's table is updated too, because
             -- callers then adopt it as ctx.config.
             updates.config.tool_approval = (current.config or {}).tool_approval
+            updates.config.attention_announced = (current.config or {}).attention_announced
         end
     end
     local result, err = session_writer._session_repo.update_session_meta(self.session_id, prepared)
@@ -98,6 +103,18 @@ function session_writer:update_meta(updates)
         return nil, "Failed to update session metadata: " .. tostring(err or "No result")
     end
 
+    if replaces_config then
+        self._session_data = self._session_data or {}
+        self._session_data.config = prepared.config
+        local ok, sent = pcall(require("upstream").notify_external, self.session_id, result, self.user_id)
+        if not ok or not sent then
+            -- The write is committed. A later config publish carries the update;
+            -- reporting a write failure here would roll back only runtime state.
+            limited_log.emit(logger, "warn", "committed session config notification failed",
+                "config_publish", "config_notification_failed",
+                { session_id = self.session_id, config = prepared.config }, nil, nil, nil, nil, "delivery")
+        end
+    end
     return true
 end
 
@@ -112,6 +129,17 @@ function session_writer:update_tool_approval(mutate)
     self._meta_lock:send(true)
     if not ok then return nil, "Failed to store the tool approval activation: " .. tostring(value) end
     return value, err
+end
+
+function session_writer:update_attention_announced(groups)
+    local message_id, id_err = uuid.v7()
+    if not message_id then return nil, id_err end
+    self._meta_lock:receive()
+    local ok, result, err = pcall(session_writer._approval_repo.update_attention_announced, self.session_id, groups, message_id)
+    self._meta_lock:send(true)
+    if not ok then return nil, "Failed to store Attention availability: " .. tostring(result) end
+    if err then return nil, err end
+    return result and result.row, nil
 end
 
 function session_writer:update_title(title)
@@ -300,6 +328,12 @@ function session_writer:add_response(content, metadata, calls, notes, trailing, 
     if id_err then return nil, nil, id_err end
     table.insert(rows, { message_id = assistant_id, type = "assistant", data = content, metadata = metadata })
     local call_ids = {}
+    local details_session
+    if #calls > 0 then
+        local details_err
+        details_session, details_err = session_writer._session_repo.get(self.session_id, self.user_id)
+        if not details_session then return nil, nil, details_err or "Failed to read call details policy" end
+    end
     for _, call in ipairs(calls) do
         local row_id, row_err = uuid.v7()
         if row_err then return nil, nil, row_err end
@@ -319,7 +353,11 @@ function session_writer:add_response(content, metadata, calls, notes, trailing, 
                 function_name = call.name,
                 registry_id = call.registry_id,
                 status = "pending",
-                provider_metadata = call.provider_metadata
+                provider_metadata = call.provider_metadata,
+                agent_id = metadata and metadata.agent_id,
+                details = details_policy.stamp(details_session.config,
+                    metadata and metadata.agent_id, call.registry_id,
+                    type(call.arguments) == "string" and details_masks.decode(call.arguments) or call.arguments)
             }
         })
     end

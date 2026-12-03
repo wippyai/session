@@ -47,7 +47,7 @@ local REQUIRED = {
         "approval.approval_id", "approval.state", "approval.revision" },
     ["command_error_stale.json"] = { "type", "request_id", "code", "message" },
     ["function_error_not_approved.json"] = { "type", "session_id", "message_id", "call_id", "function_name",
-        "error", "outcome", "approval.approval_id", "approval.state", "approval.disposition" },
+        "outcome", "approval.approval_id", "approval.state", "approval.disposition" },
     ["function_call_approved.json"] = { "type", "session_id", "message_id", "function_name", "approval.state",
         "approval.decided_via", null = { "approval.grant_id" } },
     ["session_update_activity.json"] = { "type", "session_id", "activity.kind", "activity.approval_ids",

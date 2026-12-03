@@ -4,7 +4,7 @@
   "message_id": "01990a2b-0000-7000-8000-0000000000c3",
   "call_id": "call_def",
   "function_name": "lookup_customer",
-  "row_type": "private_function",
+  "row_type": "delegation",
   "server_now": "2026-10-21T12:40:00Z",
   "approval": {
     "approval_id": "01990a2b-0000-7000-8000-0000000000a3",

@@ -1,0 +1,24 @@
+{
+  "steps": [
+    { "event": "seed_session_config", "session_id": "session-1", "config": { "attention_announced": { "groups": { "reads": false, "ui_actions": false, "visual_capture": false, "context_control": false }, "message_id": "notice-1" } } },
+    { "event": "seed_history", "notice_fixture": "notice_unavailable.json" },
+    { "event": "session_restart", "session_id": "session-1" },
+    { "event": "connect", "connection": "conn-2", "user_id": "user-1", "session_id": "session-1", "host_instance_id": "host-1" },
+    { "event": "message", "connection": "conn-2", "request_id": "message-2", "turn_id": "turn-2", "agent_actions_enabled": false, "availability_fixture": "declaration_config_off.json" },
+    { "event": "activate", "turn_id": "turn-2" },
+    { "event": "model_step", "turn_id": "turn-2" },
+    { "event": "load_history", "session_id": "session-1" }
+  ],
+  "expect": {
+    "authority_restored_from_config": false,
+    "snapshots": [
+      { "turn_id": "turn-2", "connection": "conn-2", "surface_id": "host-chat-1", "revision": 1, "groups": { "reads": { "available": false, "reason": "config_off" }, "ui_actions": { "available": false, "reason": "config_off" }, "visual_capture": { "available": false, "reason": "config_off" }, "context_control": { "available": false, "reason": "config_off" } } }
+    ],
+    "attention_announced": { "groups": { "reads": false, "ui_actions": false, "visual_capture": false, "context_control": false }, "message_id": "notice-1" },
+    "new_notice_count": 0,
+    "availability_warn_count": 0,
+    "history_notice_ids": ["notice-1"],
+    "live_notice_ids": [],
+    "model_note": "Attention is unavailable: reads, ui_actions, visual_capture, context_control. Continue with the conversation and the other tools. Earlier interface observations do not show the current interface. Do not claim to see the interface."
+  }
+}

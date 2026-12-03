@@ -176,6 +176,41 @@ local function define_tests()
             test.not_nil(created.date)
         end)
 
+        it("replays scalar and nested null results identically through both prompt readers as in 0.7.4", function()
+            local sid, anchor = uuid.v7(), uuid.v7()
+            assert(session_repo.create(sid, test_data.user_id, test_data.context_id, "Null replay", "test"))
+            local ok, err = pcall(function()
+                assert(message_repo.create(anchor, sid, "assistant", "", {}))
+                for _, case in ipairs({ { id = "scalar", metadata = '{"result":null}', expected = "nil" },
+                    { id = "nested", metadata = '{"result":{"key":null,"nested":{"gone":null,"kept":7}}}',
+                        expected = '{"nested":{"kept":7}}' } }) do
+                    -- The table stores explicit nulls without the string-input
+                    -- metadata writer's ordinary decode/re-encode.
+                    local result = case.id == "scalar" and json.null
+                        or { key = json.null, nested = { gone = json.null, kept = 7 } }
+                    assert(message_repo.create(uuid.v7(), sid, "function", "{}", {
+                        call_id = case.id, function_name = "lookup", status = "success", result = result }))
+                end
+                local outputs = {}
+                for _, rows in ipairs({ assert(message_repo.list_all_by_session(sid)),
+                    assert(message_repo.list_after_message(sid, anchor)),
+                    assert(message_repo.list_by_session(sid, 50)).messages }) do
+                    local built = assert(prompt_builder.build(rows, {}, {}, { include_files = false, include_contexts = false }))
+                    local results = {}
+                    for _, message in ipairs(built:get_messages()) do
+                        if message.role == "function_result" then results[#results + 1] = message.content[1].text end
+                    end
+                    test.eq(#results, 2)
+                    test.eq(results[1], "nil")
+                    test.eq(results[2], '{"nested":{"kept":7}}')
+                    outputs[#outputs + 1] = table.concat(results, "|")
+                end
+                test.eq(outputs[1], outputs[2]); test.eq(outputs[1], outputs[3])
+            end)
+            assert(session_repo.delete(sid))
+            test.is_true(ok, tostring(err))
+        end)
+
         describe("metadata encoding", function()
             local session_id
             before_each(function()
@@ -1499,6 +1534,30 @@ local function define_tests()
                 local moved_on, moved_err = message_repo.has_user_input_after(session_id, legacy, nil)
                 test.is_nil(moved_err)
                 test.is_true(moved_on, "the typed row written after the legacy row counts as later input")
+            end)
+
+            it("FR-007 a private-only batch never moves the session date", function()
+                local session_id = new_session("Private-only step")
+                local _, user_err = message_repo.create(uuid.v7(), session_id, consts.MSG_TYPE.USER, "privacy hold")
+                test.is_nil(user_err)
+                local before = assert(session_repo.get(session_id)).last_message_date
+                test.not_nil(before)
+                local hidden, hidden_err = message_repo.create_batch(session_id, {
+                    { message_id = uuid.v7(), type = consts.MSG_TYPE.ASSISTANT, data = "",
+                        metadata = { agent_id = "app:agent", model = "m", private_step = true } },
+                    { message_id = uuid.v7(), type = consts.MSG_TYPE.PRIVATE_FUNCTION, data = "{}",
+                        metadata = { call_id = "c1", function_name = "hidden", registry_id = "app:hidden", status = "pending" } },
+                })
+                test.is_nil(hidden_err)
+                test.not_nil(hidden)
+                test.eq(assert(session_repo.get(session_id)).last_message_date, before, "a hidden step keeps the session date")
+                -- Positive control: a visible row still moves the date.
+                local visible, visible_err = message_repo.create_batch(session_id, {
+                    { message_id = uuid.v7(), type = consts.MSG_TYPE.ASSISTANT, data = "The private fixture finished.", metadata = {} },
+                })
+                test.is_nil(visible_err)
+                test.not_nil(visible)
+                test.is_true(assert(session_repo.get(session_id)).last_message_date ~= before, "a visible row moves the session date")
             end)
 
             it("orders new and admitted rows after the latest row when last_message_date was moved back", function()

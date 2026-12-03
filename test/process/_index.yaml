@@ -197,6 +197,7 @@ entries:
       comment: Tests session routing, exit recovery, and end hooks
     source: file://plugin_test.lua
     modules:
+      - hash
       - security
       - time
       - json
@@ -204,6 +205,7 @@ entries:
       - logger
       - funcs
     imports:
+      ui_action_broker: wippy.session.process:ui_action_broker
       agent_context: wippy.agent:context
       consts: wippy.session:consts
       context_repo: wippy.session.persist:context_repo
@@ -249,12 +251,15 @@ entries:
       comment: Unit tests for session config normalization during agent/model changes, an agent then model choice on the real database, and title generation beside the turn
     source: file://session_handlers_test.lua
     modules:
+      - json
       - sql
       - uuid
       - security
     imports:
+      upstream: wippy.session.process:upstream
       consts: wippy.session:consts
       session_handlers: wippy.session.process:session_handlers
+      limited_log: wippy.session.approval:limited_log
       command_bus: wippy.session.process:command_bus
       session: wippy.session.process:session
       reader: wippy.session.persist:reader
@@ -280,10 +285,13 @@ entries:
       - json
       - time
     imports:
+      attention_availability: wippy.session.process:attention_availability
       checkpoint: wippy.session.funcs:checkpoint
       command_bus: wippy.session.process:command_bus
       consts: wippy.session:consts
       control_handlers: wippy.session.process:control_handlers
+      activation: wippy.session.approval:activation
+      tool_meta: wippy.session.approval:tool_meta
       llm: wippy.llm:llm
       message_handlers: wippy.session.process:message_handlers
       output: wippy.llm:output
@@ -296,6 +304,10 @@ entries:
       session_handlers: wippy.session.process:session_handlers
       test: wippy.test:test
       tool_caller: wippy.agent.tools:caller
+      writer: wippy.session.persist:writer
+      gate_fixtures: app.approval:gate_fixtures
+      message_repo: wippy.session.persist:message_repo
+      wait_for_boot: app:wait_for_boot
     method: run_tests
 
   - name: command_bus_test

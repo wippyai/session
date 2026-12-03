@@ -85,8 +85,10 @@ local function new_ctx(opts: any?): (any, any)
             state = function() return { meta = {}, config = {} } end,
         },
         upstream = {
+            flush_response = function() return true end,
             send_message_update = function(_self, id, kind, payload)
                 table.insert(captured.updates, { id = id, type = kind, payload = payload })
+                return true
             end,
             update_session = function(_self, changes)
                 table.insert(captured.session_updates, changes)

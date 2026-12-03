@@ -1,0 +1,18 @@
+{
+  "surface_id": "host-chat-1",
+  "revision": 1,
+  "groups": {
+    "reads": {
+      "available": "true"
+    },
+    "ui_actions": {
+      "available": true
+    },
+    "visual_capture": {
+      "available": true
+    },
+    "context_control": {
+      "available": true
+    }
+  }
+}

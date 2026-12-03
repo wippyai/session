@@ -167,6 +167,30 @@ entries:
       consts: wippy.session:consts
     method: run
 
+  - name: handover_plugin_worker
+    kind: process.lua
+    source: file://handover_plugin_worker.lua
+    imports:
+      plugin: wippy.session.process:plugin
+      consts: wippy.session:consts
+      attention_action_intents: wippy.session.process:attention_action_intents
+    method: run
+
+  - name: session_handover_test
+    kind: function.lua
+    meta:
+      type: test
+      suite: session_runtime
+    source: file://session_handover_test.lua
+    modules: [time, uuid, security, sql]
+    imports:
+      test: wippy.test:test
+      context_repo: wippy.session.persist:context_repo
+      session_repo: wippy.session.persist:session_repo
+      consts: wippy.session:consts
+      wait_for_boot: app:wait_for_boot
+    method: run
+
   - name: interruption_generate
     kind: function.lua
     source: file://interruption_generate.lua
@@ -210,6 +234,7 @@ entries:
       writer: wippy.session.persist:writer
       session: wippy.session.process:session
       llm: wippy.llm:llm
+      message_handlers: wippy.session.process:message_handlers
     method: run
 
   - name: interruption_prompt_test
