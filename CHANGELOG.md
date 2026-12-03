@@ -4,18 +4,29 @@
 
 ### Features
 
-* Add `approval: tool_asks_user` for tools that ask for consent in their own UI. It works on public and private tools under every requirement mode, with no native card or Approve all grant.
+* Add `approval: tool_asks_user` for tools that ask for consent in their own UI. It works on public and private tools under every requirement mode, with no native card or Approve all grant. Generic tools require a mounted approval surface on the turn's own connection. Attention tools require their declared UI group to be available.
 * Add Attention availability declarations and the relay-only `attention_availability` command. Turns filter unavailable tool groups, receive a temporary model note, and store one informational notice per availability change. Configuration losses and disconnects settle affected pending calls as unavailable.
+* Add the `call_details: 1` capability. Arguments, results, errors and timing have `none`, `summary` and `full` levels, sensitive-field masks and policy revisions. Stored and current limits both apply.
+* Scan private tool approval settings at node start. Configuration diagnostics share a rate limit and report suppressed lines.
 
 ### Breaking changes
 
+* BREAKING: Raw tool details are hidden from clients by default. Configure `session_show_tool_details` to permit summaries or full details. Agent, tool and session settings can lower that limit.
+* BREAKING: `require: all` permits unmarked private tools to run invisibly. Use `all_strict` to forbid them. Private tools that need native approval are hidden before dispatch. A repeated blocked call ends the turn with a generic message.
 * BREAKING: Attention is enabled only when the app sets `attention.enabled: true`. Missing configuration, `{}`, and truthy non-booleans count as off. Actions and capture also require their nested `agentActions.enabled` and `visualCapture.enabled` flags to be strictly true.
 * BREAKING: Attention needs the Host availability declaration from Web Host 1.0.74. Hosts 1.0.72 and 1.0.73 lose Attention and do not display the new informational notice. Their child relay cannot enforce the declaration boundary; Host 1.0.74 closes that route. Deploy Host first, Session second, and the agent module with the new marks last.
 * BREAKING: The Host keeps a waiting UI action and its deadline while the chat is hidden. It shows the same action when the chat returns. New turns from a hidden chat have no UI actions or capture.
 
 ### Bug Fixes
 
-* A model step whose only calls are private no longer shows in client history, live updates or the session date: its empty assistant row is hidden, its response start is held until visible output and dropped when there is none, and it does not move the session's last message date (FR-007). Steps stored before this release keep their empty rows.
+* An empty model step with only private calls and no visible output or presentation no longer appears in client history or live updates, and does not change the session's last message date (FR-007). Its response start is held until visible output and dropped when there is none. Steps stored before this release keep their empty rows.
+* Filter provider reasoning, metadata and tool-argument chunks from client streams. Stream failures use a generic message.
+* Close legacy pending private approval cards during recovery. Hidden legacy grants still cover eligible public calls.
+* Retry approval card delivery failures. History projection caches tool privacy once per distinct tool in each request.
+* Skip native approval when the current agent lacks the approval trait, even when the session has stored activation.
+* Approval command, session-field, finish-fence, activation and grant-restoration logs use fixed reasons and safe error classes. Repeated diagnostics use the shared limiter and exclude raw error text.
+* Recheck tool UI availability at executor launch. A generic `tool_asks_user` call whose originating surface was withdrawn settles as unavailable, while unrelated calls continue.
+* Keep queued authenticated Attention intents across the quick-reopen wait. Bind them to the confirmed replacement process and use the originating connection's latest declaration and disconnect state at activation.
 * Keep the Session's instruction to the model out of client errors and results for a call that did not run for an approval reason (`not_approved`, or Stop while its card waited), in live events and history. Clients word the note from the approval state.
 * Preserve manual session names during automatic title generation. Running sessions publish both title paths through the existing owner using the stored title; renaming a stopped session persists without starting it.
 * Keep the originating user-request text in prompts after a mid-turn checkpoint, alongside the summary and newest tool results. Preserve user authority, avoid reloading summarized attachments, and keep later user turns distinct from the checkpointed request. Bound restored excerpts to 6000 UTF-8 bytes while retaining both ends, and place the original task before retained steering even when its anchor is unavailable. The resume note preserves later corrections and completed progress.

@@ -1,6 +1,7 @@
 local funcs = require("funcs")
 local logger = require("logger"):named("session.process")
 local consts = require("consts")
+local limited_log = require("limited_log")
 local tool_caller = require("tool_caller")
 local time = require("time")
 local checkpoint_runtime = require("checkpoint_runtime")
@@ -552,11 +553,10 @@ function session_handlers.agent_change(ctx, op)
     -- approval grants an earlier switch suspended, when the new agent
     -- permits them. A failure leaves them suspended.
     if op.user_authenticated == true then
-        local _, restore_err = activation.restore_grants(ctx, next_agent)
-        if restore_err then
-            logger:warn("tool approval grants were not restored after the agent switch",
-                { session_id = ctx.session_id, error = tostring(restore_err) })
-        end
+        limited_log.operation(logger, "tool approval grants were not restored after the agent switch",
+            "agent_switch", "grants_not_restored", ctx, "storage", function()
+                return activation.restore_grants(ctx, next_agent)
+            end)
     end
 
     local switch_message = string.format("Agent changed to: %s (model: %s)", op.agent_id, new_model)

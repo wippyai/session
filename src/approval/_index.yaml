@@ -144,6 +144,7 @@ entries:
       message_repo: wippy.session.persist:message_repo
       tool_meta: wippy.session.approval:tool_meta
       approval_events: wippy.session.approval:events
+      limited_log: wippy.session.approval:limited_log
 
   # wippy.session.approval:gate
   - name: gate
@@ -195,6 +196,7 @@ entries:
       approval_recovery: wippy.session.approval:recovery
       wake: wippy.session.approval:wake
       details_policy: wippy.session.details:policy
+      limited_log: wippy.session.approval:limited_log
 
   # wippy.session.approval:recovery
   - name: recovery

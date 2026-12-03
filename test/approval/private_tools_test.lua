@@ -226,7 +226,7 @@ local function define_tests()
             }) do
                 source.metadata.approval = { state = "pending", display = { title = "PRIVATE" } }
                 test.is_nil(projection.row(source, { call_details = { arguments = "full" } }))
-                test.is_false(projection.visible(source))
+                test.eq(#projection.rows({ source }, {}), 0)
                 test.is_nil(projection.event("function_call", source, {}))
             end
             for _, mark in ipairs({ true, "required", "malformed", 1, { required = "malformed" } }) do

@@ -157,7 +157,6 @@ local function define_tests()
             local hidden = { message_id = "private-step", type = "assistant", data = "",
                 date = "2026-12-03T10:00:00Z", metadata_json = '{"private_step":true,"model":"private-model"}' }
             local public = { message_id = "public-step", type = "assistant", data = "", metadata = {} }
-            test.is_false(projection.visible(hidden))
             test.is_nil(projection.row(hidden, {}))
             test.is_nil(projection.event("content", hidden, {}))
             local rows = projection.rows({ public, hidden }, {})
@@ -411,7 +410,6 @@ local function define_tests()
         it("drops private batch peers with generated names and no llm_alias", function()
             local entry = registry.get("app.details:private-peer-generated")
             test.is_nil(entry.meta.llm_alias)
-            test.is_true(policy.private_name("private_peer_generated"))
             test.is_false(policy.public_name("private_peer_generated"))
             local row, config = stored("call_not_approved_full", fixture("call_not_approved_full"))
             row.metadata.approval.display.batch_peers = { "private_peer_generated" }

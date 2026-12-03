@@ -21,6 +21,7 @@ local approval_gate = require("approval_gate")
 local approval_commands = require("approval_commands")
 local activation = require("activation")
 local approval_projection = require("approval_projection")
+local limited_log = require("limited_log")
 
 type SessionArgs = {
     session_id: string,
@@ -91,13 +92,12 @@ end
 local function close_approvals_for_finish(context: any)
     local turn_id = approval_turn(context)
     if not turn_id or not (context.turn_state and context.turn_state.active) then return end
-    local _, err = approval_repo.transact(context.session_id, function(dbtx)
-        return approval_repo.fence_turn(dbtx, context.session_id, turn_id, "finish")
-    end)
-    if err then
-        logger:warn("tool approval finish closure was not stored",
-            { session_id = context.session_id, error = tostring(err) })
-    end
+    limited_log.operation(logger, "tool approval finish closure was not stored",
+        "finish", "finish_closure_not_stored", context, "storage", function()
+            return approval_repo.transact(context.session_id, function(dbtx)
+                return approval_repo.fence_turn(dbtx, context.session_id, turn_id, "finish")
+            end)
+        end)
 end
 
 -- A finish taken back before the session started to finish: the finish fence
@@ -107,13 +107,12 @@ local function cancel_approvals_finish(context: any)
     context.approval_wake:cancel_finish()
     local turn_id = approval_turn(context)
     if not turn_id then return end
-    local _, err = approval_repo.transact(context.session_id, function(dbtx)
-        return approval_repo.clear_turn_fence(dbtx, context.session_id, turn_id, "finish")
-    end)
-    if err then
-        logger:warn("tool approval finish fence was not cleared",
-            { session_id = context.session_id, error = tostring(err) })
-    end
+    limited_log.operation(logger, "tool approval finish fence was not cleared",
+        "finish", "finish_fence_not_cleared", context, "storage", function()
+            return approval_repo.transact(context.session_id, function(dbtx)
+                return approval_repo.clear_turn_fence(dbtx, context.session_id, turn_id, "finish")
+            end)
+        end)
 end
 
 local function commit_stop(context: any, session_upstream: any, request_id: string?): (boolean?, string?)
@@ -404,11 +403,10 @@ local function accept_surfaces(ctx: any, sender: any, payload: any): boolean
     ctx.approval_surfaces = { live = live, revision = revision, connections = payload.connections }
     ctx.approval_wake:notify(wake.KIND.SURFACES)
     if live > 0 then
-        local _, note_err = activation.note_declared(ctx)
-        if note_err then
-            logger:warn("approval surface history was not stored",
-                { session_id = ctx.session_id, error = tostring(note_err) })
-        end
+        limited_log.operation(logger, "approval surface history was not stored",
+            "activation", "surface_history_not_stored", ctx, "storage", function()
+                return activation.note_declared(ctx)
+            end)
     end
     return true
 end

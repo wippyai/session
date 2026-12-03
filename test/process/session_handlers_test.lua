@@ -13,6 +13,8 @@ local context_repo = require("context_repo")
 local message_repo = require("message_repo")
 local wait_for_boot = require("wait_for_boot")
 local activation = require("activation")
+local limited_log = require("limited_log")
+local json = require("json")
 
 local function mock_ctx(state_config)
     local captured = {
@@ -242,6 +244,37 @@ local function define_tests()
     end)
 
     describe("session_handlers config normalization", function()
+        it("FR-015 grant restoration diagnostics exclude returned and raised private errors", function()
+            local restore, emit = activation.restore_grants, limited_log.emit
+            local secret, lines = "SENTINEL-ARG SENTINEL-RESULT SENTINEL-USER", {}
+            local sink = { warn = function(_, message, fields) lines[#lines + 1] = { message, fields } end }
+            local ok, failure = pcall(function()
+                limited_log.emit = function(_, ...) return emit(sink, ...) end
+                for _, raised in ipairs({ false, true }) do
+                    limited_log.reset()
+                    activation.restore_grants = function()
+                        if raised then error(secret, 0) end
+                        return nil, secret
+                    end
+                    local ctx = mock_ctx({ agent_id = "agent:old", model = "model:old" })
+                    local completed, value, err = pcall(session_handlers.agent_change, ctx,
+                        { agent_id = "agent:user", user_authenticated = true })
+                    test.eq(completed, not raised)
+                    if raised then test.eq(value, secret) else test.is_nil(err); test.not_nil(value) end
+                    local logged = lines[#lines]
+                    test.eq(logged[2].reason, "grants_not_restored")
+                    test.eq(logged[2].error_class, "storage")
+                    for _, sentinel in ipairs({ "SENTINEL-ARG", "SENTINEL-RESULT", "SENTINEL-USER" }) do
+                        test.is_nil((json.encode(logged):find(sentinel, 1, true)))
+                    end
+                end
+                test.eq(#lines, 2)
+            end)
+            activation.restore_grants, limited_log.emit = restore, emit
+            limited_log.reset()
+            if not ok then error(failure) end
+        end)
+
         it("restores tool approval grants only for an agent switch the user sent", function()
             local saved = activation.restore_grants
             local calls = {}

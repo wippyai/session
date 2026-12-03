@@ -419,6 +419,7 @@ entries:
       test: wippy.test:test
       consts: wippy.session:consts
       approval_commands: wippy.session.approval:commands
+      limited_log: wippy.session.approval:limited_log
       approval_repo: wippy.session.persist:approval_repo
       session_repo: wippy.session.persist:session_repo
       fingerprint: wippy.session.approval:fingerprint
@@ -495,6 +496,8 @@ entries:
       approval_commands: wippy.session.approval:commands
       approval_recovery: wippy.session.approval:recovery
       approval_projection: wippy.session.approval:projection
+      limited_log: wippy.session.approval:limited_log
+      session: wippy.session.process:session
       activation: wippy.session.approval:activation
       fingerprint: wippy.session.approval:fingerprint
       message_handlers: wippy.session.process:message_handlers

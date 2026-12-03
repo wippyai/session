@@ -14,6 +14,7 @@ local approval_projection = require("approval_projection")
 local approval_recovery = require("approval_recovery")
 local wake = require("wake")
 local logger = require("logger"):named("session.approval.commands")
+local limited_log = require("limited_log")
 
 -- The tool approval commands of the session inbox: a decision
 -- (`tool_approval`) and a grant revocation (`tool_approval_grant_revoke`).
@@ -351,7 +352,7 @@ function commands.handle(ctx: any, from: any, payload: any): boolean
     end
 
     local apply = payload.command == DECISION and decide or revoke
-    local outcome, err, current = approval_repo.transact(ctx.session_id, function(dbtx)
+    local completed, outcome, err, current = pcall(approval_repo.transact, ctx.session_id, function(dbtx)
         local owner, owner_err = approval_repo.session_owner(dbtx, ctx.session_id)
         if owner_err then return nil, owner_err end
         if owner ~= sender then return { error = CODE.FORBIDDEN } end
@@ -371,6 +372,11 @@ function commands.handle(ctx: any, from: any, payload: any): boolean
         end
         return result
     end)
+    if not completed then
+        limited_log.emit(logger, "warn", "tool approval command failed", "command", "command_not_stored",
+            ctx, nil, nil, nil, nil, "storage")
+        error(outcome, 0)
+    end
 
     if not outcome then
         local code = approval_repo.conflict_code(err)
@@ -381,8 +387,8 @@ function commands.handle(ctx: any, from: any, payload: any): boolean
         elseif errors.is(err, errors.CONFLICT) then
             refuse(ctx, request_id, CODE.STALE)
         else
-            logger:warn("tool approval command failed", { session_id = ctx.session_id,
-                command = tostring(payload.command), error = tostring(err) })
+            limited_log.emit(logger, "warn", "tool approval command failed", "command", "command_not_stored",
+                ctx, nil, nil, nil, nil, "storage")
             refuse(ctx, request_id, consts.ERROR_CODES.STORAGE_ERROR)
         end
         return true

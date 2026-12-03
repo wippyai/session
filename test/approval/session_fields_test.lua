@@ -22,6 +22,8 @@ local get_capabilities = require("get_capabilities")
 local artifact_access = require("artifact_access")
 local wait_for_boot = require("wait_for_boot")
 local fx = require("gate_fixtures")
+local limited_log = require("limited_log")
+local session = require("session")
 
 -- The session fields of tool approval (protocol sections 9, 10 and 12) and
 -- the S10 event rules: the REST session read and list, the open
@@ -95,6 +97,73 @@ local function define_tests()
         end)
         after_each(function() approval_gate._wait = saved.wait end)
         after_all(function() fx.cleanup() end)
+
+        it("FR-015 projection fence and activation diagnostics exclude returned and raised private errors", function()
+            local ctx = new_ctx({ live = 1 })
+            ctx.parent_pid = "parent"
+            local transact, note, field, emit = approval_repo.transact, activation.note_declared,
+                approval_projection.session_field, limited_log.emit
+            local update = ctx.upstream.update_session
+            local secret = "SENTINEL-ARG SENTINEL-RESULT SENTINEL-USER"
+            local lines = {}
+            local sink = { warn = function(_, message, fields) lines[#lines + 1] = { message, fields } end }
+            local ok, failure = pcall(function()
+                limited_log.emit = function(_, ...) return emit(sink, ...) end
+                for _, raised in ipairs({ false, true }) do
+                    local function failed()
+                        if raised then error(secret, 0) end
+                        return nil, secret
+                    end
+                    for _, site in ipairs({
+                        { reason = "finish_closure_not_stored", run = function()
+                            approval_repo.transact = failed
+                            return session._close_approvals_for_finish(ctx)
+                        end },
+                        { reason = "finish_fence_not_cleared", run = function()
+                            approval_repo.transact = failed
+                            return session._cancel_approvals_finish(ctx)
+                        end },
+                        { reason = "surface_history_not_stored", run = function()
+                            activation.note_declared = failed
+                            ctx.approval_surfaces = nil
+                            return session.accept_surfaces(ctx, "parent", { session_id = ctx.session_id, live = 1, revision = 1 })
+                        end },
+                        { reason = "session_field_read_failed", run = function()
+                            approval_projection.session_field = failed
+                            return approval_projection.publish(ctx)
+                        end },
+                        { reason = "session_field_delivery_failed", class = "delivery", run = function()
+                            approval_projection.session_field = function() return { revision = 1 } end
+                            ctx.upstream.update_session = failed
+                            return approval_projection.publish(ctx)
+                        end },
+                    }) do
+                        limited_log.reset()
+                        local before = #lines
+                        local completed, value, err = pcall(site.run)
+                        test.eq(completed, not raised, site.reason)
+                        if raised then test.eq(value, secret)
+                        elseif site.reason:find("session_field", 1, true) then
+                            test.eq(err, "Failed to publish the tool approval session field: " .. secret)
+                        end
+                        test.eq(#lines, before + 1, site.reason)
+                        local logged = lines[#lines]
+                        test.eq(logged[2].reason, site.reason)
+                        test.eq(logged[2].error_class, site.class or "storage")
+                        for _, sentinel in ipairs({ "SENTINEL-ARG", "SENTINEL-RESULT", "SENTINEL-USER" }) do
+                            test.is_nil((json.encode(logged):find(sentinel, 1, true)))
+                        end
+                        approval_repo.transact, activation.note_declared = transact, note
+                        approval_projection.session_field, ctx.upstream.update_session = field, update
+                    end
+                end
+            end)
+            approval_repo.transact, activation.note_declared = transact, note
+            approval_projection.session_field, ctx.upstream.update_session = field, update
+            limited_log.emit = emit
+            limited_log.reset()
+            if not ok then error(failure) end
+        end)
 
         it("REST read and list: tool_approval with grants, and activity null with its revision when nothing waits", function()
             -- AC 37, protocol section 10.

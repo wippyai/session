@@ -61,11 +61,6 @@ function projection.private(row: any, meta: any, memo: any?): boolean
     return value
 end
 
-function projection.visible(row: any): boolean
-    local meta = projection.metadata(row)
-    return not projection.private(row, meta)
-end
-
 local function descriptor(level: string, capture: string, value: any, paths: any, part: string): (any, any)
     local availability = capture
     if capture == "available" and level == "none" then availability = "restricted" end

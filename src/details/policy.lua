@@ -37,15 +37,6 @@ local function matches_name(entry: any, name: string): boolean
         or tools.get_tool_name(entry) == name
 end
 
-function policy.private_name(name: string): boolean
-    local entries = registry.find({ ["meta.type"] = "tool" }) or {}
-    for _, entry in ipairs(entries) do
-        local meta = entry.meta or {}
-        if tool_meta.private("function", entry.id, meta) and matches_name(entry, name) then return true end
-    end
-    return false
-end
-
 -- Legacy peers can name tools removed from the registry. Unknown identities
 -- are not evidence of public visibility; conflicting aliases also fail closed.
 function policy.public_name(name: string): boolean

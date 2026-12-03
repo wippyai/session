@@ -2,6 +2,7 @@ local approval_repo = require("approval_repo")
 local message_repo = require("message_repo")
 local tool_meta = require("tool_meta")
 local events = require("approval_events")
+local limited_log = require("limited_log")
 local logger = require("logger"):named("session.approval.projection")
 
 -- The session fields of tool approval as clients read them
@@ -100,17 +101,20 @@ function projection.publish(ctx: any): (boolean?, string?)
     if type(ctx) ~= "table" or type(ctx.upstream) ~= "table" or type(ctx.upstream.update_session) ~= "function" then
         return true, nil
     end
-    local field, err = projection.session_field(ctx.session_id, ctx.config, ctx.user_id)
+    local field, err = limited_log.operation(logger, "tool approval session field was not published",
+        "projection", "session_field_read_failed", ctx, "storage", function()
+            return projection.session_field(ctx.session_id, ctx.config, ctx.user_id)
+        end)
     if not field then
-        logger:warn("tool approval session field was not published",
-            { session_id = ctx.session_id, error = tostring(err) })
         return nil, "Failed to publish the tool approval session field: " .. tostring(err)
     end
     -- The revision counts as published only once the update was delivered.
-    local sent, send_err = ctx.upstream:update_session({ tool_approval = field })
+    local sent, send_err = limited_log.operation(logger, "tool approval session field was not delivered",
+        "projection", "session_field_delivery_failed", ctx, "delivery", function()
+            local sent, err = ctx.upstream:update_session({ tool_approval = field })
+            return sent, err or (not sent and "not delivered" or nil)
+        end)
     if not sent then
-        logger:warn("tool approval session field was not delivered",
-            { session_id = ctx.session_id, error = tostring(send_err) })
         return nil, "Failed to publish the tool approval session field: " .. tostring(send_err or "not delivered")
     end
     ctx.tool_approval_published_revision = field.revision

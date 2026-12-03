@@ -249,12 +249,14 @@ entries:
       comment: Unit tests for session config normalization during agent/model changes, an agent then model choice on the real database, and title generation beside the turn
     source: file://session_handlers_test.lua
     modules:
+      - json
       - sql
       - uuid
       - security
     imports:
       consts: wippy.session:consts
       session_handlers: wippy.session.process:session_handlers
+      limited_log: wippy.session.approval:limited_log
       command_bus: wippy.session.process:command_bus
       session: wippy.session.process:session
       reader: wippy.session.persist:reader

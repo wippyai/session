@@ -4,7 +4,10 @@ local limited_log = {}
 local recent, emitted, capped = {}, {}, 0
 limited_log._now = nil :: any
 
-function limited_log.emit(sink, level, message, phase, reason, ctx, tool_id, call_id, effective, clock)
+local error_classes = { storage = true, json_encode = true, json_decode = true,
+    delivery = true, permission_denied = true, unknown = true }
+
+function limited_log.emit(sink, level, message, phase, reason, ctx, tool_id, call_id, effective, clock, error_class)
     local now = (clock or limited_log._now or function() return time.now():unix() end)()
     local agent_id = ctx and ctx.config and ctx.config.agent_id
     local key = tostring(tool_id) .. "\0" .. tostring(agent_id) .. "\0" .. reason .. "\0" .. phase
@@ -21,10 +24,22 @@ function limited_log.emit(sink, level, message, phase, reason, ctx, tool_id, cal
         require = effective and effective.require or json.null, enforcement = effective and effective.enforcement or json.null,
         suppressed = (previous and previous.suppressed or 0) + capped,
     }
+    if error_class ~= nil then fields.error_class = error_classes[error_class] and error_class or "unknown" end
     recent[key], capped = { at = now, suppressed = 0 }, 0
     emitted[#emitted + 1] = now
     sink[level](sink, message, fields)
     return true
+end
+
+-- Approval-owned persistence and delivery boundaries retain their original
+-- return values and exceptions. Diagnostics contain only fixed operation data.
+function limited_log.operation(sink, message, phase, reason, ctx, error_class, work)
+    local ok, value, err, extra = pcall(work)
+    if not ok or err then
+        limited_log.emit(sink, "warn", message, phase, reason, ctx, nil, nil, nil, nil, error_class)
+    end
+    if not ok then error(value, 0) end
+    return value, err, extra
 end
 
 function limited_log.reset()

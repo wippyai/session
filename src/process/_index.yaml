@@ -164,6 +164,7 @@ entries:
       checkpoint_runtime: wippy.agent:checkpoint_runtime
       input_policy: wippy.session.process:input_policy
       activation: wippy.session.approval:activation
+      limited_log: wippy.session.approval:limited_log
 
   # wippy.session.process:control_handlers
   - name: control_handlers
@@ -327,6 +328,7 @@ entries:
       approval_gate: wippy.session.approval:gate
       approval_commands: wippy.session.approval:commands
       approval_projection: wippy.session.approval:projection
+      limited_log: wippy.session.approval:limited_log
     method: run
 
   # wippy.session.process:plugin

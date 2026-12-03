@@ -13,6 +13,7 @@ local activation = require("activation")
 local tool_meta = require("tool_meta")
 local wait_for_boot = require("wait_for_boot")
 local fx = require("gate_fixtures")
+local limited_log = require("limited_log")
 
 -- The tool approval commands of the session inbox: decisions and grant
 -- revocations through approval_commands.handle, as the session inbox calls
@@ -97,6 +98,39 @@ local function define_tests()
             local ctx = new_ctx({ live = 1 })
             test.is_false(approval_commands.handle(ctx, fx.PLUGIN_PID, { command = "stop", request_id = "r" }))
             test.is_false(approval_commands.handle(ctx, fx.PLUGIN_PID, { command = "tool_approval_surface" }))
+        end)
+
+        it("FR-015 command storage diagnostics exclude returned and raised private errors", function()
+            local ctx, captured = new_ctx({ live = 1 })
+            local transact, emit = approval_repo.transact, limited_log.emit
+            local lines = {}
+            local sink = { warn = function(_, message, fields) lines[#lines + 1] = { message, fields } end }
+            local secret = "SENTINEL-ARG SENTINEL-RESULT SENTINEL-USER"
+            local ok, failure = pcall(function()
+                limited_log.emit = function(_, ...) return emit(sink, ...) end
+                for _, raised in ipairs({ false, true }) do
+                    limited_log.reset()
+                    approval_repo.transact = function()
+                        if raised then error(secret, 0) end
+                        return nil, secret
+                    end
+                    local handled, err = pcall(send, ctx, captured,
+                        { command = "tool_approval_grant_revoke", grant_id = "grant", expected_revision = 1 })
+                    test.eq(handled, not raised)
+                    if raised then test.eq(err, secret)
+                    else test.eq(err.code, consts.ERROR_CODES.STORAGE_ERROR) end
+                    local logged = lines[#lines]
+                    test.eq(logged[2].reason, "command_not_stored")
+                    test.eq(logged[2].error_class, "storage")
+                    for _, sentinel in ipairs({ "SENTINEL-ARG", "SENTINEL-RESULT", "SENTINEL-USER" }) do
+                        test.is_nil((json.encode(logged):find(sentinel, 1, true)))
+                    end
+                end
+                test.eq(#lines, 2)
+            end)
+            approval_repo.transact, limited_log.emit = transact, emit
+            limited_log.reset()
+            if not ok then error(failure) end
         end)
 
         it("commits exactly one of two decisions; the other gets approval_not_pending with the committed approval", function()
