@@ -34,10 +34,9 @@ tool_meta.SHORT_REQUIRED = "required"
 
 -- One privacy rule for dispatch, storage and every client projection.
 -- Delegation describes an agent handoff, never a private tool call.
-function tool_meta.private(row_type: any, id: any, ...): boolean
+function tool_meta.private_entry(row_type: any, id: any, entry: any, ...): boolean
     if row_type == "delegation" then return false end
     if row_type == "private_function" then return true end
-    local entry = tool_meta.entry(id)
     if type(entry) == "table" and type(entry.meta) == "table" and entry.meta.private == true then return true end
     local schema = tool_meta.schema(id)
     if type(schema) == "table" and type(schema.meta) == "table" and schema.meta.private == true then return true end
@@ -46,6 +45,12 @@ function tool_meta.private(row_type: any, id: any, ...): boolean
         if type(meta) == "table" and meta.private == true then return true end
     end
     return false
+end
+
+function tool_meta.private(row_type: any, id: any, ...): boolean
+    if row_type == "delegation" then return false end
+    if row_type == "private_function" then return true end
+    return tool_meta.private_entry(row_type, id, tool_meta.entry(id), ...)
 end
 
 local KNOWN_KEYS = { required = true, approve_all = true }

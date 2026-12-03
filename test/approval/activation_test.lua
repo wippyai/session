@@ -1,6 +1,7 @@
 local test = require("test")
 local activation = require("activation")
 local trait_config = require("trait_config")
+local approval_gate = require("approval_gate")
 
 local TRAIT = "wippy.session.traits:tool_approval"
 local MARKER = { tool_approval = { schema = 1 } }
@@ -204,8 +205,8 @@ local function define_tests()
             test.is_nil(ctx.tool_approval_policy)
         end)
 
-        it("keeps approvals on after a switch to an agent without the trait", function()
-            local ctx, writes = fake_ctx({ traits = { TRAIT } })
+        it("disables native approval without the trait and restores the stricter stored requirement when it returns", function()
+            local ctx, writes = fake_ctx({ traits = { { id = TRAIT, context = { require = "all" } } } })
             assert(activation.apply(ctx, agent(MARKER)))
             ctx.agent_ctx.active_traits = { "other:trait" }
             local result, err = activation.apply(ctx, agent({}))
@@ -213,7 +214,13 @@ local function define_tests()
             test.is_true(result)
             test.eq(#writes, 1, "no write for the agent without the trait")
             test.is_false(ctx.tool_approval_policy.agent_opted_in)
-            test.eq(ctx.tool_approval_policy.require, "marked")
+            test.eq(ctx.tool_approval_policy.require, "all")
+            test.is_nil(approval_gate.response_options(ctx), "no approval batch or card without the trait")
+            ctx.agent_ctx.active_traits = { TRAIT }
+            assert(activation.apply(ctx, agent(MARKER)))
+            test.is_true(ctx.tool_approval_policy.agent_opted_in)
+            test.eq(ctx.tool_approval_policy.require, "all", "stored all beats the returning trait's default marked")
+            test.not_nil(approval_gate.response_options(ctx))
         end)
 
         it("fails closed with kind invalid and writes nothing for a bad trait context", function()

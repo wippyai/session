@@ -115,7 +115,8 @@ function api.handler()
         res:write_json({ success = false, error = pending_err })
         return
     end
-    messages = details_projection.rows(messages, session.config)
+    local privacy_memo = {}
+    messages = details_projection.rows(messages, session.config, privacy_memo)
     -- An all-private page must not strand a client at an empty public cursor.
     local scanned_cursor = cursor
     while #messages == 0 and result.has_more do
@@ -133,9 +134,9 @@ function api.handler()
             return
         end
         result = page
-        messages = details_projection.rows(result.messages, session.config)
+        messages = details_projection.rows(result.messages, session.config, privacy_memo)
     end
-    pending_inputs = details_projection.rows(pending_inputs, session.config)
+    pending_inputs = details_projection.rows(pending_inputs, session.config, privacy_memo)
     -- Never expose a private row ID through a pagination cursor.
     result.next_cursor = messages[1] and messages[1].message_id or nil
     result.prev_cursor = messages[#messages] and messages[#messages].message_id or nil

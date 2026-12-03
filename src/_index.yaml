@@ -272,6 +272,8 @@ entries:
       - env
       - time
       - logger
+    imports:
+      limited_log: wippy.session.approval:limited_log
 
   # wippy.session:session_service
   - name: session_service

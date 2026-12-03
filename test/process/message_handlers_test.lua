@@ -2804,7 +2804,7 @@ local function define_tests()
             test.eq(#system_rows, 1)
             test.eq(system_rows[1].metadata.reason, "repeated_tool_calls")
             test.eq(system_rows[1].metadata.repeated_calls, 3)
-            test.contains(system_rows[1].content, "pack_document")
+            test.is_nil((system_rows[1].content:find("pack_document", 1, true)))
             test.contains(system_rows[1].content, "3 times in a row")
             test.contains(system_rows[1].content, "identical arguments")
         end)
@@ -2818,6 +2818,27 @@ local function define_tests()
             test.eq(message_handlers.note_tool_round(ctx, round({ ok = true }, { title = "Note" })), 1)
             test.is_nil(continue_step(ctx).stopped)
         end)
+
+        for _, failed in ipairs({ false, true }) do
+            it("keeps private names out of live and stored repeat-stop notices for " .. (failed and "failed" or "successful") .. " calls", function()
+                local ctx, captured = mock_ctx(fake_agent(1000), { max_repeated_tool_calls = 2 })
+                assert(user_step(ctx))
+                local results = { private = { tool_call = { name = "PRIVATE-LOOP-TOOL", registry_id = notice_fixtures.PRIVATE,
+                    meta = { private = true }, args = {} },
+                    result = failed and nil or "ok", error = failed and "failure" or nil } }
+                message_handlers.note_tool_round(ctx, results)
+                message_handlers.note_tool_round(ctx, results)
+                test.eq(continue_step(ctx).stopped, "repeated_tool_calls")
+                test.eq(#captured.session_errors, 1)
+                test.is_nil((json.encode(captured.session_errors):find("PRIVATE-LOOP-TOOL", 1, true)))
+                for _, kind in ipairs({ consts.MSG_TYPE.SYSTEM, consts.MSG_TYPE.DEVELOPER }) do
+                    local rows = stored_of_type(captured, kind)
+                    test.eq(#rows, 1)
+                    test.contains(rows[1].content, failed and "same failed action repeated" or "same tool round repeated")
+                    test.is_nil((json.encode(rows):find("PRIVATE-LOOP-TOOL", 1, true)))
+                end
+            end)
+        end
 
         it("compares arguments regardless of table key order, and a failed call counts like any other", function()
             local ctx = mock_ctx(fake_agent(1000), { max_repeated_tool_calls = 3 })
@@ -6207,7 +6228,7 @@ local function define_tests()
             test.contains(captured.message_errors[1].message, "no tool_approval options")
         end)
 
-        it("stores the activation before the model call and keeps it for an agent without the trait", function()
+        it("stores the activation before the model call", function()
             local agent, calls = counting_agent({ tool_approval = { schema = 1 } })
             local seen_before_step = nil
             local ctx, _captured, store = approval_ctx(agent, { { id = TRAIT, context = { require = "all" } } })
@@ -6225,22 +6246,51 @@ local function define_tests()
             test.eq(ctx.tool_approval_policy.require, "all")
         end)
 
-        it("keeps approvals on through a handoff to an agent without the trait", function()
+        it("runs without a card after a control removes the trait and restores the stricter requirement when it returns", function()
             local agent = counting_agent({ tool_approval = { schema = 1 } })
-            local ctx, _captured, store = approval_ctx(agent, { TRAIT })
-            assert(user_step(ctx))
+            local ctx, captured, store = approval_ctx(agent, { { id = TRAIT, context = { require = "all" } } })
+            local initial, initial_err = user_step(ctx)
+            test.is_nil(initial_err)
+            test.is_nil(initial.failed)
             test.eq(store.writes, 1)
-            local successor, successor_calls = counting_agent({})
-            ctx.agent_ctx.load_agent = function() return successor, nil end
-            ctx.agent_ctx.active_traits = {}
-            ctx.turn_state = { active = true, steps = 1, repeated_calls = 0, message_id = "msg-user", handoff = true }
-            ctx.upstream.update_session = function() return true end
-            ctx.request_input_policy = function() return {}, nil end
-            local _, err = continue_step(ctx)
-            test.is_nil(err)
-            test.eq(successor_calls.steps, 1)
+            ctx.agent_ctx.set_active_traits = function(self, traits)
+                self.active_traits = traits
+                -- The real agent context recompiles options when the trait overlay changes.
+                agent.agent_options.tool_approval = #traits > 0 and { schema = 1 } or nil
+                return true
+            end
+            agent.step = fake_agent(nil).step
+            local options = {}
+            local add_response = ctx.writer.add_response
+            ctx.writer.add_response = function(self, content, metadata, calls, notes, trailing, opts)
+                options[#options + 1] = opts or false
+                return add_response(self, content, metadata, calls, notes, trailing)
+            end
+            assert(control_handlers.control_config(ctx, { config_changes = { traits = {} } }))
+            local step = assert(continue_step(ctx))
+            test.is_nil(step.failed, json.encode(step))
+            local op = assert((find_op(step.next_ops, consts.OP_TYPE.PROCESS_TOOLS)))
+            test.eq(options[1], false, "no approval batch is created without the trait")
+            test.is_false(ctx.tool_approval_policy.agent_opted_in)
+            op.validation_error = nil
+            op.validated_tools = { ["call-1"] = { valid = true, name = "pack_document", registry_id = "app:pack_document", args = {} } }
+            local runs = 0
+            op.caller = { set_strategy = function() end, execute = function(_, _, tools)
+                test.is_true(tools["call-1"].valid)
+                runs = runs + 1
+                return { ["call-1"] = { result = "ok", tool_call = tools["call-1"] } }
+            end }
+            assert(message_handlers.process_tools(ctx, op))
+            test.eq(runs, 1, "the call runs without a card")
+            for _, update in ipairs(captured.message_updates) do test.is_true(update.type ~= "tool_approval") end
+            assert(control_handlers.control_config(ctx, { config_changes = { traits = { TRAIT } } }))
+            local restored = assert(continue_step(ctx))
+            test.is_nil(restored.failed)
+            local restored_op = assert((find_op(restored.next_ops, consts.OP_TYPE.PROCESS_TOOLS)))
             test.is_true(ctx.config.tool_approval.active)
-            test.is_true(ctx.tool_approval_policy.active)
+            test.is_true(ctx.tool_approval_policy.agent_opted_in)
+            test.eq(restored_op.approval.policy.require, "all", "stored all beats the returning default marked")
+            test.not_nil(options[2].approval_batch, "the restored trait creates an approval batch again")
         end)
 
         it("fails the step when the new activation is not published, and publishes it at the next step", function()

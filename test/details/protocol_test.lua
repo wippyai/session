@@ -22,6 +22,7 @@ local time = require("time")
 local fx = require("gate_fixtures")
 local message_handlers = require("message_handlers")
 local control_handlers = require("control_handlers")
+local limited_log = require("limited_log")
 
 local wait_for_boot = require("wait_for_boot")
 
@@ -398,6 +399,46 @@ local function define_tests()
             end
         end)
 
+        it("redacts both legacy repeat-stop notices in messages and latest_message without rewriting storage", function()
+            local session_id = fx.new_session({ config = {} })
+            local saved_messages_http, saved_session_http = session_messages._http, get_session._http
+            local history: any = nil
+            local latest: any = nil
+            local function http_for(write)
+                return { request = function() return { query = function(_, key)
+                    if key == "session_id" then return session_id end
+                    return nil
+                end } end, response = function() return { set_header = function() end, set_status = function() end,
+                    set_content_type = function() end, write_json = function(_, body) write(body) end } end }
+            end
+            local ok, err = pcall(function()
+                session_messages._http = http_for(function(body) history = body end)
+                get_session._http = http_for(function(body) latest = body.latest_message end)
+                for _, detail in ipairs({
+                    "the same tool round (PRIVATE-LOOP-TOOL) repeated 3 times in a row with identical arguments (limit 3).",
+                    "the same failed action (PRIVATE-LOOP-TOOL) repeated 3 rounds without successful progress (limit 3).",
+                }) do
+                    for _, kind in ipairs({ "system", "developer" }) do
+                        local text = kind == "system" and "Turn stopped: " .. detail
+                            or "The previous turn was stopped by the session: " .. detail .. " Do not resume that loop."
+                        local id = uuid.v7()
+                        assert(message_repo.create(id, session_id, kind, text, { system_action = "turn_limit" }))
+                        session_messages.handler()
+                        get_session.handler()
+                        test.is_true(history.success)
+                        test.eq(latest.message_id, id)
+                        test.is_nil((json.encode(history):find("PRIVATE-LOOP-TOOL", 1, true)))
+                        test.is_nil((json.encode(latest):find("PRIVATE-LOOP-TOOL", 1, true)))
+                        test.eq(fx.row(id).data, text, "the stored model notice stays intact")
+                    end
+                end
+                local ordinary = projection.row({ type = "user", data = "the same tool round (PRIVATE-LOOP-TOOL) repeated" }, {})
+                test.contains(ordinary.data, "PRIVATE-LOOP-TOOL", "user text is unchanged")
+            end)
+            session_messages._http, get_session._http = saved_messages_http, saved_session_http
+            if not ok then error(err) end
+        end)
+
         it("keeps public batch peers with generated names and no llm_alias", function()
             local entry = registry.get("app.details:archive-invoice-generated")
             test.is_nil(entry.meta.llm_alias)
@@ -612,6 +653,110 @@ local function define_tests()
             test.eq(pages, 2)
             test.eq(schema_calls, 1)
             test.eq(registry_calls, 1)
+        end)
+
+        it("shares privacy and peer lookups across three HTTP history pages and pending inputs", function()
+            local saved_http, saved_repo, saved_sessions = session_messages._http, session_messages._message_repo, session_messages._session_repo
+            local saved_get, saved_schema = tool_meta._registry_get, tool_meta._schema
+            local pages, reads = 0, {}
+            local response: any = nil
+            local private_id, peer_id = "app.details:private-peer-generated", "app.details:archive_invoice"
+            local function call(id, index, kind, private)
+                return { message_id = "m" .. index, type = kind or "function", data = "{}", metadata = {
+                    registry_id = id, private = private, function_name = id,
+                    approval = { display = { batch_peers = { "archive_invoice", "archive_invoice" },
+                        approve_all_scope = { scope = "tool", covered_count = 1,
+                            covered = { { approval_id = "public-approval" } },
+                            tools = { { registry_id = peer_id, fingerprint = "fingerprint" } } },
+                    } },
+                } }
+            end
+            local ok, err = pcall(function()
+                policy._tool = nil
+                tool_meta._schema = function() return nil end
+                tool_meta._registry_get = function(id)
+                    reads[id] = (reads[id] or 0) + 1
+                    return { id = id, meta = { private = id == private_id } }
+                end
+                session_messages._http = {
+                    request = function() return { query = function(_, key)
+                        if key == "session_id" then return "s1" end
+                        return nil
+                    end } end,
+                    response = function() return { set_header = function() end, set_status = function() end,
+                        set_content_type = function() end, write_json = function(_, value) response = value end } end,
+                }
+                session_messages._session_repo = { get = function() return { user_id = security.actor():id(), config = {} } end }
+                session_messages._message_repo = {
+                    list_by_session = function(_, _, cursor)
+                        pages = pages + 1
+                        test.eq(cursor, pages == 1 and "" or "page-" .. (pages - 1))
+                        local rows = { call(private_id, pages .. "a"), call(private_id, pages .. "b"),
+                            call(private_id, pages .. "c", "private_function"), call(private_id, pages .. "d", "function", true) }
+                        if pages == 3 then
+                            rows[#rows + 1] = call("public-tool", "public1")
+                            rows[#rows + 1] = call("public-tool", "public2")
+                            rows[#rows + 1] = call("delegated-agent", "delegate", "delegation")
+                        end
+                        return { messages = rows, has_more = pages < 3, next_cursor = "page-" .. pages }
+                    end,
+                    list_pending_inputs = function() return { call(private_id, "pending"), call("public-tool", "pending-public") } end,
+                }
+                session_messages.handler()
+                test.is_true(response.success)
+                test.eq(pages, 3)
+                test.eq(#response.messages, 3)
+                test.eq(#response.pending_inputs, 1)
+                test.eq(reads[private_id], 1, "one privacy lookup across all three pages")
+                test.eq(reads[peer_id], 1, "one lookup for repeated batch peer names")
+                test.is_nil((json.encode(response):find(private_id, 1, true)))
+            end)
+            session_messages._http, session_messages._message_repo, session_messages._session_repo = saved_http, saved_repo, saved_sessions
+            tool_meta._registry_get, tool_meta._schema = saved_get, saved_schema
+            if not ok then error(err) end
+        end)
+
+        it("bounds invalid-switch and removed-agent history diagnostics and reports suppression counts", function()
+            local saved_emit, saved_now = limited_log.emit, limited_log._now
+            local lines, now = {}, 1000
+            local sink = { warn = function(_, message, fields) lines[#lines + 1] = { message = message, fields = fields } end }
+            local ok, err = pcall(function()
+                limited_log.reset()
+                limited_log._now = function() return now end
+                limited_log.emit = function(_, ...) return saved_emit(sink, ...) end
+                policy._agent = nil
+                policy._app = function() return "invalid-switch" end
+                local rows = {}
+                for index = 1, 250 do rows[index] = { message_id = "m" .. index, type = "function", data = "{}",
+                    metadata = { agent_id = "app.details:removed-agent", registry_id = "public-tool", result = "PRIVATE-RESULT", status = "success",
+                        details = { v = 1, policy_revision = 1, arguments = "full", result = "full", error = "full", timing = "full",
+                            masks = { arguments = {}, result = {} } },
+                    } } end
+                local repo = { list_by_session = function() return { messages = rows, has_more = false } end }
+                local latest, count, read_err = projection.history_summary(repo, "s1", {})
+                test.is_nil(read_err)
+                test.eq(count, 250)
+                test.eq(latest.details.result.level, "none")
+                test.is_nil((json.encode(latest):find("PRIVATE-RESULT", 1, true)))
+                test.eq(#lines, 3, "one line each for the unreadable agent, invalid trait and invalid switch")
+                now = now + 60
+                projection.row(rows[1], {})
+                test.eq(#lines, 6)
+                local reasons = {}
+                for index = 4, 6 do
+                    local fields = lines[index].fields
+                    test.eq(fields.agent_id, "app.details:removed-agent")
+                    test.eq(fields.tool_id, "public-tool")
+                    test.is_true(fields.suppressed >= 249)
+                    reasons[fields.reason] = true
+                end
+                test.is_true(reasons.agent_unreadable)
+                test.is_true(reasons.invalid_trait)
+                test.is_true(reasons.invalid_switch)
+            end)
+            limited_log.emit, limited_log._now = saved_emit, saved_now
+            limited_log.reset()
+            if not ok then error(err) end
         end)
 
         it("reads a tool's privacy once per history request for rows that share the tool", function()

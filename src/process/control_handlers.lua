@@ -671,8 +671,9 @@ function control_handlers.control_config(ctx, op)
     end
     -- Tool approval activation and grants are not agent controlled
     -- (sticky activation): a `_control` or behavior control that
-    -- names tool_approval is refused as a whole and changes nothing. A trait,
-    -- tool or agent change still leaves the stored activation in force.
+    -- names tool_approval is refused as a whole and changes nothing. Removing
+    -- the trait through a tool control or agent switch disables native approval
+    -- until the trait returns, when the stricter stored requirement applies.
     if type(op.config_changes) == "table" and (op.config_changes.call_details ~= nil
         or op.config_changes.details_revision ~= nil) then
         return reject("call_details_forbidden", "Call details settings cannot be changed by a control")

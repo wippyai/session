@@ -7,6 +7,7 @@ local agent_context = require("agent_context")
 local writer = require("writer")
 local uuid = require("uuid")
 local json = require("json")
+local hash = require("hash")
 local security = require("security")
 local consts = require("consts")
 local context_repo = require("context_repo")
@@ -19,6 +20,7 @@ local definition = require("definition")
 local state_service = require("state_service")
 local approval_repo = require("approval_repo")
 local fx = require("gate_fixtures")
+local ui_action_broker = require("ui_action_broker")
 
 local function plugin_message(topic, data, sender)
     return {
@@ -1232,6 +1234,93 @@ local function define_tests()
     end)
 
     describe("Attention intents during quick reopen", function()
+        for _, delivery_fails in ipairs({ false, true }) do
+            it("settles a live read on config loss immediately and scopes settlement warnings to its connection " .. tostring(delivery_fails), function()
+                local actor = security.actor()
+                local sid, context_id = create_session_fixture(actor, "Attention forced loss")
+                local hub, conn = "attention-hub", "tab-A"
+                local saved_new, saved_logger = ui_action_broker.new, plugin._logger
+                local broker: any = nil
+                local action_id, warnings = nil, {}
+                local terminal_attempts = 0
+                ui_action_broker.new = function(deps)
+                    deps.now = function() return 1000 end
+                    broker = saved_new(deps)
+                    return broker
+                end
+                plugin._logger = { warn = function(_, message) warnings[#warnings + 1] = message end }
+                local function command(tab, revision, enabled)
+                    return { topic = consts.PLUGIN_TOPICS.COMMAND, sender = hub, data = {
+                        session_id = sid, conn_pid = tab, request_id = tab .. revision, data = {
+                            command = "attention_availability", availability = { surface_id = "chat-" .. tab,
+                                revision = revision, groups = {
+                                    reads = { available = enabled, reason = not enabled and "config_off" or nil },
+                                    ui_actions = { available = true }, visual_capture = { available = true }, context_control = { available = true },
+                                } },
+                        },
+                    } }
+                end
+                local function probe(check)
+                    return { topic = "test-probe", data = function() check(); return {} end }
+                end
+                mock("process.registry", { register = function() return true end, lookup = function() return nil end })
+                mock("process.monitor", function() return true end)
+                mock("process.unmonitor", function() return true end)
+                local ok, run = pcall(run_plugin_lifecycle, actor, sid, hub, {
+                    command("tab-B", 1, true), command(conn, 1, true),
+                    probe(function()
+                        local runtime = assert(broker:bind_turn({ user_id = actor:id(), session_id = sid,
+                            session_pid = "plugin-lifecycle-session", ingress_pid = hub, conn_pid = conn,
+                            host_instance_id = "host-A", agent_actions_enabled = true, request_id = "turn-A" }))
+                        local send = broker.deps.send
+                        broker.deps.send = function(pid, topic, payload)
+                            if pid == "read-worker" and payload.message_type == "result" then
+                                terminal_attempts = terminal_attempts + 1
+                                test.eq(payload.status, "unavailable")
+                                test.eq(payload.reason, "config_off")
+                                if delivery_fails then return false, "delivery failed" end
+                            end
+                            return send(pid, topic, payload)
+                        end
+                        broker.deps.terminate_receiver = function() return false end
+                        local accepted
+                        accepted, action_id = broker:request("read-worker", { delivery_handle = runtime.delivery_handle,
+                            registry_id = "wippy.agent.tools:attention_get_tree", call_id = "read-call",
+                            reply_topic = "session_ui_action_result:" .. hash.sha256("read-call"), session_id = sid, host_instance_id = "host-A",
+                            args = { operation = "tree" } })
+                        test.is_true(accepted, tostring(action_id))
+                        test.not_nil(broker.pending[sid .. "\0" .. action_id])
+                    end),
+                    command("tab-B", 2, false),
+                    { event = { kind = process.event.EXIT, from = "tab-B" } },
+                    probe(function()
+                        test.eq(#warnings, 0, "updating or disconnecting tab B must not warn about tab A")
+                        test.eq(terminal_attempts, 0)
+                        test.not_nil(broker.pending[sid .. "\0" .. action_id])
+                    end),
+                    command(conn, 2, false),
+                    probe(function()
+                        test.is_true(terminal_attempts > 0, "config loss settles before any expiry tick")
+                        if delivery_fails then
+                            test.eq(#warnings, 1)
+                            test.eq(warnings[1], "Attention terminal settlement awaits receiver death")
+                            test.not_nil(broker.pending[sid .. "\0" .. action_id])
+                        else
+                            test.eq(#warnings, 0)
+                            test.is_nil(broker.pending[sid .. "\0" .. action_id])
+                            test.eq(broker.completed[action_id].result.status, "unavailable")
+                            test.eq(broker.completed[action_id].result.reason, "config_off")
+                        end
+                    end),
+                }, { status = "shutdown", intentional_exit = true })
+                ui_action_broker.new, plugin._logger = saved_new, saved_logger
+                restore_mock("process.unmonitor"); restore_mock("process.monitor"); restore_mock("process.registry")
+                cleanup_session_fixture(sid, context_id)
+                test.is_true(ok, tostring(run))
+                test.is_nil(run.error)
+            end)
+        end
+
         for _, loss in ipairs({ "none", "disconnected", "config_off" }) do
             it("rebinds queued authenticated intents after the refused child with " .. loss, function()
                 local actor = security.actor()

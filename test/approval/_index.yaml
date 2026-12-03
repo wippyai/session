@@ -13,6 +13,7 @@ entries:
     source: file://private_tools_test.lua
     modules: [json]
     imports:
+      limited_log: wippy.session.approval:limited_log
       test: wippy.test:test
       policy: wippy.session.approval:policy
       trait_config: wippy.session.approval:trait_config
@@ -126,6 +127,7 @@ entries:
       comment: Trait context validation and defaults, the sticky effective policy, tool meta short and object form
     source: file://trait_config_test.lua
     imports:
+      private_tools: wippy.session.approval:private_tools
       test: wippy.test:test
       trait_config: wippy.session.approval:trait_config
       tool_meta: wippy.session.approval:tool_meta
@@ -140,6 +142,7 @@ entries:
       comment: Raw trait list, fail-closed checks, the sticky and monotonic stored record, ui_declared_at once, the operator switch
     source: file://activation_test.lua
     imports:
+      approval_gate: wippy.session.approval:gate
       test: wippy.test:test
       activation: wippy.session.approval:activation
       trait_config: wippy.session.approval:trait_config

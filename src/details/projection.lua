@@ -3,7 +3,6 @@ local time = require("time")
 local policy = require("policy")
 local masks = require("masks")
 local preview = require("preview")
-local tool_meta = require("tool_meta")
 
 local projection: any = {}
 local NULL = json.null
@@ -52,13 +51,10 @@ end
 function projection.private(row: any, meta: any, memo: any?): boolean
     if row.type == "assistant" then return meta.private_step == true end
     if row.type ~= "private_function" and row.type ~= "function" and row.type ~= "delegation" then return false end
+    if row.type == "delegation" then return false end
+    if row.type == "private_function" or meta.private == true then return true end
     local id = meta.registry_id
-    local cacheable = memo ~= nil and row.type == "function" and meta.private ~= true and type(id) == "string"
-    if cacheable and memo[id] ~= nil then return memo[id] end
-    local entry = policy.tool(id)
-    local value = tool_meta.private(row.type, id, meta, entry.meta)
-    if cacheable then memo[id] = value end
-    return value
+    return policy.private_tool(id, memo)
 end
 
 local function descriptor(level: string, capture: string, value: any, paths: any, part: string): (any, any)
@@ -83,11 +79,11 @@ local function descriptor(level: string, capture: string, value: any, paths: any
     return out, masked
 end
 
-local function public_peers(peers: any, private_names: any): any
+local function public_peers(peers: any, private_names: any, memo: any?): any
     local out: any = {}
     if type(peers) ~= "table" then return out end
     for _, name in ipairs(peers) do
-        if type(name) == "string" and not (private_names and private_names[name]) and policy.public_name(name) then
+        if type(name) == "string" and not (private_names and private_names[name]) and policy.public_name(name, memo) then
             out[#out + 1] = name
         end
     end
@@ -96,7 +92,7 @@ end
 
 -- Rebuild every argument-derived field. Nothing stored under display is
 -- copied as an argument preview, including in a decided private card.
-function projection.approval(record: any, arguments: any, captured: boolean, level: string, paths: any, private_names: any): any
+function projection.approval(record: any, arguments: any, captured: boolean, level: string, paths: any, private_names: any, memo: any?): any
     if type(record) ~= "table" then return nil end
     local out = select_keys(record, APPROVAL_KEYS)
     local offered = record.offered
@@ -120,7 +116,7 @@ function projection.approval(record: any, arguments: any, captured: boolean, lev
     elseif offered == NULL then out.offered = NULL end
     local display = type(record.display) == "table" and record.display or {}
     out.display = select_keys(display, DISPLAY_KEYS)
-    local hidden_scope = policy.private_scope(display.approve_all_scope, private_names)
+    local hidden_scope = policy.private_scope(display.approve_all_scope, private_names, memo)
     if hidden_scope and type(out.offered) == "table" and type(out.offered.approve_all) == "table" then
         require("logger"):named("session.details"):warn("stored approval disclosure was rejected",
             { approval_id = record.approval_id, session_id = record.session_id, reason = "private_or_malformed_scope" })
@@ -142,7 +138,7 @@ function projection.approval(record: any, arguments: any, captured: boolean, lev
         end
         out.display.approve_all_scope = all
     end
-    if display.batch_peers ~= nil then out.display.batch_peers = public_peers(display.batch_peers, private_names) end
+    if display.batch_peers ~= nil then out.display.batch_peers = public_peers(display.batch_peers, private_names, memo) end
     if captured and (record.state == "pending" or level ~= "none") then
         local built = preview.build(arguments, paths)
         out.display.summary = built.summary
@@ -159,6 +155,13 @@ function projection.row(row: any, config: any, private_names: any, memo: any?): 
     if private then return nil end
     config = type(config) == "table" and config or {}
     local out = select_keys(row, { "message_id", "session_id", "type", "date", "data", "request_id" })
+    -- Older Sessions included tool identities in both turn-limit notices.
+    -- Restrict the rewrite to Session notices and the two known templates.
+    if (row.type == "system" or row.type == "developer") and meta.system_action == "turn_limit"
+        and type(out.data) == "string" then
+        out.data = out.data:gsub("the same failed action %(.-%) repeated", "the same failed action repeated")
+            :gsub("the same tool round %(.-%) repeated", "the same tool round repeated")
+    end
     out.details_revision = policy.revision(config)
     if type(out.date) == "number" then out.date = time.unix(out.date, 0):format_rfc3339() end
     local call = row.type == "function" or row.type == "delegation" or row.type == "private_function"
@@ -180,7 +183,7 @@ function projection.row(row: any, config: any, private_names: any, memo: any?): 
         return out
     end
     local arguments, captured = decode_arguments(row.data)
-    local current = policy.current(config, meta.agent_id or config.agent_id, meta.registry_id, arguments)
+    local current = policy.current(config, meta.agent_id or config.agent_id, meta.registry_id, arguments, memo)
     local effective = policy.read(meta.details, current)
     local status = meta.status or "pending"
     local outcome = meta.outcome
@@ -219,7 +222,7 @@ function projection.row(row: any, config: any, private_names: any, memo: any?): 
     out.metadata.duration_ms = effective.timing ~= "none" and duration_captured and not pending and duration or NULL
     if effective.arguments == "full" and captured then out.data = json.encode(args) end
     out.metadata.approval = projection.approval(meta.approval, arguments, captured,
-        effective.arguments, masks.union(current.masks.arguments, effective.masks.arguments), private_names)
+        effective.arguments, masks.union(current.masks.arguments, effective.masks.arguments), private_names, memo)
     out.details = details
     return out
 end

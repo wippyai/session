@@ -123,6 +123,68 @@ local function grant_reply(grant: any): any
     return approval_projection.grant(grant)
 end
 
+-- Receipts retain their original public values, but visibility is checked
+-- against stored identities on every retry, including receipts from 0.7.x.
+local function replay_reply(dbtx: any, ctx: any, stored: any): (any, any)
+    local grants, approvals = {}, {}
+    local function read_approval(id)
+        if approvals[id] then return approvals[id] end
+        local record, err = approval_repo.get(dbtx, id)
+        if not record then return nil, err or "Receipt approval not found" end
+        approvals[id] = record
+        return record
+    end
+    local function private_record(record)
+        return record.session_id ~= ctx.session_id or tool_meta.private(record.row_type, record.registry_id, record)
+    end
+    local function public_grant(id)
+        if grants[id] ~= nil then return grants[id] end
+        local grant, err = approval_repo.get_grant(dbtx, id)
+        if not grant then return nil, err or "Receipt grant not found" end
+        local public = grant.session_id == ctx.session_id and grant_reply(grant) ~= nil
+        if grant.source_approval_id then
+            local source, source_err = read_approval(grant.source_approval_id)
+            if not source then return nil, source_err end
+            if private_record(source) then public = false end
+        end
+        grants[id] = public
+        return public
+    end
+    local function public_approval(value)
+        local record, err = read_approval(value.approval_id)
+        if not record then return nil, err end
+        if private_record(record) then return false end
+        local out = {}
+        for key, child in pairs(value) do out[key] = child end
+        if value.grant_id then
+            local public, grant_err = public_grant(value.grant_id)
+            if public == nil then return nil, grant_err end
+            if not public then out.grant_id = nil end
+        end
+        return out
+    end
+    local out = {}
+    for key, value in pairs(stored) do
+        if key == "approval" then
+            local public, err = public_approval(value)
+            if public == nil then return nil, err end
+            if public then out.approval = public end
+        elseif key == "approvals" then
+            out.approvals = {}
+            for _, item in ipairs(value) do
+                local public, err = public_approval(item)
+                if public == nil then return nil, err end
+                if public then out.approvals[#out.approvals + 1] = public end
+            end
+        elseif key == "grant" then
+            local public, err = public_grant(value.grant_id)
+            if public == nil then return nil, err end
+            if public then out.grant = value end
+        else out[key] = value end
+    end
+    return out
+end
+
 -- The grant an Approve all of scope tool or session creates. A tool grant
 -- takes the request's grant identity; a session grant's manifest is the tool
 -- list the card disclosed (display.approve_all_scope.tools).
@@ -310,7 +372,8 @@ local function refuse(ctx: any, request_id: any, code: string, outcome: any?)
     local extra = nil
     if type(outcome) == "table" and (outcome.approval or outcome.grant) then
         extra = {
-            approval = outcome.approval and events.command_record(outcome.approval) or nil,
+            approval = outcome.approval and not tool_meta.private(outcome.approval.row_type,
+                outcome.approval.registry_id, outcome.approval) and events.command_record(outcome.approval) or nil,
             grant = grant_reply(outcome.grant),
         }
     end
@@ -362,7 +425,11 @@ function commands.handle(ctx: any, from: any, payload: any): boolean
             if errors.is(receipt_err, errors.CONFLICT) then return { error = CODE.REQUEST_CONFLICT } end
             return nil, receipt_err
         end
-        if stored then return { replay = stored } end
+        if stored then
+            local reply, replay_err = replay_reply(dbtx, ctx, stored)
+            if not reply then return nil, replay_err end
+            return { replay = reply }
+        end
         local result, apply_err, apply_current = apply(dbtx, ctx, payload, sender)
         if not result then return nil, apply_err, apply_current end
         if result.response then

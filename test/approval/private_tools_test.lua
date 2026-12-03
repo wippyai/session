@@ -5,6 +5,7 @@ local trait_config = require("trait_config")
 local activation = require("activation")
 local tool_meta = require("tool_meta")
 local private_tools = require("private_tools")
+local limited_log = require("limited_log")
 local approval_gate = require("approval_gate")
 local approval_events = require("approval_events")
 local approval_repo = require("approval_repo")
@@ -32,7 +33,7 @@ local function define_tests()
                 gate = message_handlers._approval_gate, grants = approval_repo.list_grants,
                 request = approval_repo.create_request, timestamp = approval_repo.timestamp,
                 activity = approval_repo.write_activity, now = activation.now, transact = approval_repo.transact,
-                timing_now = details_timing._now }
+                timing_now = details_timing._now, log_now = limited_log._now, emit = limited_log.emit }
             clock, logs = 1000, {}
             sink = {}
             for _, level in ipairs({ "error", "info", "warn" }) do
@@ -54,6 +55,7 @@ local function define_tests()
             activation.now = saved.now
             approval_repo.transact = saved.transact
             details_timing._now = saved.timing_now
+            limited_log._now, limited_log.emit = saved.log_now, saved.emit
             private_tools._logger, private_tools._now, private_tools._find = nil, nil, nil
             approval_gate._logger, recovery._logger = nil, nil
             private_tools.reset_logs()
@@ -444,6 +446,14 @@ local function define_tests()
         end)
 
         it("FR-017 keeps call decisions unchanged when both log limits are saturated", function()
+            -- Every diagnostic shares this budget, including call-details warnings.
+            local dropped = 0
+            limited_log._now = function() return clock end
+            limited_log.emit = function(_sink, ...)
+                local emitted = saved.emit(sink, ...)
+                if not emitted then dropped = dropped + 1 end
+                return emitted
+            end
             local function dispatch(agent_id, blocked)
                 local ctx, captured = fx.new_ctx({ policy = { require = "marked" } })
                 if agent_id then ctx.config.agent_id = agent_id end
@@ -469,27 +479,38 @@ local function define_tests()
                 return ctx
             end
             local baseline = dispatch(nil, true)
-            test.eq(#logs, 1)
-            test.eq(logs[1].fields.suppressed, 0)
+            test.eq(#logs, 3, "call-details diagnostics also consume the shared budget")
+            test.eq(logs[1].fields.reason, "agent_unreadable")
+            test.eq(logs[2].fields.reason, "invalid_trait")
+            test.eq(logs[3].fields.reason, private_tools.REQUIRED)
+            for _, line in ipairs(logs) do test.eq(line.fields.suppressed, 0) end
             for _ = 1, 2 do dispatch(nil, true) end
-            test.eq(#logs, 1, "two per-key lines were dropped without allowing the calls")
-            for index = 1, 99 do
+            test.eq(#logs, 3, "repeated diagnostics were dropped without allowing the calls")
+            test.eq(dropped, 6, "two repeats of each of the three diagnostic keys")
+            for index = 1, 97 do
                 private_tools.log("bind", private_tools.REQUIRED, baseline, "fill-" .. index, nil, nil)
             end
             test.eq(#logs, 100)
             for _ = 1, 2 do dispatch("capped-agent", true) end
             dispatch(nil, false)
             dispatch("capped-agent", false)
-            test.eq(#logs, 100, "two new-key lines were dropped at the process cap")
+            test.eq(#logs, 100, "all new diagnostic keys are dropped at the process cap")
+            test.is_true(dropped > 6, "the process cap suppresses new keys")
+            local expected_suppressed = dropped
             clock = clock + 60
             dispatch(nil, true)
-            test.eq(#logs, 101)
-            test.eq(logs[101].fields.suppressed, 4, "two per-key plus two per-process suppressed lines")
-            test.eq(logs[101].fields.phase, "dispatch")
-            test.eq(logs[101].fields.tool_id, fx.PRIVATE)
+            test.eq(#logs, 103)
+            local reported = 0
+            for index = 101, 103 do reported = reported + logs[index].fields.suppressed end
+            test.eq(reported, expected_suppressed, "every dropped diagnostic is reported exactly once")
+            test.eq(logs[103].fields.suppressed, 2, "the private dispatch key retained its two suppressed repeats")
+            test.eq(logs[103].fields.phase, "dispatch")
+            test.eq(logs[103].fields.tool_id, fx.PRIVATE)
             dispatch("capped-agent", true)
-            test.eq(#logs, 102)
-            test.eq(logs[102].fields.suppressed, 0, "reported process suppressions must not be counted twice")
+            -- Stored call details use the session agent, whose keys just emitted.
+            test.eq(#logs, 104)
+            test.eq(logs[104].fields.phase, "dispatch")
+            test.eq(logs[104].fields.suppressed, 0, "reported process suppressions must not be counted twice")
         end)
 
         it("S3.2 FR-013 binding a strict agent logs the required private tool error", function()

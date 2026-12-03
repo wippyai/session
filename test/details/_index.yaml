@@ -46,6 +46,7 @@ entries:
       gate_fixtures: app.approval:gate_fixtures
       message_handlers: wippy.session.process:message_handlers
       control_handlers: wippy.session.process:control_handlers
+      limited_log: wippy.session.approval:limited_log
       get_session: wippy.session.api:get_session
       context_repo: wippy.session.persist:context_repo
       test: wippy.test:test

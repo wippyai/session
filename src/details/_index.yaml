@@ -17,6 +17,7 @@ entries:
       agent_registry: wippy.agent.discovery:registry
       tools: wippy.agent.discovery:tools
       tool_meta: wippy.session.approval:tool_meta
+      limited_log: wippy.session.approval:limited_log
 
   - name: preview
     kind: library.lua
@@ -40,6 +41,5 @@ entries:
     modules: [json, time, logger]
     imports:
       policy: wippy.session.details:policy
-      tool_meta: wippy.session.approval:tool_meta
       masks: wippy.session.details:masks
       preview: wippy.session.details:preview

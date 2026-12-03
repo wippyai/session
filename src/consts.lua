@@ -382,17 +382,18 @@ local consts = {
 -- gate off for every session, a documented security downgrade for rollback.
 -- Any other value, including a missing or misspelt one, reads as "enforce",
 -- so a typo never turns enforcement off.
-function consts.normalize_tool_details(value: any): string
+function consts.normalize_tool_details(value: any, ctx: any?, tool_id: any?): string
     if value == true or value == "true" then return "full" end
     if value == false or value == "false" or value == nil or value == "" then return "none" end
     if value == "none" or value == "summary" or value == "full" then return value end
-    require("logger"):named("session.details"):warn("invalid session_show_tool_details; using none")
+    require("limited_log").emit(require("logger"):named("session.details"), "warn",
+        "invalid session_show_tool_details; using none", "call_details", "invalid_switch", ctx, tool_id)
     return "none"
 end
 
-function consts.session_show_tool_details(): string
+function consts.session_show_tool_details(ctx: any?, tool_id: any?): string
     local value = env.get(consts.ENV_IDS.SESSION_SHOW_TOOL_DETAILS)
-    return consts.normalize_tool_details(value)
+    return consts.normalize_tool_details(value, ctx, tool_id)
 end
 
 function consts.tool_approval_enforcement(): string

@@ -11,6 +11,7 @@
 
 ### Breaking changes
 
+* BREAKING: A tool `_control` trait overlay or an agent switch that removes the approval trait turns native approval off until the trait returns. The stricter stored requirement applies again when the trait returns.
 * BREAKING: Raw tool details are hidden from clients by default. Configure `session_show_tool_details` to permit summaries or full details. Agent, tool and session settings can lower that limit.
 * BREAKING: `require: all` permits unmarked private tools to run invisibly. Use `all_strict` to forbid them. Private tools that need native approval are hidden before dispatch. A repeated blocked call ends the turn with a generic message.
 * BREAKING: Attention is enabled only when the app sets `attention.enabled: true`. Missing configuration, `{}`, and truthy non-booleans count as off. Actions and capture also require their nested `agentActions.enabled` and `visualCapture.enabled` flags to be strictly true.
@@ -19,6 +20,10 @@
 
 ### Bug Fixes
 
+* Filter replayed approval and revocation receipts and refusal replies using current privacy rules and stored approval and grant identities. Receipt read failures expose no stored details.
+* Share the history privacy memo across all pages and pending inputs in each HTTP request, including private rows and batch peer names.
+* Remove tool names from repeated-round stop errors and stored notices, and redact the equivalent notices from older sessions in history.
+* Warn about an incomplete Attention settlement only for the connection that owns the pending binding. Availability losses still settle its pending calls at once.
 * Keep committed config writes successful when their notification fails, so runtime and stored agent settings agree. Notification failures use the shared log limiter and exclude raw errors.
 * Retry a refused session start when its previous holder has already exited, within the existing handover deadline, and forward queued requests once.
 * Retry retained UI action settlements on loss and expiry ticks without changing their original result or correlation IDs.
@@ -26,7 +31,6 @@
 * Filter provider reasoning, metadata and tool-argument chunks from client streams. Stream failures use a generic message.
 * Close legacy pending private approval cards during recovery. Hidden legacy grants still cover eligible public calls.
 * Retry approval card delivery failures. History projection caches tool privacy once per distinct tool in each request.
-* Skip native approval when the current agent lacks the approval trait, even when the session has stored activation.
 * Approval command, session-field, finish-fence, activation and grant-restoration logs use fixed reasons and safe error classes. Repeated diagnostics use the shared limiter and exclude raw error text.
 * Recheck tool UI availability at executor launch. A generic `tool_asks_user` call whose originating surface was withdrawn settles as unavailable, while unrelated calls continue.
 * Keep queued authenticated Attention intents across the quick-reopen wait. Bind them to the confirmed replacement process and use the originating connection's latest declaration and disconnect state at activation.

@@ -1,6 +1,7 @@
 local test = require("test")
 local trait_config = require("trait_config")
 local tool_meta = require("tool_meta")
+local private_tools = require("private_tools")
 
 local function expect_invalid(context: any, fragment: string)
     local out, err = trait_config.normalize(context)
@@ -71,15 +72,19 @@ local function define_tests()
             test.eq(tightened.approve_all, "off")
         end)
 
-        it("keeps the gate on with the stored values when the current agent lacks the trait", function()
-            local stored = { active = true, require = "marked", approve_all = "session", timeout_seconds = 120,
+        it("keeps stored settings while native approval is inactive and restores the stricter requirement with the trait", function()
+            local stored = { active = true, require = "all", approve_all = "session", timeout_seconds = 120,
                 max_requests_per_turn = 7 }
             local effective = trait_config.effective(stored, nil, "enforce")
             test.is_true(effective.active)
             test.is_false(effective.agent_opted_in)
+            test.is_false(private_tools.active(effective), "the gate is inactive without the trait")
             test.eq(effective.approve_all, "session")
             test.eq(effective.timeout_seconds, 120)
             test.eq(effective.max_requests_per_turn, 7)
+            local restored = trait_config.effective(stored, { require = "marked" }, "enforce")
+            test.is_true(private_tools.active(restored))
+            test.eq(restored.require, "all")
         end)
 
         it("refuses a stored activation with a missing setting instead of filling the default", function()

@@ -1082,14 +1082,12 @@ end
 function message_handlers.note_tool_round(ctx: SessionContext, results: any): number
     local state = turn_state(ctx)
     local parts = {}
-    local tools = {}
     local failures = {}
     local successes = {}
     for _, entry in pairs(results or {}) do
         local call = (type(entry) == "table" and entry.tool_call) or {}
         local fingerprint = action_fingerprint(call)
         parts[#parts + 1] = fingerprint
-        tools[tostring(call.name)] = true
         if entry.error then failures[fingerprint] = true else successes[fingerprint] = true end
     end
     local count: number = tonumber(state.round_repeats) or 0
@@ -1120,13 +1118,6 @@ function message_handlers.note_tool_round(ctx: SessionContext, results: any): nu
     state.failed_actions = failed_actions
     state.failed_repeats = failed_repeats
     state.repeated_calls = math.max(count, failed_repeats)
-
-    local names = {}
-    for name in pairs(tools) do
-        names[#names + 1] = name
-    end
-    table.sort(names)
-    state.last_round_tools = table.concat(names, ", ")
 
     return state.repeated_calls
 end
@@ -1678,11 +1669,11 @@ function message_handlers.agent_step(ctx, op)
     if max_repeats > 0 and state.repeated_calls >= max_repeats then
         local detail
         if (state.failed_repeats or 0) >= max_repeats then
-            detail = string.format("the same failed action (%s) repeated %d rounds without successful progress (limit %d).",
-                tostring(state.last_round_tools), state.repeated_calls, max_repeats)
+            detail = string.format("the same failed action repeated %d rounds without successful progress (limit %d).",
+                state.repeated_calls, max_repeats)
         else
-            detail = string.format("the same tool round (%s) repeated %d times in a row with identical arguments (limit %d).",
-                tostring(state.last_round_tools), state.repeated_calls, max_repeats)
+            detail = string.format("the same tool round repeated %d times in a row with identical arguments (limit %d).",
+                state.repeated_calls, max_repeats)
         end
         return stop_turn(ctx, op, agent, state, "repeated_tool_calls", detail)
     end

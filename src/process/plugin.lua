@@ -20,6 +20,7 @@ local writer = require("writer")
 local upstream = require("upstream")
 local approval_surfaces = require("approval_surfaces")
 local attention_availability = require("attention_availability")
+local plugin: any = { _logger = nil }
 
 type PluginArgs = {
     user_id: string,
@@ -365,8 +366,9 @@ local function run(args)
 
     local function push_availability(session_id, conn_pid, groups, revision)
         local settled = broker:force_loss(session_id, conn_pid, groups)
-        if settled == false and broker.bindings[session_id] then
-            logger:warn("Attention terminal settlement awaits receiver death", { session_id = session_id })
+        local binding = broker.bindings[session_id]
+        if settled == false and binding and binding.conn_pid == conn_pid then
+            (plugin._logger or logger):warn("Attention terminal settlement awaits receiver death", { session_id = session_id })
         end
         local active = state.active_sessions[session_id]
         if active and active.pid then
@@ -1892,4 +1894,6 @@ local function run(args)
     return { status = "shutdown", user_id = state.user_id }
 end
 
-return { run = run, fire_session_end_hook = fire_session_end_hook }
+plugin.run = run
+plugin.fire_session_end_hook = fire_session_end_hook
+return plugin
