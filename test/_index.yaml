@@ -173,6 +173,7 @@ entries:
     imports:
       plugin: wippy.session.process:plugin
       consts: wippy.session:consts
+      attention_action_intents: wippy.session.process:attention_action_intents
     method: run
 
   - name: session_handover_test
@@ -233,6 +234,7 @@ entries:
       writer: wippy.session.persist:writer
       session: wippy.session.process:session
       llm: wippy.llm:llm
+      message_handlers: wippy.session.process:message_handlers
     method: run
 
   - name: interruption_prompt_test

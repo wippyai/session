@@ -783,6 +783,8 @@ local function run(args)
         end
     end
 
+    local action_intents: any = require('attention_action_intents').new(broker, process.pid(), availability)
+
     -- relay: the request came from the authenticated relay (from_relay); it
     -- is forwarded with that flag once the session process has started.
     local function queue_start_request(session_info: any, kind: string, payload_data: any, relay: boolean?)
@@ -863,6 +865,7 @@ local function run(args)
             session_info.awaiting_holder = nil
         end
         clear_handover(session_info)
+        action_intents:forget(session_id)
         fail_start_requests(session_info, message)
         if state.active_sessions[session_id] == session_info then
             state.active_sessions[session_id] = nil
@@ -944,6 +947,9 @@ local function run(args)
         local conn_pid = request_data.conn_pid
         local request_id = request_data.request_id
         if topic_type == consts.HANDLER_TYPES.MESSAGE then
+            if relay and session_info.open_notified then
+                action_intents:rebind(session_id, request_id, request_data.ui_action_runtime, session_info.pid)
+            end
             local _, send_err = process.send(session_info.pid :: string, consts.TOPICS.MESSAGE, {
                 conn_pid = conn_pid, data = request_data.data, request_id = request_id,
                 ui_action_runtime = request_data.ui_action_runtime,
@@ -1156,8 +1162,6 @@ local function run(args)
                 "Cannot close session: session ID not found or invalid", request_id)
         end
     end
-
-    local action_intents: any = require('attention_action_intents').new(broker, process.pid(), availability)
 
     local function handle_message_or_command(payload_data, topic_type, relay: boolean?)
         -- Keep pending Host identity private until the accepted message starts its agent step.
@@ -1740,12 +1744,13 @@ local function run(args)
                 end
                 for session_id, session_info in pairs(state.active_sessions) do
                     if type(session_id) == "string" and session_info.pid == event.from then
-                        action_intents:forget(session_id)
                         if type(exit_result) == "table" and exit_result.status == "refused" then
                             local refusal = "Failed to create session: " ..
                                 tostring(exit_result.error or "Session start refused")
                             clear_stop_deadline(session_info)
+                            action_intents:finish(session_id)
                             if await_session_holder(session_id, session_info, refusal) then break end
+                            action_intents:forget(session_id)
                             clear_handover(session_info)
                             fail_start_requests(session_info, refusal)
                             if state.active_sessions[session_id] == session_info then
@@ -1756,6 +1761,7 @@ local function run(args)
                             if stopped then return stopped end
                             break
                         end
+                        action_intents:forget(session_id)
                         clear_handover(session_info)
 
                         local start_failure = nil

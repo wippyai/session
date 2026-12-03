@@ -86,10 +86,13 @@ local function run_plugin_lifecycle(actor, session_id, hub_pid, messages, exit_r
         step = step + 1
         if step <= #inputs then
             local input = inputs[step]
+            if input.event then
+                return { ok = true, channel = events, value = input.event }
+            end
             table.insert(trace, { kind = "input", topic = input.topic })
             return { ok = true, channel = inbox,
                 value = plugin_message(input.topic,
-                    type(input.data) == "function" and input.data(sent) or input.data) }
+                    type(input.data) == "function" and input.data(sent) or input.data, input.sender) }
         end
         local event = { kind = options.cancel_plugin and process.event.CANCEL or process.event.EXIT,
             from = session_pid }
@@ -1109,6 +1112,96 @@ local function message_with_text(session_id, text)
 end
 
 local function define_tests()
+
+    describe("Attention intents during quick reopen", function()
+        for _, loss in ipairs({ "none", "disconnected", "config_off" }) do
+            it("rebinds queued authenticated intents after the refused child with " .. loss, function()
+                local actor = security.actor()
+                local sid, context_id = create_session_fixture(actor, "Queued Attention")
+                local hub, conn = "handover-hub", "handover-conn"
+                local old_get = message_repo.get_by_request_id
+                local spawned = 0
+                local groups = {}
+                for _, group in ipairs({ "reads", "ui_actions", "visual_capture", "context_control" }) do
+                    groups[group] = { available = true }
+                end
+                local function command(value)
+                    return { topic = consts.PLUGIN_TOPICS.COMMAND, sender = hub, data = {
+                        session_id = sid, conn_pid = conn, request_id = "declaration-" .. value.revision,
+                        data = { command = "attention_availability", availability = value },
+                    } }
+                end
+                local function message(id)
+                    return { topic = consts.PLUGIN_TOPICS.MESSAGE, sender = hub, data = {
+                        session_id = sid, conn_pid = conn, request_id = id, data = { text = id,
+                            runtime_context = { attention = { host_instance_id = "host-1", agent_actions_enabled = true } } },
+                    } }
+                end
+                local function activate(id, sender)
+                    return { topic = "session_attention_activate", sender = sender, data = function(sent)
+                        for _, item in ipairs(sent) do
+                            if item.topic == consts.TOPICS.MESSAGE and item.payload.request_id == id then
+                                return { session_id = sid, message_id = "message-" .. id, request_id = id,
+                                    nonce = id, intent_nonce = item.payload.ui_action_runtime.deferred_action_nonce,
+                                    browser_connection = conn }
+                            end
+                        end
+                        error("queued message was not forwarded: " .. id)
+                    end }
+                end
+                local inputs = {
+                    command({ surface_id = "host-chat-1", revision = 1, groups = groups }),
+                    message("before"),
+                    { event = { kind = process.event.EXIT, from = "refused", result = {
+                        value = { status = "refused", error = "name already registered" } } } },
+                    message("during"),
+                }
+                if loss == "disconnected" then
+                    inputs[#inputs + 1] = { event = { kind = process.event.EXIT, from = conn } }
+                elseif loss == "config_off" then
+                    local off = {}
+                    for group in pairs(groups) do off[group] = { available = false, reason = "config_off" } end
+                    inputs[#inputs + 1] = command({ surface_id = "host-chat-1", revision = 2, groups = off })
+                end
+                inputs[#inputs + 1] = { event = { kind = process.event.EXIT, from = "holder" } }
+                inputs[#inputs + 1] = { topic = consts.TOPICS.SESSION_OPENED,
+                    data = { session_id = sid, from_pid = "replacement" } }
+                inputs[#inputs + 1] = activate("before", "refused")
+                inputs[#inputs + 1] = activate("before", "holder")
+                inputs[#inputs + 1] = activate("before", "replacement")
+                inputs[#inputs + 1] = activate("during", "replacement")
+                mock("process.registry", { register = function() return true end,
+                    lookup = function(name) if name == "session." .. sid then return "holder" end end })
+                mock("process.monitor", function() return true end)
+                mock("process.unmonitor", function() return true end)
+                message_repo.get_by_request_id = function(id, request)
+                    return { type = "user", session_id = id, message_id = "message-" .. request, request_id = request }
+                end
+                local ok, run = pcall(run_plugin_lifecycle, actor, sid, hub, inputs,
+                    { status = "shutdown", intentional_exit = true }, {
+                        session_pid = "replacement", confirm_start = false,
+                        pid_for = function() spawned = spawned + 1; return spawned == 1 and "refused" or "replacement" end,
+                    })
+                message_repo.get_by_request_id = old_get
+                restore_mock("process.unmonitor"); restore_mock("process.monitor"); restore_mock("process.registry")
+                cleanup_session_fixture(sid, context_id)
+                test.is_true(ok, tostring(run)); test.is_nil(run.error)
+                test.eq(spawned, 2)
+                local activated = 0
+                for _, item in ipairs(run.sent) do
+                    if item.topic == "session_attention_activated" then
+                        activated = activated + 1
+                        test.eq(item.pid, "replacement", "late activation from either old process is ignored")
+                        local snapshot = item.payload.runtime.attention_snapshot
+                        test.eq(snapshot.conn_pid, conn)
+                        test.eq(snapshot.groups.reads.available, loss == "none")
+                        if loss ~= "none" then test.eq(snapshot.groups.reads.reason, loss) end
+                    end
+                end
+                test.eq(activated, 2, "both queued requests retain their authenticated intent")
+            end)
+        end
+    end)
 
     describe("reported disconnect regression", function()
         it("exits an empty plugin on shutdown instead of retaining its tickers", function()

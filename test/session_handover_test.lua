@@ -119,6 +119,74 @@ local function define_tests()
             -- The start waited for the holder before it failed.
             test.is_true(waited_ms >= 300, 'failed after ' .. tostring(waited_ms) .. ' ms, before the 300 ms wait')
         end)
+
+        -- Each case queues one message: a second message for the same session
+        -- would join the first one's running turn as steering, and a steering
+        -- input does not start a turn of its own.
+        for _, case in ipairs({
+            { queued = 'before', loss = 'none' }, { queued = 'before', loss = 'config_off' },
+            { queued = 'during', loss = 'none' }, { queued = 'during', loss = 'config_off' },
+        }) do
+            local queued, loss = case.queued, case.loss
+            it('activates a message queued ' .. queued .. ' the wait with ' .. loss, function()
+                local previous = start_plugin({ shutdown_grace = QUICK_GRACE })
+                test.eq(open(previous, 'first-open').topic, consts.TOPICS.SESSION_OPENED)
+                local current = start_plugin({ shutdown_grace = QUICK_GRACE, attention = true })
+                assert(process.send(current, consts.PLUGIN_TOPICS.OPEN,
+                    { session_id = session_id, conn_pid = process.pid(), request_id = 'reopen' }))
+                local child = receive(function(topic) return topic == 'handover:child_ready' end,
+                    EVENT_DEADLINE, 'refused child ready').data.pid
+                local groups = {}
+                for _, group in ipairs({ 'reads', 'ui_actions', 'visual_capture', 'context_control' }) do
+                    groups[group] = { available = true }
+                end
+                local function declaration(revision)
+                    return { surface_id = 'host-chat-1', revision = revision, groups = groups }
+                end
+                local function send_message(id)
+                    assert(process.send(current, consts.PLUGIN_TOPICS.MESSAGE, {
+                        session_id = session_id, conn_pid = process.pid(), request_id = id,
+                        data = { text = id, runtime_context = { attention = {
+                            host_instance_id = 'host-1', agent_actions_enabled = true, availability = declaration(1),
+                        } } },
+                    }))
+                end
+                local function barrier(id, revision)
+                    assert(process.send(current, consts.PLUGIN_TOPICS.COMMAND, {
+                        session_id = session_id, conn_pid = process.pid(), request_id = id,
+                        data = { command = 'attention_availability', availability = declaration(revision) },
+                    }))
+                    local reply = receive(function(_, data) return type(data) == 'table' and data.request_id == id end,
+                        EVENT_DEADLINE, 'declaration barrier').data
+                    test.is_true(reply.success)
+                end
+                if queued == 'before' then
+                    send_message(queued)
+                    barrier('queued-before', 2)
+                end
+                assert(process.send(child, 'handover:start', {}))
+                receive(function(topic) return topic == 'handover:waiting' end, EVENT_DEADLINE, 'handover wait')
+                if queued == 'during' then send_message(queued) end
+                -- The declaration changes after the message was queued; the
+                -- replacement must activate it with the latest one.
+                if loss == 'config_off' then
+                    for group in pairs(groups) do groups[group] = { available = false, reason = 'config_off' } end
+                end
+                barrier('queued-during', 3)
+                assert(process.send(previous, consts.PLUGIN_TOPICS.SHUTDOWN, {}))
+                local replacement = receive(function(topic) return topic == 'handover:child_ready' end,
+                    EVENT_DEADLINE, 'replacement child ready').data.pid
+                test.is_true(replacement ~= child)
+                assert(process.send(replacement, 'handover:start', {}))
+                local activated = receive(function(topic, data)
+                    return topic == 'handover:activated' and data.request_id == queued
+                end, EVENT_DEADLINE, 'activation of ' .. queued).data
+                test.not_nil(activated.snapshot)
+                test.eq(activated.snapshot.conn_pid, (process.pid()))
+                test.eq(activated.snapshot.groups.reads.available, loss == 'none')
+                if loss ~= 'none' then test.eq(activated.snapshot.groups.reads.reason, loss) end
+            end)
+        end
     end)
 end
 

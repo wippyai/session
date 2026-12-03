@@ -33,6 +33,18 @@ function intents:stage(intent)
     return { deferred_action_nonce = nonce, browser_connection = intent.conn_pid }
 end
 
+-- Only the plugin's queued authenticated request can rebind its staged data.
+-- No active capability or pending UI action moves to the replacement process.
+function intents:rebind(session_id, request_id, runtime, session_pid)
+    local record = type(runtime) == 'table' and self.pending[runtime.deferred_action_nonce]
+    if not record or record.expires_at <= self.now() then return false end
+    local intent = record.value
+    if intent.session_id ~= session_id or intent.request_id ~= request_id
+        or intent.conn_pid ~= runtime.browser_connection or not session_pid then return false end
+    intent.session_pid = session_pid
+    return true
+end
+
 function intents:activate(sender, accepted, request)
     if type(accepted) ~= 'table' or accepted.type ~= 'user'
         or accepted.session_id ~= request.session_id or accepted.message_id ~= request.message_id
