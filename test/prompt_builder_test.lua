@@ -1909,9 +1909,13 @@ local function define_tests()
                 local file = prepared_file(data)
                 file.delivery = "tool_result"
                 local checkpoint_prefix, messages = {}, {}
+                local first_result = ""
                 for i = 1, 4 do
                     local rows = i <= 2 and checkpoint_prefix or messages
                     local result = json.encode({ status = "prepared", prepared_file = file, sequence = i })
+                    if i == 1 then
+                        first_result = result
+                    end
                     if i > 1 then
                         table.insert(rows, {
                             type = consts.MSG_TYPE.ASSISTANT,
@@ -1932,7 +1936,7 @@ local function define_tests()
                 test.eq(#reads, 3)
                 test.eq(#replay, 7)
                 test.eq(replay[1].role, "function_result")
-                test.eq(replay[1].content[1].text, checkpoint_prefix[1].metadata.result)
+                test.eq(replay[1].content[1].text, first_result)
                 for i = 2, 4 do
                     local result_index = 2 * i - 2
                     test.eq(replay[result_index].role, "function_result")
