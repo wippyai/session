@@ -173,6 +173,8 @@ local function mock_ctx(agent: any, config_overrides: any?): (any, any)
         },
         upstream = {
             response_beginning = function() end,
+            flush_response = function() return true end,
+            discard_response = function() end,
             send_message_update = function(_self, id, event_type, payload)
                 table.insert(captured.message_updates, { id = id, type = event_type, payload = payload })
             end,
@@ -232,6 +234,67 @@ local function round(report: any, args: any?): any
 end
 
 local function define_tests()
+
+    describe("Private-only model steps", function()
+        local original_new = tool_caller.new
+        before_all(function() wait_for_boot.run() end)
+        after_each(function() tool_caller.new = original_new end)
+
+        for _, case in ipairs({
+            { name = "marks an empty step with only private calls", private = true, marked = true },
+            { name = "keeps an empty step with a public call", private = false },
+            { name = "keeps an empty step with mixed calls", private = true, mixed = true },
+            { name = "keeps an empty step with delegation", private = true, delegation = true },
+            { name = "keeps text from a step with private calls", private = true, text = "answer" },
+            { name = "keeps visible thinking from a step with private calls", private = true, thinking = true },
+            { name = "keeps visible streamed output from a step with private calls", private = true, stream = true },
+        }) do
+            it("FR-007 " .. case.name, function()
+                local agent = fake_agent(nil)
+                local ctx, captured = mock_ctx(agent, { delegation_func_id = "app:delegate" })
+                local response = { visible = false }
+                ctx.upstream.response_beginning = function() return response end
+                if case.stream then ctx.stream_target = { reply_to = process.pid(), topic = "b15:visible" } end
+                agent.step = function(_, _, options)
+                    -- The upstream thinking test verifies that publishing the
+                    -- update makes this deferred response visible.
+                    if case.thinking then response.visible = true end
+                    if case.stream then
+                        assert(process.send(options.stream_target.reply_to, options.stream_target.topic,
+                            { type = "chunk", content = "visible" }))
+                    end
+                    local calls = { { id = "one", name = "one", arguments = "{}", registry_id = "app:one" } }
+                    if case.mixed or case.delegation then
+                        calls[2] = { id = "two", name = "two", arguments = "{}",
+                            registry_id = case.delegation and "app:delegate" or "app:two" }
+                    end
+                    return { result = case.text or "", tool_calls = calls, metadata = { private_step = true } }
+                end
+                tool_caller.new = function()
+                    return {
+                        set_tool_wrappers = function() end, set_wrapper_context = function() end,
+                        validate = function(_, calls)
+                            local out = {}
+                            for _, call in ipairs(calls) do
+                                out[call.id] = { valid = true, registry_id = call.registry_id,
+                                    meta = { private = call.id == "one" and case.private or false } }
+                            end
+                            return out
+                        end,
+                    }
+                end
+                local discarded = 0
+                ctx.upstream.discard_response = function() discarded = discarded + 1 end
+                local step, err = user_step(ctx)
+                test.is_nil(err)
+                test.not_nil(step)
+                local row = stored_of_type(captured, consts.MSG_TYPE.ASSISTANT)[1]
+                test.eq(row.metadata.private_step, case.marked)
+                test.eq(discarded, case.marked and 1 or 0)
+                test.eq(#captured.response_batches[1].calls, (case.mixed or case.delegation) and 2 or 1)
+            end)
+        end
+    end)
 
     describe("Private tools at the model boundary", function()
         local saved

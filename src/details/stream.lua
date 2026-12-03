@@ -14,15 +14,24 @@ function stream.project(chunk: any): any
     return nil
 end
 
-function stream.open(target: any, id: string): (any, any, string?)
+function stream.open(target: any, id: string, before_visible: any?): (any, any, string?)
     if not target then return nil, function() end, nil end
     local topic = "session.details.stream." .. id
     local input, err = process.listen(topic)
     if not input then return nil, nil, tostring(err) end
     local stop, done = channel.new(1), channel.new(1)
+    local visible = false
     local function forward(chunk)
         local public = stream.project(chunk)
-        if public then process.send(target.reply_to, target.topic or "llm_response", public) end
+        if not public then return end
+        if public.type == "chunk" and public.content == "" then return end
+        -- A completion marker without content reveals a hidden model step.
+        if public.type == "done" and not visible then return end
+        if not visible then
+            if before_visible and before_visible() == false then return end
+            visible = true
+        end
+        process.send(target.reply_to, target.topic or "llm_response", public)
     end
     coroutine.spawn(function()
         while true do

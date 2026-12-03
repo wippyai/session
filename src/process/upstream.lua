@@ -17,6 +17,8 @@ function session_upstream.new(session_id, conn_pid, parent_pid)
     self.session_id = session_id
     self.conn_pid = conn_pid
     self.parent_pid = parent_pid
+    -- Response starts held until the step shows visible output (FR-007).
+    self.pending_responses = {}
     return self
 end
 
@@ -109,12 +111,39 @@ end
 -- MESSAGE-LEVEL UPDATES --
 
 -- Announce new assistant response beginning
-function session_upstream:response_beginning(response_id, message_id)
-    self:send_message_update(response_id, consts.UPSTREAM_TYPES.RESPONSE_STARTED, {
+function session_upstream:response_beginning(response_id, message_id, options)
+    -- Only one model step generates at a time. Drop any unannounced earlier
+    -- step, including one that exited before its normal cleanup.
+    self.pending_responses = {}
+    if options and options.defer then
+        local response = { message_id = message_id, visible = false }
+        self.pending_responses[response_id] = response
+        return response
+    end
+    return self:send_message_update(response_id, consts.UPSTREAM_TYPES.RESPONSE_STARTED, {
         response_id = response_id,
         message_id = message_id,
         timestamp = os.time()
     })
+end
+
+function session_upstream:flush_response(response_id)
+    local response = self.pending_responses and self.pending_responses[response_id]
+    if not response then return true end
+    local sent, err = self:send_message_update(response_id, consts.UPSTREAM_TYPES.RESPONSE_STARTED, {
+        response_id = response_id,
+        message_id = response.message_id,
+        timestamp = os.time()
+    })
+    if sent then
+        response.visible = true
+        self.pending_responses[response_id] = nil
+    end
+    return sent, err
+end
+
+function session_upstream:discard_response(response_id)
+    if self.pending_responses then self.pending_responses[response_id] = nil end
 end
 
 -- Confirm message reception
@@ -193,6 +222,12 @@ end
 
 -- Send message-level update
 function session_upstream:send_message_update(message_id, type, payload)
+    local response_id = payload and payload.response_id or message_id
+    if type == consts.UPSTREAM_TYPES.INVALIDATE and self.pending_responses
+        and self.pending_responses[response_id] then
+        self:discard_response(response_id)
+        return true
+    end
     if type == consts.UPSTREAM_TYPES.FUNCTION_CALL or type == consts.UPSTREAM_TYPES.FUNCTION_SUCCESS
         or type == consts.UPSTREAM_TYPES.FUNCTION_ERROR then
         local row = message_repo.get(payload and payload.message_id)
@@ -218,6 +253,11 @@ function session_upstream:send_message_update(message_id, type, payload)
         if not public or not public.metadata.approval then return nil, "Approval projection unavailable" end
         if payload.approval and payload.approval.call_id == nil then public.metadata.approval.call_id = nil end
         payload.approval = public.metadata.approval
+    end
+    if type == consts.UPSTREAM_TYPES.CONTENT or type == "thinking"
+        or type == consts.UPSTREAM_TYPES.FUNCTION_CALL then
+        local sent, err = self:flush_response(response_id)
+        if not sent then return nil, err end
     end
     local topic = self:get_message_topic(message_id)
     local message = { type = type, session_id = self.session_id }

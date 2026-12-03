@@ -628,6 +628,27 @@ entries:
     imports:
       consts: wippy.session:consts
 
+  - name: private_step_tool
+    kind: function.lua
+    meta:
+      type: tool
+      private: true
+      input_schema: '{"type":"object","properties":{"n":{"type":"integer"}},"additionalProperties":false}'
+    source: file://approval_fixtures.lua
+    method: tool
+    modules: [ctx, store, time, sql]
+    imports:
+      consts: wippy.session:consts
+
+  - name: private_step_agent
+    kind: registry.entry
+    meta:
+      type: agent.gen1
+      name: Private step fixture
+    model: gpt-4o
+    prompt: Test only.
+    tools: [app.runtime:private_step_tool]
+
   - name: approval_agent
     kind: registry.entry
     meta:

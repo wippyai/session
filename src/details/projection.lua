@@ -50,6 +50,7 @@ end
 -- private, that part is the whole answer, so rows that share a tool look it
 -- up once per request. Dispatch never passes a memo and reads fresh metadata.
 function projection.private(row: any, meta: any, memo: any?): boolean
+    if row.type == "assistant" then return meta.private_step == true end
     if row.type ~= "private_function" and row.type ~= "function" and row.type ~= "delegation" then return false end
     local id = meta.registry_id
     local cacheable = memo ~= nil and row.type == "function" and meta.private ~= true and type(id) == "string"

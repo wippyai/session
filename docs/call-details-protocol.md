@@ -19,6 +19,18 @@ Event fixtures are complete event payloads. Capabilities and session-read
 fixtures include their REST envelope. Nulls required below must be explicit;
 optional existing fields can be absent. Clients ignore unknown future fields.
 
+A model step with only private calls and no visible text or thinking has
+`metadata.private_step = true` on its stored assistant row. History and live
+row projections omit that row, including its date. The stored step remains
+available to the model and checkpoints. Session holds `response_started`
+until the first visible content or thinking update, or a public call or
+delegation event, and sends it before that output with the flush-time
+timestamp. A step with no visible output discards the held start and sends
+no stream completion marker. Such a step, and a private call row, does not
+move the session's `last_message_date`. Empty assistant rows for public calls
+remain visible. Steps stored before this release have no marker and keep
+their empty rows.
+
 ## 1. Settings
 
 Set these once on the Session dependency. The Host reads them from

@@ -153,6 +153,96 @@ local function define_tests()
             fx.cleanup()
         end)
 
+        it("FR-007 drops marked assistant rows from history, live projection and latest-message summaries", function()
+            local hidden = { message_id = "private-step", type = "assistant", data = "",
+                date = "2026-12-03T10:00:00Z", metadata_json = '{"private_step":true,"model":"private-model"}' }
+            local public = { message_id = "public-step", type = "assistant", data = "", metadata = {} }
+            test.is_false(projection.visible(hidden))
+            test.is_nil(projection.row(hidden, {}))
+            test.is_nil(projection.event("content", hidden, {}))
+            local rows = projection.rows({ public, hidden }, {})
+            test.eq(#rows, 1)
+            test.eq(rows[1].message_id, "public-step", "empty public call steps remain")
+            local latest, count, err = projection.history_summary({ list_by_session = function()
+                return { messages = { public, hidden }, has_more = false }
+            end }, "s1", {})
+            test.is_nil(err)
+            test.eq(count, 1)
+            test.eq(latest.message_id, "public-step")
+            test.eq(hidden.metadata_json, '{"private_step":true,"model":"private-model"}', "storage stays intact")
+        end)
+
+        it("FR-007 flushes a deferred start before a public call or delegation and never for a private call", function()
+            local ctx = fx.new_ctx({ protected = false })
+            local op = fx.round(ctx, {
+                { id = "private", registry_id = fx.PRIVATE, type = consts.MSG_TYPE.PRIVATE_FUNCTION },
+                { id = "public", registry_id = fx.PLAIN },
+                { id = "delegate", registry_id = fx.DELEGATE, type = consts.MSG_TYPE.DELEGATION },
+            })
+            local sender = upstream.new(ctx.session_id)
+            local events = {}
+            sender._send_message = function(_, topic, data) events[#events + 1] = { topic = topic, data = data }; return true end
+            sender:response_beginning("response", "user", { defer = true })
+            sender:send_message_update("private", "function_call", {
+                response_id = "response", message_id = op.call_message_ids.private })
+            test.eq(#events, 0)
+            sender:send_message_update("public", "function_call", {
+                response_id = "response", message_id = op.call_message_ids.public })
+            test.eq(#events, 2)
+            test.eq(events[1].data.type, "response_started")
+            test.eq(events[1].topic, sender:get_message_topic("response"))
+            test.eq(events[2].data.type, "function_call")
+            test.eq(events[2].topic, sender:get_message_topic("public"))
+            sender:response_beginning("delegation-response", "user", { defer = true })
+            sender:send_message_update("delegate", "function_call", {
+                response_id = "delegation-response", message_id = op.call_message_ids.delegate })
+            test.eq(events[3].data.type, "response_started")
+            test.eq(events[4].data.type, "function_call")
+        end)
+
+        it("FR-007 sends no stream completion or empty chunk for a private-only step", function()
+            local topic = "b15.stream." .. uuid.v7()
+            local received = assert(process.listen(topic))
+            local flushed = 0
+            local target, close = stream.open({ reply_to = process.pid(), topic = topic }, uuid.v7(), function()
+                flushed = flushed + 1
+            end)
+            for _, chunk in ipairs({ { type = "tool_call", arguments = "SECRET" },
+                { type = "thinking", text = "SECRET" }, { type = "chunk", content = "" }, { type = "done" } }) do
+                assert(process.send(target.reply_to, target.topic, chunk))
+            end
+            close()
+            local next_chunk = channel.select({ received:case_receive(), default = true })
+            process.unlisten(received)
+            test.is_true(next_chunk.default)
+            test.eq(flushed, 0)
+        end)
+
+        it("FR-007 flushes response_started before streamed content on the response topic", function()
+            local topic = "b15.order." .. uuid.v7()
+            local received = assert(process.listen(topic))
+            local sender = upstream.new("s1")
+            sender._send_message = function(_, _, value) return process.send(process.pid(), topic, value) end
+            sender:response_beginning("response", "user", { defer = true })
+            local target, close = stream.open({ reply_to = process.pid(), topic = topic }, uuid.v7(), function()
+                sender:flush_response("response")
+            end)
+            assert(process.send(target.reply_to, target.topic, { type = "chunk", content = "answer" }))
+            assert(process.send(target.reply_to, target.topic, { type = "done" }))
+            close()
+            local events = {}
+            while true do
+                local next_event = channel.select({ received:case_receive(), default = true })
+                if next_event.default then break end
+                events[#events + 1] = next_event.value
+            end
+            process.unlisten(received)
+            test.eq(#events, 3)
+            test.eq(events[1].type, "response_started")
+            test.eq(events[2].content, "answer")
+            test.eq(events[3].type, "done")
+        end)
+
         for name in pairs(fixtures) do
             local stem = name:gsub("%.json$", "")
             if stem:sub(1, 5) == "call_" then
@@ -662,11 +752,13 @@ local function define_tests()
             test.is_true(#built.cut > 0)
         end)
 
-        it("filters the real history HTTP boundary and disables caching", function()
+        it("FR-007 filters private calls and marked steps at the history HTTP boundary and disables caching", function()
             local old_http, old_security, old_sessions, old_messages =
                 session_messages._http, session_messages._security, session_messages._session_repo, session_messages._message_repo
             local row, config = stored("call_success_full_masked", fixture("call_success_full_masked"))
             local private = { type = "private_function", message_id = "private", data = "SECRET", metadata = {} }
+            local private_step = { type = "assistant", message_id = "private-step", data = "",
+                metadata = { private_step = true } }
             local body: any = nil
             local headers = {}
             session_messages._http = {
@@ -680,7 +772,7 @@ local function define_tests()
             session_messages._security = { actor = function() return { id = function() return "owner" end } end }
             session_messages._session_repo = { get = function() return { user_id = "owner", config = config } end }
             session_messages._message_repo = {
-                list_by_session = function() return { messages = { row, private }, has_more = false } end,
+                list_by_session = function() return { messages = { row, private, private_step }, has_more = false } end,
                 list_pending_inputs = function() return {} end,
             }
             local ok, err = pcall(session_messages.handler)
@@ -712,7 +804,7 @@ local function define_tests()
             equal(session, wanted)
         end)
 
-        it("projects persisted function events and latest_message at their public boundaries", function()
+        it("FR-007 filters private calls and marked steps from persisted events and latest_message", function()
             local session_id, context_id = uuid.v7(), uuid.v7()
             local actor = assert(security.actor())
             local contexts = require("context_repo")
@@ -725,6 +817,7 @@ local function define_tests()
             local private_id = uuid.v7()
             assert(message_repo.create(private_id, session_id, "private_function", "SECRET-PRIVATE",
                 { call_id = "private-call", function_name = "private_peer" }))
+            assert(message_repo.create(uuid.v7(), session_id, "assistant", "", { private_step = true }))
             local sender = upstream.new(session_id)
             local sent = {}
             sender._send_message = function(_, _, value) sent[#sent + 1] = value; return true end

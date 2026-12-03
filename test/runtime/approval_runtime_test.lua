@@ -540,6 +540,73 @@ local function define_wait_tests()
         before_all(function() wait_for_boot.run() end)
         after_each(function() cleanup() end)
 
+        it("FR-007 a real private-only step then an answer sends one response_started and no empty history row", function()
+            local owner = new_user()
+            local session_id = new_session(owner, {
+                { calls = { { id = "private-step-call", tool = "private_step_tool", n = 1 } } },
+                { content = "The answer." },
+            })
+            assert(session_repo.update_session_meta(session_id, { config = { agent_id = "app.runtime:private_step_agent" } }))
+            local handle = direct(session_id, owner, nil, true)
+            local since = mark()
+            local request_id = handle:message("Answer after the private step.")
+            turn_end(session_id, 2, since)
+            drain()
+            test.eq(model_calls(session_id), 2)
+            test.eq(launch_count(session_id), 1, "the private tool really ran")
+            local receipt = await(function(_, data)
+                return is_type(data, TYPES.RECEIVED) and data.session_id == session_id and data.request_id == request_id
+            end, "user message receipt", since)
+            local starts, answer_index, start_index = 0, nil, nil
+            for index = since + 1, #log do
+                local data = log[index].data
+                if type(data) == "table" and data.session_id == session_id then
+                    if data.type == TYPES.RESPONSE_STARTED then
+                        starts = starts + 1
+                        start_index = index
+                        test.eq(data.message_id, receipt.message_id)
+                    elseif data.type == TYPES.CONTENT and data.content == "The answer." then answer_index = index end
+                    test.is_false(data.call_id == "private-step-call")
+                end
+            end
+            test.eq(starts, 1)
+            test.not_nil(answer_index)
+            test.is_true(start_index < answer_index)
+            local raw = assert(message_repo.list_by_session(session_id))
+            local marked = 0
+            for _, row in ipairs(raw.messages) do
+                if row.type == "assistant" and row.data == "" then
+                    test.is_true(row.metadata.private_step)
+                    marked = marked + 1
+                end
+            end
+            test.eq(marked, 1, "the step stays stored for model replay")
+            local history = require("session_messages")
+            local old_http, old_security = history._http, history._security
+            local body
+            history._http = {
+                -- Like a real request, an absent parameter is a nil value, not no value.
+                request = function() return { query = function(_, key) if key == "session_id" then return session_id end return nil end } end,
+                response = function() return {
+                    set_header = function() end, set_status = function() end, set_content_type = function() end,
+                    write_json = function(_, value) body = value end,
+                } end,
+            }
+            history._security = { actor = function() return { id = function() return owner end } end }
+            local ok, err = pcall(history.handler)
+            history._http, history._security = old_http, old_security
+            assert(ok, err)
+            test.is_true(body.success)
+            local answers = 0
+            for _, row in ipairs(body.messages) do
+                test.is_false(row.type == "assistant" and row.data == "")
+                if row.type == "assistant" and row.data == "The answer." then answers = answers + 1 end
+            end
+            test.eq(answers, 1)
+            test.is_nil((json.encode(body):find("private_step_tool", 1, true)))
+            close(handle)
+        end)
+
         it("settles malformed arguments in live events and REST and continues the model turn", function()
             local policy = require("details_policy")
             local history = require("session_messages")

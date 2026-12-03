@@ -136,17 +136,24 @@ function message_repo.create_batch(session_id, rows, batch)
                 type = row.type, data = row.data, metadata = metadata
             }):run_with(dbtx):exec()
             if insert_err then return nil, insert_err end
-            last_date = date
+            -- A private call row or a private-only model step never moves the
+            -- session's date: its time would show a hidden step (FR-007).
+            local hidden = row.type == consts.MSG_TYPE.PRIVATE_FUNCTION
+                or (row.type == consts.MSG_TYPE.ASSISTANT and type(row_metadata) == "table"
+                    and row_metadata.private_step == true)
+            if not hidden then last_date = date end
             dates[row.message_id] = date
         end
 
         if #rows == 0 then return true end
 
-        local update_result, update_err = sql.builder.update("sessions"):set("last_message_date", last_date)
-            :where("session_id = ?", session_id):run_with(dbtx):exec()
-        if update_err then return nil, update_err end
-        if update_result.rows_affected == 0 then
-            return nil, "Session not found"
+        if last_date ~= nil then
+            local update_result, update_err = sql.builder.update("sessions"):set("last_message_date", last_date)
+                :where("session_id = ?", session_id):run_with(dbtx):exec()
+            if update_err then return nil, update_err end
+            if update_result.rows_affected == 0 then
+                return nil, "Session not found"
+            end
         end
         for _, row in ipairs(rows) do
             if row.type == consts.MSG_TYPE.ASSISTANT and row.metadata and row.metadata.behavior_control_state == "pending" then

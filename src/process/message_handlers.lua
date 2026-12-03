@@ -1824,7 +1824,7 @@ function message_handlers.agent_step(ctx, op)
         local note = attention_availability.note(attention_snapshot.groups)
         if note then builder:add_system(note) end
     end
-    ctx.upstream:response_beginning(response_id, op.message_id)
+    local response = ctx.upstream:response_beginning(response_id, op.message_id, { defer = true })
 
     local runtime_options = {
         context_id = ctx.session_id,
@@ -1928,7 +1928,12 @@ function message_handlers.agent_step(ctx, op)
         }
     end
 
-    local filtered_target, close_stream, stream_err = details_stream.open(runtime_options.stream_target, response_id)
+    local visible_stream = false
+    local filtered_target, close_stream, stream_err = details_stream.open(runtime_options.stream_target, response_id, function()
+        local sent = ctx.upstream:flush_response(response_id)
+        visible_stream = sent == true
+        return visible_stream
+    end)
     if stream_err then return nil, stream_err end
     runtime_options.stream_target = filtered_target
     agent = attention_availability.bind(ctx, agent)
@@ -2226,6 +2231,17 @@ function message_handlers.agent_step(ctx, op)
             })
             call_message_types[call.id] = call_type
         end
+        -- Keep the complete step for model replay and checkpoints. Only its
+        -- client projection is hidden, using the same classification as calls.
+        metadata.private_step = nil
+        if output_text == "" and not visible_stream and not (response and response.visible)
+            and not terminal_presentation and #intents > 0 then
+            local private_step = true
+            for _, intent in ipairs(intents) do
+                if intent.type ~= consts.MSG_TYPE.PRIVATE_FUNCTION then private_step = false; break end
+            end
+            if private_step then metadata.private_step = true end
+        end
         -- A protected response stores its approval batch record with the
         -- rows; an unprotected one passes no options.
         local stored_id, call_message_ids, store_err, stored_date, approval_batch = ctx.writer:add_response(
@@ -2235,6 +2251,7 @@ function message_handlers.agent_step(ctx, op)
             return nil, store_err
         end
         assistant_message_id = stored_id
+        if metadata.private_step then ctx.upstream:discard_response(response_id) end
         result.approval = approval_gate.op_binding(ctx, approval_batch)
         commit_inline_artifacts(ctx :: SessionContext, pending_inline_artifacts)
         result.call_message_ids = call_message_ids
@@ -2756,6 +2773,7 @@ function message_handlers.process_tools(ctx, op)
             and not tool_meta.private(op.call_message_types and op.call_message_types[call_id],
                 tool_call.registry_id, tool_call.meta) then
             ctx.upstream:send_message_update(call_id, consts.UPSTREAM_TYPES.FUNCTION_CALL, {
+                response_id = op.response_id,
                 message_id = op.call_message_ids[call_id],
                 function_name = tool_call.name,
                 approval = gated.approvals and gated.approvals[call_id] or nil,
