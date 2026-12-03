@@ -528,6 +528,7 @@ local function validate_result(result)
             byte_size = true,
             sha256 = true,
             scope = true,
+            delivery = true,
         })
         and nonempty(prepared_file.uuid, 160)
         and nonempty(prepared_file.name, 256)
@@ -539,6 +540,8 @@ local function validate_result(result)
         and nonempty(prepared_file.sha256, 71)
         and string.match(prepared_file.sha256, "^sha256:[a-f0-9]+$") ~= nil
         and #prepared_file.sha256 == 71
+        and (prepared_file.delivery == nil or prepared_file.delivery == "composer"
+            or prepared_file.delivery == "tool_result")
         and (prepared_file.scope == "target" or prepared_file.scope == "region" or prepared_file.scope == "viewport")
     if (result.status == "selected" or result.status == "confirmed") and result.selected_target == nil then
         return nil, "selected target is required for terminal status"
@@ -572,6 +575,7 @@ local function validate_result(result)
             byte_size = prepared_file.byte_size,
             sha256 = prepared_file.sha256,
             scope = prepared_file.scope,
+            delivery = prepared_file.delivery,
         } or nil,
         reason = result.reason,
     }, nil
