@@ -743,7 +743,7 @@ local function define_tests()
             test.eq(sends[2].payload.status, "confirmed")
         end)
 
-        local function check_prepared_delivery(delivery)
+        local function check_prepared_delivery(delivery, rejected)
             local validated_file, validated_actor, validated_session
             local broker, sends = harness(nil, {
                 validate_prepared_file = function(prepared_file, actor_id, session_id)
@@ -778,7 +778,7 @@ local function define_tests()
             }
 
             local accepted, err = broker:result("user-hub-pid", "conn-1", "s1", result)
-            if delivery == "unsupported" then
+            if rejected then
                 test.is_false(accepted)
                 test.eq(err, "prepared file is required for terminal status")
                 test.is_nil(validated_file)
@@ -809,9 +809,18 @@ local function define_tests()
             check_prepared_delivery(nil)
         end)
 
-        it("rejects unsupported prepared visual delivery", function()
-            check_prepared_delivery("unsupported")
-        end)
+        for _, case in ipairs({
+            { name = "unsupported string", value = "unsupported" },
+            { name = "empty string", value = "" },
+            { name = "boolean", value = true },
+            { name = "number", value = 1 },
+            { name = "table", value = {} },
+            { name = "mixed case", value = "Tool_Result" },
+        }) do
+            it("rejects prepared visual delivery with " .. case.name, function()
+                check_prepared_delivery(case.value, true)
+            end)
+        end
 
         it("returns one terminal error when prepared visual integrity validation fails", function()
             local broker, sends = harness(nil, {

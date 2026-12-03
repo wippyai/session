@@ -1777,6 +1777,9 @@ local function define_tests()
                 test.eq(built[1].content[2].source.type, "base64")
             end)
 
+            local png_header = "\137PNG\r\n\026\n"
+            local webp_header = "RIFF\004\000\000\000WEBP"
+
             local function capture_message(message_id, result)
                 return {
                     type = consts.MSG_TYPE.FUNCTION,
@@ -1791,11 +1794,16 @@ local function define_tests()
                 }
             end
 
-            local function build_capture_history(messages)
+            local function build_capture_history(messages, checkpoint_prefix)
                 local builder, err = prompt_builder.build(messages, {},
-                    { user_id = "actor-visual", session_id = "session-visual" }, { cache_markers = false })
+                    { user_id = "actor-visual", session_id = "session-visual" }, { cache_markers = false }, checkpoint_prefix)
                 test.is_nil(err)
                 return builder:get_messages()
+            end
+
+            local function capture_payload(file, sequence)
+                file.delivery = "tool_result"
+                return { status = "prepared", prepared_file = file, sequence = sequence }
             end
 
             local function replay_prepared_visual(file, encode_result)
@@ -1807,7 +1815,7 @@ local function define_tests()
             end
 
             it("replays the verified capture as a user image after the tool result", function()
-                local data = "authorized-visual-bytes"
+                local data = png_header
                 install_visual_mocks(data)
                 local attachment_builder = assert(prompt_builder.build(
                     { visual_message(data) }, {}, { session_id = "session-visual" }))
@@ -1829,7 +1837,7 @@ local function define_tests()
             end)
 
             it("keeps composer and legacy captures as text without reading the upload", function()
-                local data = "authorized-visual-bytes"
+                local data = png_header
                 local reads = install_visual_mocks(data)
                 local file = prepared_file(data)
                 local built = replay_prepared_visual(file)
@@ -1841,7 +1849,7 @@ local function define_tests()
             end)
 
             it("keeps the original result text when the upload hash check fails", function()
-                local data = "authorized-visual-bytes"
+                local data = png_header
                 local reads = install_visual_mocks(data)
                 local file = prepared_file(data, { sha256 = "sha256:" .. string.rep("0", 64) })
                 file.delivery = "tool_result"
@@ -1860,12 +1868,12 @@ local function define_tests()
             end
 
             it("keeps malformed capture JSON as text", function()
-                local reads = install_visual_mocks("authorized-visual-bytes")
+                local reads = install_visual_mocks(png_header)
                 assert_capture_text_only('{"status":"prepared",', reads)
             end)
 
             it("keeps an incomplete prepared file as text", function()
-                local data = "authorized-visual-bytes"
+                local data = png_header
                 local reads = install_visual_mocks(data)
                 local file = prepared_file(data)
                 file.delivery = "tool_result"
@@ -1879,7 +1887,7 @@ local function define_tests()
                 { name = "has expired", user_id = "actor-visual", session_id = "session-visual", expires_at = 1 },
             }) do
                 it("keeps capture text when the upload " .. case.name, function()
-                    local data = "authorized-visual-bytes"
+                    local data = png_header
                     local reads = install_visual_mocks(data, {
                         upload = {
                             user_id = case.user_id,
@@ -1895,25 +1903,26 @@ local function define_tests()
                 end)
             end
 
-            it("reads and replays images for only the three newest eligible captures", function()
-                local data = "authorized-visual-bytes"
+            it("replays the newest three captures across history and checkpoint in chronological order", function()
+                local data = png_header
                 local reads = install_visual_mocks(data)
                 local file = prepared_file(data)
                 file.delivery = "tool_result"
-                local messages = {}
+                local checkpoint_prefix, messages = {}, {}
                 for i = 1, 4 do
+                    local rows = i <= 2 and checkpoint_prefix or messages
                     local result = json.encode({ status = "prepared", prepared_file = file, sequence = i })
                     if i > 1 then
-                        table.insert(messages, {
+                        table.insert(rows, {
                             type = consts.MSG_TYPE.ASSISTANT,
                             message_id = "capture-turn-" .. i,
                             data = "Capturing the view.",
                         })
                     end
-                    table.insert(messages, capture_message("capture-call-" .. i, result))
+                    table.insert(rows, capture_message("capture-call-" .. i, result))
                 end
 
-                local built = build_capture_history(messages)
+                local built = build_capture_history(messages, checkpoint_prefix)
                 local replay = {}
                 for _, message in ipairs(built) do
                     if message.role == "function_result" or message.role == "user" then
@@ -1923,7 +1932,7 @@ local function define_tests()
                 test.eq(#reads, 3)
                 test.eq(#replay, 7)
                 test.eq(replay[1].role, "function_result")
-                test.eq(replay[1].content[1].text, messages[1].metadata.result)
+                test.eq(replay[1].content[1].text, checkpoint_prefix[1].metadata.result)
                 for i = 2, 4 do
                     local result_index = 2 * i - 2
                     test.eq(replay[result_index].role, "function_result")
@@ -1932,6 +1941,106 @@ local function define_tests()
                     test.eq(replay[result_index + 1].content[1].type, "image")
                 end
             end)
+
+            for _, case in ipairs({
+                { field = "status", value = consts.FUNC_STATUS.ERROR },
+                { field = "registry_id", value = "wippy.agent.tools:another_tool" },
+                { field = "stale", value = true },
+            }) do
+                it("keeps filtered captures as text for " .. case.field, function()
+                    local reads = install_visual_mocks(png_header)
+                    local result = json.encode(capture_payload(prepared_file(png_header)))
+                    local message = capture_message("capture-call", result)
+                    message.metadata[case.field] = case.value
+                    local built = build_capture_history({ message })
+
+                    test.eq(#reads, 0)
+                    test.eq(#built, 2)
+                    test.eq(built[2].role, "function_result")
+                    if case.field == "stale" then
+                        test.is_true(built[2].content[1].text:find("STALE INFO:", 1, true) == 1)
+                    else
+                        test.eq(built[2].content[1].text, result)
+                    end
+                end)
+            end
+
+            for _, message_type in ipairs({ consts.MSG_TYPE.PRIVATE_FUNCTION, consts.MSG_TYPE.DELEGATION }) do
+                it("replays a successful capture for " .. message_type, function()
+                    local reads = install_visual_mocks(png_header)
+                    local message = capture_message("capture-call", capture_payload(prepared_file(png_header)))
+                    message.type = message_type
+                    local built = build_capture_history({ message })
+
+                    test.eq(#reads, 1)
+                    test.eq(built[2].role, "function_result")
+                    test.eq(built[3].content[1].type, "image")
+                end)
+            end
+
+            it("replays a WebP capture from an unbound upload owned by the session user", function()
+                local reads = install_visual_mocks(webp_header, {
+                    upload = { user_id = "actor-visual", mime_type = "image/webp", size = #webp_header },
+                    info = {
+                        content_type = "image/webp", size = #webp_header,
+                        storage_id = "app:uploads", storage_path = "visual/upload-visual.png",
+                    },
+                })
+                local file = prepared_file(webp_header, { mime_type = "image/webp", name = "attention-target.webp" })
+                file.delivery = "tool_result"
+                local built = replay_prepared_visual(file)
+
+                test.eq(#reads, 1)
+                test.eq(built[3].content[1].type, "image")
+                test.eq(built[3].content[1].source.mime_type, "image/webp")
+            end)
+
+            it("keeps a capture as text when its bytes do not match its MIME type", function()
+                local reads = install_visual_mocks(webp_header)
+                local file = prepared_file(webp_header)
+                file.delivery = "tool_result"
+                local built, _, stored_result = replay_prepared_visual(file, true)
+
+                test.eq(#reads, 1)
+                test.eq(#built, 2)
+                test.eq(built[2].content[1].text, stored_result)
+            end)
+
+            for _, case in ipairs({
+                { name = "fills the replay limit after a bad hash", count = 5, reads = 4, images = 3 },
+                { name = "caps attempts when every hash fails", count = 7, reads = 6, images = 0 },
+            }) do
+                it(case.name, function()
+                    local reads = install_visual_mocks(png_header)
+                    local valid = prepared_file(png_header)
+                    local bad_hash = prepared_file(png_header, { sha256 = "sha256:" .. string.rep("0", 64) })
+                    local messages, results = {}, {}
+                    for i = 1, case.count do
+                        local file = (case.images == 0 or i == case.count) and bad_hash or valid
+                        results[i] = json.encode(capture_payload(file, i))
+                        if i > 1 then
+                            table.insert(messages, { type = consts.MSG_TYPE.ASSISTANT, data = "Capturing the view." })
+                        end
+                        table.insert(messages, capture_message("capture-call-" .. i, results[i]))
+                    end
+
+                    local built = build_capture_history(messages)
+                    local image_count, result_count = 0, 0
+                    for _, message in ipairs(built) do
+                        if message.role == "function_result" then
+                            result_count = result_count + 1
+                            test.eq(message.content[1].text, results[result_count])
+                        elseif message.role == "user" then
+                            test.eq(message.content[1].type, "image")
+                            test.is_true(result_count < case.count)
+                            image_count = image_count + 1
+                        end
+                    end
+                    test.eq(result_count, case.count)
+                    test.eq(image_count, case.images)
+                    test.eq(#reads, case.reads)
+                end)
+            end
 
             it("validates prepared visual ownership metadata bytes and hash", function()
                 local data = "authorized-visual-bytes"
