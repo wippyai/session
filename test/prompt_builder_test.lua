@@ -1670,7 +1670,6 @@ local function define_tests()
                 local requested_bytes = {}
                 local contract_context = nil
                 local binding_id = nil
-                local offset = 1
                 prompt_builder._contract = {
                     get = function(contract_id)
                         if contract_id == "wippy.session:file_provider" then
@@ -1684,6 +1683,7 @@ local function define_tests()
                                             test.eq(args.file_uuid, "upload-visual")
                                             return overrides.upload or {
                                                 user_id = "actor-visual",
+                                                session_id = "session-visual",
                                                 mime_type = "image/png",
                                                 size = #data,
                                                 metadata = { filename = "attention-target.png" },
@@ -1726,6 +1726,7 @@ local function define_tests()
                             open = function(_, storage_path, mode)
                                 test.eq(storage_path, "visual/upload-visual.png")
                                 test.eq(mode, "r")
+                                local offset = 1
                                 return {
                                     stat = function()
                                         return { size = overrides.stat_size or #data }
@@ -1809,25 +1810,33 @@ local function define_tests()
                 test.eq(built[1].content[2].source.type, "base64")
             end)
 
+            local function capture_message(message_id, result)
+                return {
+                    type = consts.MSG_TYPE.FUNCTION,
+                    message_id = message_id,
+                    data = "{}",
+                    metadata = {
+                        function_name = "capture_visual",
+                        registry_id = "wippy.agent.tools:ui_action_capture_visual",
+                        status = consts.FUNC_STATUS.SUCCESS,
+                        result = result,
+                    },
+                }
+            end
+
+            local function build_capture_history(messages)
+                local builder, err = prompt_builder.build(messages, {},
+                    { user_id = "actor-visual", session_id = "session-visual" }, { cache_markers = false })
+                test.is_nil(err)
+                return builder:get_messages()
+            end
+
             local function replay_prepared_visual(file, encode_result)
                 local payload = { status = "prepared", prepared_file = file }
                 local stored_result = encode_result and json.encode(payload) or payload
-                local builder, err = prompt_builder.build({
-                    {
-                        type = consts.MSG_TYPE.FUNCTION,
-                        message_id = "capture-call",
-                        data = "{}",
-                        metadata = {
-                            function_name = "capture_visual",
-                            registry_id = "wippy.agent.tools:ui_action_capture_visual",
-                            status = consts.FUNC_STATUS.SUCCESS,
-                            result = stored_result,
-                        },
-                    },
-                }, {}, { user_id = "actor-visual", session_id = "session-visual" }, { cache_markers = false })
-                test.is_nil(err)
+                local built = build_capture_history({ capture_message("capture-call", stored_result) })
                 test.is_nil(payload._images)
-                return builder:get_messages(), payload, stored_result
+                return built, payload, stored_result
             end
 
             it("replays the verified capture as a user image after the tool result", function()
@@ -1875,9 +1884,93 @@ local function define_tests()
                 test.eq(built[2].content[1].text, stored_result)
             end)
 
+            local function assert_capture_text_only(result, reads)
+                local built = build_capture_history({ capture_message("capture-call", result) })
+                test.eq(#built, 2)
+                test.eq(built[2].role, "function_result")
+                test.eq(built[2].content[1].text, result)
+                test.eq(#reads, 0)
+            end
+
+            it("keeps malformed capture JSON as text", function()
+                local reads = install_visual_mocks("authorized-visual-bytes")
+                assert_capture_text_only('{"status":"prepared",', reads)
+            end)
+
+            it("keeps an incomplete prepared file as text", function()
+                local data = "authorized-visual-bytes"
+                local reads = install_visual_mocks(data)
+                local file = prepared_file(data)
+                file.delivery = "tool_result"
+                file.sha256 = nil
+                assert_capture_text_only(json.encode({ status = "prepared", prepared_file = file }), reads)
+            end)
+
+            for _, case in ipairs({
+                { name = "has another owner", user_id = "other-actor", session_id = "session-visual" },
+                { name = "belongs to another session", user_id = "actor-visual", session_id = "other-session" },
+                { name = "has expired", user_id = "actor-visual", session_id = "session-visual", expires_at = 1 },
+            }) do
+                it("keeps capture text when the upload " .. case.name, function()
+                    local data = "authorized-visual-bytes"
+                    local reads = install_visual_mocks(data, {
+                        upload = {
+                            user_id = case.user_id,
+                            session_id = case.session_id,
+                            expires_at = case.expires_at,
+                            mime_type = "image/png",
+                            size = #data,
+                        },
+                    })
+                    local file = prepared_file(data)
+                    file.delivery = "tool_result"
+                    assert_capture_text_only(json.encode({ status = "prepared", prepared_file = file }), reads)
+                end)
+            end
+
+            it("reads and replays images for only the three newest eligible captures", function()
+                local data = "authorized-visual-bytes"
+                local reads = install_visual_mocks(data)
+                local file = prepared_file(data)
+                file.delivery = "tool_result"
+                local messages = {}
+                for i = 1, 4 do
+                    local result = json.encode({ status = "prepared", prepared_file = file, sequence = i })
+                    if i > 1 then
+                        table.insert(messages, {
+                            type = consts.MSG_TYPE.ASSISTANT,
+                            message_id = "capture-turn-" .. i,
+                            data = "Capturing the view.",
+                        })
+                    end
+                    table.insert(messages, capture_message("capture-call-" .. i, result))
+                end
+
+                local built = build_capture_history(messages)
+                local replay = {}
+                for _, message in ipairs(built) do
+                    if message.role == "function_result" or message.role == "user" then
+                        table.insert(replay, message)
+                    end
+                end
+                test.eq(#reads, 3)
+                test.eq(#replay, 7)
+                test.eq(replay[1].role, "function_result")
+                test.eq(replay[1].content[1].text, messages[1].metadata.result)
+                for i = 2, 4 do
+                    local result_index = 2 * i - 2
+                    test.eq(replay[result_index].role, "function_result")
+                    test.eq(json.decode(replay[result_index].content[1].text).sequence, i)
+                    test.eq(replay[result_index + 1].role, "user")
+                    test.eq(replay[result_index + 1].content[1].type, "image")
+                end
+            end)
+
             it("validates prepared visual ownership metadata bytes and hash", function()
                 local data = "authorized-visual-bytes"
-                local requested_bytes = install_visual_mocks(data)
+                local requested_bytes = install_visual_mocks(data, {
+                    upload = { user_id = "actor-visual", mime_type = "image/png", size = #data },
+                })
 
                 local valid, err = prompt_builder.validate_prepared_file(
                     prepared_file(data),
