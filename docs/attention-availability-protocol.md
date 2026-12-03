@@ -106,11 +106,10 @@ or create a native card. It gets an internal unavailable result, not a private
 configuration error. The snapshot rules below apply specifically to Attention.
 
 For a `tool_asks_user` tool outside the Attention map, the Session checks the
-mounted approval surface when it builds the batch, not again immediately before
-launch. The agent's tool caller runs the runtime resolver only for Attention
-tools. If the surface disappears in that window, the tool runs but its own UI
-cannot appear, so it cannot get consent. The worst case is the tool's own
-timeout, never an action without consent.
+mounted approval surface when it builds the batch and again immediately before
+launch, for both `async` and `call` execution. If the surface disappears in that
+window, the call settles as unavailable without launching. Unrelated calls
+continue.
 
 ## 4. Declaration in runtime_context.attention.availability
 

@@ -693,7 +693,7 @@ end
 function ui_action_broker:_finish(action, result)
     local pending_key = action.pending_key or action.session_id
     if self.pending[pending_key] ~= action then return false end
-    if action.terminal then return false, "UI action already settling" end
+    result = action.terminal or result
     action.terminal = result
     local sent, send_err = self.deps.send(action.waiter_pid, action.reply_topic, result)
     if sent == false or sent == nil and send_err ~= nil then
@@ -1190,12 +1190,8 @@ function ui_action_broker:force_loss(session_id, conn_pid, groups)
     local complete = true
     for _, item in ipairs(actions) do
         local action = item.action
-        if not action.terminal then
-            local settled = self:_finish(action, self:_make_result(action, "unavailable", item.reason))
-            if not settled then complete = false end
-        else
-            complete = false
-        end
+        local settled = self:_finish(action, action.terminal or self:_make_result(action, "unavailable", item.reason))
+        if not settled then complete = false end
     end
     return complete
 end
@@ -1248,8 +1244,8 @@ function ui_action_broker:expire()
         self:_remove_binding(session_id)
     end
     for _, action in pairs(self.pending) do
-        if action.expires_at <= now then
-            self:_finish(action, self:_make_result(action, "expired", "UI action expired"))
+        if action.terminal or action.expires_at <= now then
+            self:_finish(action, action.terminal or self:_make_result(action, "expired", "UI action expired"))
         end
     end
     local expired_bindings = {}

@@ -3,6 +3,8 @@ local json = require("json")
 local security = require("security")
 local details_policy = require("details_policy")
 local details_masks = require("details_masks")
+local limited_log = require("limited_log")
+local logger = require("logger"):named("session.writer")
 
 type WriteResult = {
     success: boolean,
@@ -104,8 +106,14 @@ function session_writer:update_meta(updates)
     if replaces_config then
         self._session_data = self._session_data or {}
         self._session_data.config = prepared.config
-        local sent, send_err = require("upstream").notify_external(self.session_id, result, self.user_id)
-        if not sent then return nil, send_err end
+        local ok, sent = pcall(require("upstream").notify_external, self.session_id, result, self.user_id)
+        if not ok or not sent then
+            -- The write is committed. A later config publish carries the update;
+            -- reporting a write failure here would roll back only runtime state.
+            limited_log.emit(logger, "warn", "committed session config notification failed",
+                "config_publish", "config_notification_failed",
+                { session_id = self.session_id, config = prepared.config }, nil, nil, nil, nil, "delivery")
+        end
     end
     return true
 end

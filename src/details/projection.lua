@@ -224,8 +224,9 @@ function projection.row(row: any, config: any, private_names: any, memo: any?): 
     return out
 end
 
-function projection.rows(rows: any, config: any): any
-    local names, out, memo = {}, {}, {}
+function projection.rows(rows: any, config: any, memo: any?): any
+    memo = memo or {}
+    local names, out = {}, {}
     for _, row in ipairs(rows or {}) do
         local meta = projection.metadata(row)
         if projection.private(row, meta, memo) then
@@ -242,10 +243,11 @@ end
 
 function projection.history_summary(repo: any, session_id: string, config: any): (any, number?, string?)
     local latest, count, cursor = nil, 0, ""
+    local memo = {}
     while true do
         local page, err = repo.list_by_session(session_id, 500, cursor, "before")
         if not page then return nil, nil, err end
-        local visible = projection.rows(page.messages, config)
+        local visible = projection.rows(page.messages, config, memo)
         if not latest and #visible > 0 then latest = visible[#visible] end
         count = count + #visible
         if not page.has_more then break end

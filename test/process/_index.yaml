@@ -254,6 +254,7 @@ entries:
       - uuid
       - security
     imports:
+      upstream: wippy.session.process:upstream
       consts: wippy.session:consts
       session_handlers: wippy.session.process:session_handlers
       limited_log: wippy.session.approval:limited_log

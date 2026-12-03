@@ -170,6 +170,49 @@ local function define_tests()
             test.eq(broker.completed[action_id].result, terminal)
         end)
 
+        for _, recovery in ipairs({ "loss", "tick", "expiry", "termination" }) do
+            it("FR-029 resumes the original terminal claim on " .. recovery, function()
+                local attempts, terminations = {}, 0
+                local broker, _, _, _, set_now = harness(nil, { send = function(_, topic, payload)
+                    if payload.message_type == "result" then
+                        attempts[#attempts + 1] = { topic = topic, payload = payload }
+                        if #attempts <= 2 or recovery == "termination" then return false, "injected" end
+                    end
+                    return true
+                end })
+                broker.deps.terminate_receiver = function(pid)
+                    test.eq(pid, "worker")
+                    terminations = terminations + 1
+                    return terminations > 1
+                end
+                local runtime = bind(broker, "s1", "conn-1", "host-1")
+                local _, action_id = request(broker, runtime, "worker", "call", target("host-1", "one"))
+                local loss = { ui_actions = { available = false, reason = "actions_off" } }
+                test.is_false(broker:force_loss("s1", "conn-1", loss))
+                local terminal = broker.pending.s1.terminal
+                test.eq(#attempts, 2)
+                test.eq(terminations, 1)
+                if recovery == "loss" then
+                    test.is_true(broker:force_loss("s1", "conn-1",
+                        { ui_actions = { available = false, reason = "config_off" } }))
+                else
+                    -- A tick retries immediately, before the action's own timeout.
+                    if recovery == "expiry" then set_now(broker.pending.s1.expires_at) end
+                    broker:expire()
+                end
+                test.is_nil(broker.pending.s1)
+                test.eq(broker.completed[action_id].result, terminal)
+                test.eq(terminal.status, "unavailable")
+                test.eq(terminal.reason, "actions_off")
+                for _, attempt in ipairs(attempts) do
+                    test.eq(attempt.payload, terminal)
+                    test.eq(attempt.topic, reply_topic("call"))
+                end
+                test.eq(#attempts, recovery == "termination" and 4 or 3)
+                test.eq(terminations, recovery == "termination" and 2 or 1)
+            end)
+        end
+
         it("FR-031 treats an expired declared route as disconnected without restoring its tools", function()
             local broker, sends, _, _, set_now = harness(1)
             local runtime = bind(broker, "s1", "conn-1", "host-1")

@@ -19,6 +19,9 @@
 
 ### Bug Fixes
 
+* Keep committed config writes successful when their notification fails, so runtime and stored agent settings agree. Notification failures use the shared log limiter and exclude raw errors.
+* Retry a refused session start when its previous holder has already exited, within the existing handover deadline, and forward queued requests once.
+* Retry retained UI action settlements on loss and expiry ticks without changing their original result or correlation IDs.
 * An empty model step with only private calls and no visible output or presentation no longer appears in client history or live updates, and does not change the session's last message date (FR-007). Its response start is held until visible output and dropped when there is none. Steps stored before this release keep their empty rows.
 * Filter provider reasoning, metadata and tool-argument chunks from client streams. Stream failures use a generic message.
 * Close legacy pending private approval cards during recovery. Hidden legacy grants still cover eligible public calls.

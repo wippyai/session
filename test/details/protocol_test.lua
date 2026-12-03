@@ -582,6 +582,38 @@ local function define_tests()
             test.is_nil((json.encode(projection.event("function_error", row, config)):find("SECRET%-FAILURE")))
         end)
 
+        it("reads a tool's privacy once across all pages of one history request", function()
+            local saved_schema, saved_get = tool_meta._schema, tool_meta._registry_get
+            local schema_calls, registry_calls, pages = 0, 0, 0
+            tool_meta._schema = function() schema_calls = schema_calls + 1; return nil end
+            tool_meta._registry_get = function()
+                registry_calls = registry_calls + 1
+                return { id = "app.tools:lookup_invoice", meta = { type = "tool" } }
+            end
+            local repo = { list_by_session = function(_, limit, cursor)
+                pages = pages + 1
+                test.eq(limit, 500)
+                test.eq(cursor, pages == 1 and "" or "m500")
+                local rows = {}
+                for index = 1, pages == 1 and 500 or 1 do
+                    rows[index] = { message_id = "m" .. index, session_id = "s1", type = "function",
+                        date = "2026-11-25T10:15:00Z", data = "{}",
+                        metadata = { call_id = "c" .. index, function_name = "lookup_invoice",
+                            registry_id = "app.tools:lookup_invoice", status = "success", result = "ok" } }
+                end
+                return { messages = rows, has_more = pages == 1, next_cursor = "m500" }
+            end }
+            local ok, latest, count, err = pcall(projection.history_summary, repo, "s1", {})
+            tool_meta._schema, tool_meta._registry_get = saved_schema, saved_get
+            test.is_true(ok, tostring(latest))
+            test.is_nil(err)
+            test.not_nil(latest)
+            test.eq(count, 501)
+            test.eq(pages, 2)
+            test.eq(schema_calls, 1)
+            test.eq(registry_calls, 1)
+        end)
+
         it("reads a tool's privacy once per history request for rows that share the tool", function()
             local saved_schema, saved_get = tool_meta._schema, tool_meta._registry_get
             local schema_calls, registry_calls = 0, 0

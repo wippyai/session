@@ -63,7 +63,9 @@ entries:
       - uuid
       - json
       - security
+      - logger
     imports:
+      limited_log: wippy.session.approval:limited_log
       details_masks: wippy.session.details:masks
       upstream: wippy.session.process:upstream
       details_policy: wippy.session.details:policy

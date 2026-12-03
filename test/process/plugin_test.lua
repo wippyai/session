@@ -1113,6 +1113,124 @@ end
 
 local function define_tests()
 
+    describe("Quick reopen after the holder already exited", function()
+        for _, outcome in ipairs({ "absent", "not_found", "lookup_error", "deadline" }) do
+            it("handles a duplicate refusal with holder lookup " .. outcome, function()
+                local actor = security.actor()
+                local sid, context_id = create_session_fixture(actor, "Holder already gone")
+                local spawned, lookups = 0, 0
+                local _, not_found = process.registry.lookup("session." .. uuid.v7())
+                test.is_true(errors.is(not_found, errors.NOT_FOUND))
+                local inputs = {
+                    { topic = consts.PLUGIN_TOPICS.OPEN, data = { session_id = sid,
+                        conn_pid = "open-caller", request_id = "second-open" } },
+                    { topic = consts.PLUGIN_TOPICS.MESSAGE, data = { session_id = sid,
+                        conn_pid = "message-caller", request_id = "queued-message", data = { text = "waiting" } } },
+                    { topic = consts.PLUGIN_TOPICS.COMMAND, data = { session_id = sid,
+                        conn_pid = "command-caller", request_id = "queued-command", data = { command = "custom" } } },
+                    { event = { kind = process.event.EXIT, from = "refused", result = {
+                        value = { status = "refused", error = "name already registered" } } } },
+                }
+                if outcome == "deadline" then
+                    inputs[#inputs + 1] = { topic = consts.PLUGIN_TOPICS.SESSION_HANDOVER_DEADLINE,
+                        sender = process.pid(), data = { session_id = sid, generation = 1 } }
+                    inputs[#inputs + 1] = { event = { kind = process.event.EXIT, from = "replacement", result = {
+                        value = { status = "refused", error = "name already registered" } } } }
+                else
+                    inputs[#inputs + 1] = { topic = consts.TOPICS.SESSION_OPENED,
+                        data = { session_id = sid, from_pid = "replacement" } }
+                end
+                mock("process.registry", { register = function() return true end, lookup = function(name)
+                    if name ~= "session." .. sid then return nil end
+                    lookups = lookups + 1
+                    if outcome == "lookup_error" then return nil, "injected lookup failure" end
+                    return nil, outcome == "not_found" and not_found or nil
+                end })
+                local ok, run = pcall(run_plugin_lifecycle, actor, sid, "reopen-hub", inputs,
+                    { status = "shutdown", intentional_exit = true }, {
+                        session_pid = "replacement", confirm_start = false,
+                        open_data = { session_id = sid, conn_pid = "first-caller", request_id = "first-open" },
+                        pid_for = function() spawned = spawned + 1; return spawned == 1 and "refused" or "replacement" end,
+                    })
+                restore_mock("process.registry")
+                cleanup_session_fixture(sid, context_id)
+                test.is_true(ok, tostring(run))
+                test.is_nil(run.error)
+                test.eq(lookups, 1, "an expired handover does not look up or retry again")
+                test.eq(spawned, outcome == "lookup_error" and 1 or 2)
+                local counts = {}
+                for _, item in ipairs(run.sent) do
+                    local id = item.payload.request_id
+                    if id and (item.topic == consts.TOPICS.SESSION_OPENED or item.topic == consts.TOPICS.MESSAGE
+                        or item.topic == consts.TOPICS.COMMAND or item.topic == consts.TOPICS.ERROR) then
+                        counts[id] = (counts[id] or 0) + 1
+                        if outcome == "lookup_error" or outcome == "deadline" then
+                            test.eq(item.topic, consts.TOPICS.ERROR)
+                        elseif item.topic == consts.TOPICS.MESSAGE or item.topic == consts.TOPICS.COMMAND then
+                            test.eq(item.pid, "replacement")
+                        end
+                    end
+                    test.is_false(item.pid == "refused", "queued requests never go to the refused child")
+                end
+                for _, id in ipairs({ "first-open", "second-open", "queued-message", "queued-command" }) do
+                    test.eq(counts[id], 1, id .. " is handled exactly once")
+                end
+            end)
+        end
+
+        it("stops starting again after five refusals of a name with no holder", function()
+            local actor = security.actor()
+            local sid, context_id = create_session_fixture(actor, "Name stays taken")
+            local spawned, lookups = 0, 0
+            local inputs = {
+                { topic = consts.PLUGIN_TOPICS.OPEN, data = { session_id = sid,
+                    conn_pid = "open-caller", request_id = "second-open" } },
+                { topic = consts.PLUGIN_TOPICS.MESSAGE, data = { session_id = sid,
+                    conn_pid = "message-caller", request_id = "queued-message", data = { text = "waiting" } } },
+            }
+            -- The first child and five new starts are all refused, and the
+            -- registry never shows a holder.
+            for child = 1, 6 do
+                inputs[#inputs + 1] = { event = { kind = process.event.EXIT, from = "child-" .. child, result = {
+                    value = { status = "refused", error = "name already registered" } } } }
+            end
+            mock("process.registry", { register = function() return true end, lookup = function(name)
+                if name == "session." .. sid then lookups = lookups + 1 end
+                return nil
+            end })
+            local ok, run = pcall(run_plugin_lifecycle, actor, sid, "reopen-hub", inputs,
+                { status = "shutdown", intentional_exit = true }, {
+                    session_pid = "child-1", confirm_start = false,
+                    open_data = { session_id = sid, conn_pid = "first-caller", request_id = "first-open" },
+                    pid_for = function()
+                        spawned = spawned + 1
+                        -- Without the cap the plugin would start a seventh child
+                        -- and wait for it; fail at once instead of hanging.
+                        if spawned > 6 then error("a seventh session process was started") end
+                        return "child-" .. spawned
+                    end,
+                })
+            restore_mock("process.registry")
+            cleanup_session_fixture(sid, context_id)
+            test.is_true(ok, tostring(run))
+            test.is_nil(run.error)
+            test.eq(spawned, 6, "the first start and five new starts, then no more")
+            test.eq(lookups, 6)
+            local counts = {}
+            for _, item in ipairs(run.sent) do
+                local id = item.payload.request_id
+                if id and (item.topic == consts.TOPICS.SESSION_OPENED or item.topic == consts.TOPICS.MESSAGE
+                    or item.topic == consts.TOPICS.ERROR) then
+                    counts[id] = (counts[id] or 0) + 1
+                    test.eq(item.topic, consts.TOPICS.ERROR)
+                end
+            end
+            for _, id in ipairs({ "first-open", "second-open", "queued-message" }) do
+                test.eq(counts[id], 1, id .. " fails exactly once")
+            end
+        end)
+    end)
+
     describe("Attention intents during quick reopen", function()
         for _, loss in ipairs({ "none", "disconnected", "config_off" }) do
             it("rebinds queued authenticated intents after the refused child with " .. loss, function()

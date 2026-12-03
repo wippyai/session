@@ -878,14 +878,18 @@ local function run(args)
     end
 
     local handover_generation = 0
-    -- Returns true when the start now waits for the holder.
+    -- A refused start whose name has no holder starts again at once. A name
+    -- that stays taken without a holder must not spin until the deadline.
+    local MAX_HANDOVER_RESPAWNS = 5
+    -- Returns true when the start waits for the holder or retries a free name.
     local function await_session_holder(session_id: string, session_info: ActiveSession, refusal: string): boolean
         if not session_info.session_init or (session_info.handover and session_info.handover.expired) then
             return false
         end
-        local found = process.registry.lookup(consts.REGISTRY.SESSION .. session_id)
-        if not found then return false end
-        local holder = tostring(found)
+        local found, lookup_err = process.registry.lookup(consts.REGISTRY.SESSION .. session_id)
+        if lookup_err and not errors.is(lookup_err, errors.NOT_FOUND) then return false end
+        if not found and not refusal:match("name.-already registered") then return false end
+        local holder = found and tostring(found) or nil
         if holder == process.pid() or holder == session_info.pid then
             return false
         end
@@ -904,10 +908,13 @@ local function run(args)
                 end
             end)
         end
-        if not process.monitor(holder) then
-            -- The holder exited between the lookup and the watch: the name is
-            -- free, so start again now. A new refusal waits again, within the
-            -- same deadline.
+        if not holder or not process.monitor(holder) then
+            -- The name has no holder, or the holder exited before the watch.
+            -- Start again now. A new refusal retries or waits again within
+            -- the same deadline, at most MAX_HANDOVER_RESPAWNS times.
+            local handover = session_info.handover :: any
+            handover.respawns = (handover.respawns or 0) + 1
+            if handover.respawns > MAX_HANDOVER_RESPAWNS then return false end
             local session_pid = spawn_session_process(session_id, session_info.session_init)
             if not session_pid then return false end
             session_info.pid = session_pid
