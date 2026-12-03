@@ -45,6 +45,7 @@ local CONTENT_PROVIDER_CONTRACT = "userspace.contract:content_provider"
 -- binding to fall back on; the uploads module opens it by name the same way.
 local UPLOAD_CONTENT_PROVIDER = "userspace.uploads:content_provider"
 local VISUAL_MAX_BYTES = 5 * 1024 * 1024
+local CAPTURE_REPLAY_LIMIT = 3
 
 local function file_not_expired(value)
     if value == nil then
@@ -409,6 +410,37 @@ function prompt_builder.build(messages, contexts, session_meta, options, checkpo
         end
     end
 
+    local capture_results = {}
+    local capture_count = 0
+    local function collect_capture_results(rows)
+        for i = #rows, 1, -1 do
+            if capture_count >= CAPTURE_REPLAY_LIMIT then break end
+            local msg = rows[i]
+            local metadata = msg.metadata or {}
+            if (msg.type == consts.MSG_TYPE.FUNCTION
+                    or msg.type == consts.MSG_TYPE.PRIVATE_FUNCTION
+                    or msg.type == consts.MSG_TYPE.DELEGATION)
+                and metadata.status == consts.FUNC_STATUS.SUCCESS
+                and metadata.registry_id == "wippy.agent.tools:ui_action_capture_visual"
+                and not tool_result.withdrawal_notice(metadata.stale) then
+                local result = metadata.result
+                if type(result) == "string" then
+                    result = json.decode(result)
+                end
+                local image = capture_result_image(result, session_meta)
+                if image then
+                    local with_image = {}
+                    for key, value in pairs(result) do with_image[key] = value end
+                    with_image._images = { image }
+                    capture_results[msg] = with_image
+                    capture_count = capture_count + 1
+                end
+            end
+        end
+    end
+    collect_capture_results(messages)
+    if checkpoint_prefix then collect_capture_results(checkpoint_prefix) end
+
     if include_contexts and contexts and #contexts > 0 then
         local memory_text = "Session context memory:\n\n"
         for _, context in ipairs(contexts) do
@@ -623,21 +655,7 @@ function prompt_builder.build(messages, contexts, session_meta, options, checkpo
                                     and { loaded_traits = metadata.loaded_traits } or nil
                             })
                         else
-                            local result_content = metadata.result
-                            if metadata.status == consts.FUNC_STATUS.SUCCESS
-                                and metadata.registry_id == "wippy.agent.tools:ui_action_capture_visual" then
-                                local capture_result = result_content
-                                if type(capture_result) == "string" then
-                                    capture_result = json.decode(capture_result)
-                                end
-                                local image = capture_result_image(capture_result, session_meta)
-                                if image then
-                                    local with_image = {}
-                                    for key, value in pairs(capture_result) do with_image[key] = value end
-                                    with_image._images = { image }
-                                    result_content = with_image
-                                end
-                            end
+                            local result_content = capture_results[msg] or metadata.result
                             if type(result_content) == "table" then
                                 result_content = json.encode(result_content)
                             elseif result_content == nil then
