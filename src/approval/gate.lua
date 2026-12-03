@@ -509,13 +509,14 @@ end
 
 -- Publishes the settlement events of the calls the gate settled, in model
 -- order. `settled` holds { item, reason, record, cancelled }.
-local function publish_settlements(ctx: any, settled: {any})
+local function publish_settlements(ctx: any, settled: {any}, response_id: string?)
     for _, entry in ipairs(settled) do
         local item = entry.item
         if item.kind == KIND.ERROR then
             -- Today's event for a call the caller reports as failed.
             if is_public(item) then
                 ctx.upstream:send_message_update(item.call_id, consts.UPSTREAM_TYPES.FUNCTION_ERROR, {
+                    response_id = response_id,
                     message_id = item.message_id, call_id = item.call_id,
                     function_name = item.name, error = tostring(item.error),
                 })
@@ -525,8 +526,10 @@ local function publish_settlements(ctx: any, settled: {any})
             -- its tool_approval event (published first), which names its row
             -- type: function events carry none. One without an approval
             -- record gets no event, as before this feature.
-            events.publish_not_run(ctx.upstream, item.call_id, events.not_run_payload(item.message_id,
-                item.call_id, item.name, entry.reason, entry.record, entry.cancelled))
+            local payload = events.not_run_payload(item.message_id,
+                item.call_id, item.name, entry.reason, entry.record, entry.cancelled)
+            payload.response_id = response_id
+            events.publish_not_run(ctx.upstream, item.call_id, payload)
         end
     end
 end
@@ -549,7 +552,7 @@ local function publish_records(ctx: any, run: any, records: {any}?)
         if not audit_unsettled and (seen == nil or record.revision > seen) then
             local public_grant = record.decided_via == "grant" and record.row_type == consts.MSG_TYPE.FUNCTION
             if not public_grant and not tool_meta.private(record.row_type, record.registry_id) then
-                local sent = events.publish_record(ctx.upstream, record, names[record.tool_message_id], server_now)
+                local sent = events.publish_record(ctx.upstream, record, names[record.tool_message_id], server_now, run.response_id)
                 if sent then
                     run.published[record.approval_id] = record.revision
                 else
@@ -647,7 +650,7 @@ local function close_and_settle(ctx: any, run: any, reason: string, requests: {a
     run.suspend = nil
 
     publish_records(ctx, run, outcome.records)
-    publish_settlements(ctx, outcome.settled)
+    publish_settlements(ctx, outcome.settled, run.response_id)
     events.publish_activity(ctx.upstream, outcome.activity)
 
     return {
@@ -931,7 +934,7 @@ local function release(ctx: any, op: any, env: any, run: any): (any, string?)
     run.had_activity = false
 
     publish_records(ctx, run, outcome.changed)
-    publish_settlements(ctx, outcome.settled)
+    publish_settlements(ctx, outcome.settled, run.response_id)
     events.publish_activity(ctx.upstream, outcome.activity)
 
     local result: any = {
@@ -985,7 +988,7 @@ function gate.run(ctx: any, op: any, env: any): (any, string?)
 
     local items, freeze_err = freeze_calls(ctx, op, env)
     if not items then return nil, freeze_err end
-    local run = { binding = binding, items = items, published = {}, had_activity = false }
+    local run = { binding = binding, items = items, published = {}, had_activity = false, response_id = op.response_id }
     for _, item in ipairs(items) do if item.repeated_private then run.end_turn = true end end
     -- Settle private configuration errors before any grant lookup, deadline,
     -- approval record or activity write, including in a mixed public step.

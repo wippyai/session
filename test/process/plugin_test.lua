@@ -933,6 +933,7 @@ local function run_plugin_script(actor, hub_pid, script, opts)
             local pid = "script-pid-" .. tostring(#run.spawned + 1)
             table.insert(run.spawned, { session_id = init.session_id, pid = pid })
             pids[init.session_id] = pid
+            if opts.on_spawn then opts.on_spawn(init, pid) end
             if opts.confirm_starts then
                 table.insert(queue, 1, { topic = consts.TOPICS.SESSION_OPENED,
                     data = { session_id = init.session_id, from_pid = pid }, from = pid })
@@ -941,6 +942,7 @@ local function run_plugin_script(actor, hub_pid, script, opts)
         end }
     end)
     mock("process.send", function(pid, topic, payload)
+        test.not_nil(pid, "plugin must not send to a nil destination")
         table.insert(run.sent, { pid = pid, topic = topic, payload = payload })
         return true, nil
     end)
@@ -1114,6 +1116,72 @@ local function message_with_text(session_id, text)
 end
 
 local function define_tests()
+
+    describe("Waiting session lifecycle", function()
+        for _, scenario in ipairs({ "resume", "reopen", "answers" }) do
+            it("keeps a waiting start and handles queued input once after " .. scenario, function()
+                local actor = isolated_actor()
+                local sid, context_id = create_session_fixture(actor, "Waiting holder", consts.STATUS.IDLE)
+                local other, other_context = create_session_fixture(actor, "Other active session", consts.STATUS.IDLE)
+                local answer = scenario == "answers" and add_pending_answer(sid) or nil
+                local hub, conn = "waiting-hub", "waiting-client"
+                local script = {
+                    { topic = consts.PLUGIN_TOPICS.OPEN, from = hub,
+                        data = { session_id = sid, conn_pid = conn, request_id = "initial-open" } },
+                    { topic = consts.PLUGIN_TOPICS.OPEN, from = hub,
+                        data = { session_id = other, conn_pid = conn } },
+                    { event = { kind = process.event.EXIT, from = "script-pid-1", result = {
+                        value = { status = "refused", error = "name already registered" } } } },
+                }
+                if scenario == "resume" then
+                    script[#script + 1] = { topic = consts.PLUGIN_TOPICS.SHUTDOWN, data = {} }
+                    script[#script + 1] = { topic = consts.PLUGIN_TOPICS.SHUTDOWN_DEADLINE, data = { generation = 1 } }
+                    script[#script + 1] = { topic = consts.PLUGIN_TOPICS.RESUME, data = {} }
+                elseif scenario == "reopen" then
+                    script[#script + 1] = { topic = consts.PLUGIN_TOPICS.CLOSE,
+                        data = { session_id = sid, conn_pid = conn } }
+                    script[#script + 1] = { topic = consts.PLUGIN_TOPICS.OPEN, from = hub,
+                        data = { session_id = sid, conn_pid = conn, request_id = "reopen" } }
+                else
+                    script[#script + 1] = { topic = consts.PLUGIN_TOPICS.WAKE, data = { session_id = sid, message_id = answer } }
+                    script[#script + 1] = { topic = consts.PLUGIN_TOPICS.SCAN_ANSWERS, data = {} }
+                end
+                script[#script + 1] = { topic = consts.PLUGIN_TOPICS.MESSAGE, from = hub,
+                    data = { session_id = sid, conn_pid = conn, request_id = "queued-once", data = { text = "waiting" } } }
+                script[#script + 1] = { event = { kind = process.event.EXIT, from = "old-holder" } }
+                script[#script + 1] = { topic = consts.TOPICS.SESSION_OPENED, from = "script-pid-3",
+                    data = { session_id = sid, from_pid = "script-pid-3" } }
+                local admissions = 0
+                mock("process.registry", { register = function() return true end,
+                    lookup = function(name) if name == "session." .. sid then return "old-holder" end end })
+                local ok, run = pcall(run_plugin_script, actor, hub, script, { on_spawn = function(init, pid)
+                    if pid == "script-pid-3" and answer then
+                        -- Replacement startup admits persisted answers, as in
+                        -- the session startup path; no wake was forwarded.
+                        local admitted = assert(message_repo.admit_pending_answer(init.session_id, answer))
+                        if admitted.message_id == answer then admissions = admissions + 1 end
+                    end
+                end })
+                restore_mock("process.registry")
+                local pending = answer and assert(message_repo.list_pending_answers(sid)) or {}
+                cleanup_session_fixture(sid, context_id); cleanup_session_fixture(other, other_context)
+                test.is_true(ok, tostring(run))
+                test.eq(#run.spawned, 3)
+                local forwarded, opened, wakes = 0, 0, 0
+                for _, item in ipairs(run.sent) do
+                    if item.topic == consts.TOPICS.MESSAGE and item.payload.request_id == "queued-once" then
+                        forwarded = forwarded + 1; test.eq(item.pid, "script-pid-3")
+                    end
+                    if item.topic == consts.TOPICS.SESSION_OPENED and item.payload.session_id == sid then opened = opened + 1 end
+                    if item.topic == consts.TOPICS.FORM_ANSWER then wakes = wakes + 1 end
+                end
+                test.eq(forwarded, 1)
+                test.eq(opened, scenario == "reopen" and 2 or 1)
+                test.eq(wakes, 0)
+                if answer then test.eq(admissions, 1); test.eq(#pending, 0) end
+            end)
+        end
+    end)
 
     describe("Quick reopen after the holder already exited", function()
         for _, outcome in ipairs({ "absent", "not_found", "lookup_error", "deadline" }) do

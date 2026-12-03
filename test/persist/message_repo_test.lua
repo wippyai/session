@@ -176,6 +176,41 @@ local function define_tests()
             test.not_nil(created.date)
         end)
 
+        it("replays scalar and nested null results identically through both prompt readers as in 0.7.4", function()
+            local sid, anchor = uuid.v7(), uuid.v7()
+            assert(session_repo.create(sid, test_data.user_id, test_data.context_id, "Null replay", "test"))
+            local ok, err = pcall(function()
+                assert(message_repo.create(anchor, sid, "assistant", "", {}))
+                for _, case in ipairs({ { id = "scalar", metadata = '{"result":null}', expected = "nil" },
+                    { id = "nested", metadata = '{"result":{"key":null,"nested":{"gone":null,"kept":7}}}',
+                        expected = '{"nested":{"kept":7}}' } }) do
+                    -- The table stores explicit nulls without the string-input
+                    -- metadata writer's ordinary decode/re-encode.
+                    local result = case.id == "scalar" and json.null
+                        or { key = json.null, nested = { gone = json.null, kept = 7 } }
+                    assert(message_repo.create(uuid.v7(), sid, "function", "{}", {
+                        call_id = case.id, function_name = "lookup", status = "success", result = result }))
+                end
+                local outputs = {}
+                for _, rows in ipairs({ assert(message_repo.list_all_by_session(sid)),
+                    assert(message_repo.list_after_message(sid, anchor)),
+                    assert(message_repo.list_by_session(sid, 50)).messages }) do
+                    local built = assert(prompt_builder.build(rows, {}, {}, { include_files = false, include_contexts = false }))
+                    local results = {}
+                    for _, message in ipairs(built:get_messages()) do
+                        if message.role == "function_result" then results[#results + 1] = message.content[1].text end
+                    end
+                    test.eq(#results, 2)
+                    test.eq(results[1], "nil")
+                    test.eq(results[2], '{"nested":{"kept":7}}')
+                    outputs[#outputs + 1] = table.concat(results, "|")
+                end
+                test.eq(outputs[1], outputs[2]); test.eq(outputs[1], outputs[3])
+            end)
+            assert(session_repo.delete(sid))
+            test.is_true(ok, tostring(err))
+        end)
+
         describe("metadata encoding", function()
             local session_id
             before_each(function()

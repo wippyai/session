@@ -44,6 +44,7 @@ entries:
     modules: [json, registry, env, uuid, security, time]
     imports:
       gate_fixtures: app.approval:gate_fixtures
+      approval_repo: wippy.session.persist:approval_repo
       message_handlers: wippy.session.process:message_handlers
       control_handlers: wippy.session.process:control_handlers
       limited_log: wippy.session.approval:limited_log

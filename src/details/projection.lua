@@ -26,6 +26,22 @@ local function select_keys(value: any, keys: any): any
     return out
 end
 
+-- The live producer accepts nonempty artifact IDs and removes duplicates.
+-- Rebuild the same shape so stored presentation data cannot add other fields.
+function projection.presentation(value: any): any
+    if type(value) ~= "table" or type(value.artifact_refs) ~= "table" then return nil end
+    local refs, seen = {}, {}
+    for _, ref in ipairs(value.artifact_refs) do
+        local id = type(ref) == "table" and ref.artifact_id or nil
+        if type(id) == "string" and id ~= "" and not seen[id] then
+            refs[#refs + 1] = { artifact_id = id }
+            seen[id] = true
+        end
+    end
+    if #refs > 0 then return { artifact_refs = refs } end
+    return nil
+end
+
 function projection.metadata(row: any): any
     if type(row.metadata_json) == "string" and row.metadata_json ~= "" then
         local decoded, err = masks.decode(row.metadata_json)
@@ -173,6 +189,7 @@ function projection.row(row: any, config: any, private_names: any, memo: any?): 
     end
     if not call then
         out.metadata = select_keys(meta, { "agent_id", "model", "finish_reason" })
+        out.metadata.presentation = projection.presentation(meta.presentation)
         if type(meta.usage) == "table" then
             out.metadata.usage = {}
             for _, key in ipairs({ "prompt_tokens", "completion_tokens", "total_tokens" }) do
@@ -248,11 +265,23 @@ function projection.history_summary(repo: any, session_id: string, config: any):
     local latest, count, cursor = nil, 0, ""
     local memo = {}
     while true do
-        local page, err = repo.list_by_session(session_id, 500, cursor, "before")
+        local page, err = repo.list_by_session(session_id, 500, cursor, "before", true)
         if not page then return nil, nil, err end
-        local visible = projection.rows(page.messages, config, memo)
-        if not latest and #visible > 0 then latest = visible[#visible] end
-        count = count + #visible
+        local names, latest_row = {}, nil
+        for _, row in ipairs(page.messages or {}) do
+            -- Privacy needs no null preservation, detail policy or masks.
+            local meta = row.metadata
+            if type(row.metadata_json) == "string" then meta = json.decode(row.metadata_json) end
+            if type(meta) ~= "table" then meta = {} end
+            if projection.private(row, meta, memo) then
+                if meta.function_name then names[meta.function_name] = true end
+                if meta.registry_id then names[meta.registry_id] = true end
+            else
+                count = count + 1
+                latest_row = row
+            end
+        end
+        if not latest and latest_row then latest = projection.row(latest_row, config, names, memo) end
         if not page.has_more then break end
         local next_cursor = page.next_cursor
         if not next_cursor or next_cursor == cursor then return nil, nil, "Invalid history cursor" end

@@ -23,6 +23,7 @@ local fx = require("gate_fixtures")
 local message_handlers = require("message_handlers")
 local control_handlers = require("control_handlers")
 local limited_log = require("limited_log")
+local approval_repo = require("approval_repo")
 
 local wait_for_boot = require("wait_for_boot")
 
@@ -152,6 +153,172 @@ local function define_tests()
             policy._app, policy._agent, policy._tool = original.app, original.agent, original.tool
             timing._now = nil
             fx.cleanup()
+        end)
+
+        it("starts an approval-only response before its card and denial without running the tool", function()
+            local ctx = fx.new_ctx({ live = 1 })
+            local op, batch = fx.round(ctx, { { id = "approval-only", registry_id = fx.MARKED } })
+            local sender, events = upstream.new(ctx.session_id), {}
+            sender._send_message = function(_, _, data) events[#events + 1] = data; return true end
+            ctx.upstream, op.response_id = sender, "approval-response"
+            sender:response_beginning(op.response_id, "user", { defer = true })
+            local handle = fx.start(ctx, op)
+            fx.pending(ctx, batch.batch_id, 1)
+            local record = fx.records_by_call(ctx.session_id, batch.batch_id)["approval-only"]
+            assert(approval_repo.transact(ctx.session_id, function(dbtx)
+                return approval_repo.decide(dbtx, ctx.session_id, record.approval_id, record.revision,
+                    { state = "denied", decided_via = "user", ["then"] = "continue", decided_by = ctx.user_id })
+            end))
+            ctx.approval_wake:notify("decision")
+            local _, err = fx.finish(handle)
+            test.is_nil(err)
+            test.eq(events[1].type, "response_started")
+            test.eq(events[1].response_id, op.response_id)
+            local cards, starts, failures = 0, 0, 0
+            for _, event in ipairs(events) do
+                if event.type == "response_started" then starts = starts + 1 end
+                if event.type == "tool_approval" then cards = cards + 1 end
+                if event.type == "function_error" then failures = failures + 1 end
+            end
+            test.is_true(cards >= 1)
+            test.eq(starts, 1)
+            test.eq(failures, 1)
+            test.eq(fx.launches(op.caller), 0)
+        end)
+
+        for _, case in ipairs({ "invalid", "delegation", "private", "cancelled", "private_cancelled" }) do
+            it("orders deferred response output for a " .. case .. "-only step", function()
+                local ctx = fx.new_ctx({ protected = false })
+                local private = case == "private" or case == "private_cancelled"
+                local op = fx.round(ctx, { { id = "call", registry_id = case == "delegation" and fx.DELEGATE
+                    or (private and fx.PRIVATE or fx.PLAIN),
+                    type = case == "delegation" and "delegation" or (private and "private_function" or "function"),
+                    valid = case ~= "invalid", error = case == "invalid" and "invalid arguments" or nil } })
+                local sender, events = upstream.new(ctx.session_id), {}
+                sender._send_message = function(_, _, data) events[#events + 1] = data; return true end
+                ctx.upstream, op.response_id = sender, "origin-response"
+                op.cancel_only = case == "cancelled" or case == "private_cancelled"
+                sender:response_beginning(op.response_id, "user", { defer = true })
+                if case == "delegation" then
+                    local execute = op.caller.execute
+                    op.caller.execute = function(self, ...)
+                        sender:update_session({ agent = fx.TARGET })
+                        return execute(self, ...)
+                    end
+                end
+                local result, err = message_handlers.process_tools(ctx, op)
+                test.is_nil(err)
+                test.not_nil(result)
+                if private then test.eq(#events, 0)
+                else
+                    test.eq(events[1].type, "response_started")
+                    test.eq(events[1].response_id, op.response_id)
+                    test.eq(events[2].type, case == "delegation" and "update" or "function_error")
+                end
+            end)
+        end
+
+        for _, failures in ipairs({ 1, 2 }) do
+            it("retries a committed call event read with " .. failures .. " projection failures and executes once", function()
+                local ctx = fx.new_ctx({ protected = false })
+                local op = fx.round(ctx, { { id = "call", registry_id = fx.PLAIN } })
+                local sender, events = upstream.new(ctx.session_id), {}
+                sender._send_message = function(_, _, data) events[#events + 1] = data; return true end
+                ctx.upstream = sender
+                local saved_get, saved_logger = message_repo.get, upstream._logger
+                local attempts, lines = 0, {}
+                limited_log.reset()
+                upstream._logger = { warn = function(_, message, fields) lines[#lines + 1] = { message, fields } end }
+                message_repo.get = function(id, ...)
+                    local row, err = saved_get(id, ...)
+                    if id == op.call_message_ids.call and row and row.metadata.status == "success" then
+                        attempts = attempts + 1
+                        if attempts <= failures then return nil, "RAW-PROJECTION-ERROR" end
+                    end
+                    return row, err
+                end
+                local ok, result, err = pcall(message_handlers.process_tools, ctx, op)
+                message_repo.get, upstream._logger = saved_get, saved_logger
+                limited_log.reset()
+                test.is_true(ok, tostring(result))
+                test.is_nil(err)
+                test.eq(op.caller.runs, 1)
+                test.eq(attempts, 2)
+                local delivered = 0
+                for _, event in ipairs(events) do if event.type == "function_success" then delivered = delivered + 1 end end
+                test.eq(delivered, failures == 1 and 1 or 0)
+                test.eq(#lines, failures == 1 and 0 or 1)
+                if failures == 2 then
+                    test.eq(lines[1][2].reason, "projection_read_failed")
+                    test.is_nil((json.encode(lines):find("RAW-PROJECTION-ERROR", 1, true)))
+                end
+            end)
+        end
+
+        it("counts 5000 mixed rows with privacy checks and only one full projection", function()
+            local saved_row, saved_current = projection.row, policy.current
+            local projections, evaluations, pages = 0, 0, 0
+            projection.row = function(...) projections = projections + 1; return saved_row(...) end
+            policy.current = function(...) evaluations = evaluations + 1; return saved_current(...) end
+            local repo = { list_by_session = function(_, limit, _, direction, privacy_only)
+                test.eq(limit, 500); test.eq(direction, "before"); test.is_true(privacy_only)
+                pages = pages + 1
+                local rows = {}
+                for index = 1, 500 do
+                    local number = 5000 - pages * 500 + index
+                    rows[index] = { message_id = "m" .. number, type = number % 2 == 0 and "private_function" or "function",
+                        data = "{}", metadata = { registry_id = fx.PLAIN, status = "success", result = "ok" } }
+                end
+                return { messages = rows, has_more = pages < 10, next_cursor = "page" .. pages }
+            end }
+            local ok, latest, count, err = pcall(projection.history_summary, repo, "s1", {})
+            projection.row, policy.current = saved_row, saved_current
+            test.is_true(ok, tostring(latest)); test.is_nil(err)
+            test.eq(count, 2500); test.eq(latest.message_id, "m4999")
+            test.eq(projections, 1); test.eq(evaluations, 1); test.eq(pages, 10)
+        end)
+
+        it("keeps unauthored inline artifact refs identical live, in messages and in latest_message", function()
+            local ctx = fx.new_ctx({ protected = false })
+            local artifact_id, response_id = uuid.v7(), uuid.v7()
+            assert(ctx.writer:create_artifact(artifact_id, "inline", "Chart", "{}", {}))
+            local presentation = { artifact_refs = { { artifact_id = artifact_id } } }
+            local row_id = assert(ctx.writer:add_response("The chart is ready.", { presentation = presentation }, {}))
+            local sender = upstream.new(ctx.session_id)
+            local live: any = nil
+            sender._send_message = function(_, _, value) live = value; return true end
+            assert(sender:send_message_update(response_id, "content", { content = "The chart is ready.", presentation = presentation }))
+            local saved_messages_http, saved_session_http = session_messages._http, get_session._http
+            local saved_messages_security, saved_session_security = session_messages._security, get_session._security
+            local body
+            local fake_http = {
+                request = function() return { query = function(_, key)
+                    if key == "session_id" then return ctx.session_id end
+                    return nil
+                end } end,
+                response = function() return { set_header = function() end, set_status = function() end,
+                    set_content_type = function() end, write_json = function(_, value) body = value end } end,
+            }
+            session_messages._http, get_session._http = fake_http, fake_http
+            local actor = security.actor()
+            session_messages._security, get_session._security = { actor = function() return actor end }, { actor = function() return actor end }
+            local ok, err = pcall(function()
+                session_messages.handler()
+                test.is_true(body.success)
+                test.eq(body.messages[#body.messages].message_id, row_id)
+                equal(body.messages[#body.messages].metadata.presentation, live.presentation)
+                get_session.handler()
+                test.eq(body.latest_message.message_id, row_id)
+                equal(body.latest_message.metadata.presentation, live.presentation)
+                local filtered = projection.presentation({ secret = "drop", artifact_refs = {
+                    { artifact_id = artifact_id, secret = "drop" }, { artifact_id = artifact_id },
+                    { artifact_id = "" }, { artifact_id = 1 }, "invalid" } })
+                equal(filtered, presentation)
+                test.is_nil(projection.presentation({ artifact_refs = { { artifact_id = false } } }))
+            end)
+            session_messages._http, get_session._http = saved_messages_http, saved_session_http
+            session_messages._security, get_session._security = saved_messages_security, saved_session_security
+            test.is_true(ok, tostring(err))
         end)
 
         it("FR-007 drops marked assistant rows from history, live projection and latest-message summaries", function()
@@ -738,6 +905,9 @@ local function define_tests()
                 test.eq(count, 250)
                 test.eq(latest.details.result.level, "none")
                 test.is_nil((json.encode(latest):find("PRIVATE-RESULT", 1, true)))
+                -- A full history page still evaluates each projected row;
+                -- verify its repeated diagnostics use the shared limiter.
+                projection.rows(rows, {})
                 test.eq(#lines, 3, "one line each for the unreadable agent, invalid trait and invalid switch")
                 now = now + 60
                 projection.row(rows[1], {})

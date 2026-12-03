@@ -1117,7 +1117,7 @@ local function position_filter(db_type: string, anchor_id, direction, inclusive:
 end
 
 -- List messages by session ID with cursor-based pagination
-function message_repo.list_by_session(session_id, limit, cursor, direction)
+function message_repo.list_by_session(session_id, limit: number?, cursor: string?, direction: string?, privacy_only: boolean?)
     if not session_id or session_id == "" then
         return nil, "Session ID is required"
     end
@@ -1182,7 +1182,14 @@ function message_repo.list_by_session(session_id, limit, cursor, direction)
         table.remove(messages)
     end
 
-    for _, message in ipairs(messages) do decode_json_metadata(message) end
+    for _, message in ipairs(messages) do
+        if privacy_only and type(message.metadata) == "string" and message.metadata ~= "" then
+            message.metadata_json = message.metadata
+            message.metadata = nil
+        else
+            decode_json_metadata(message)
+        end
+    end
 
     -- Reverse to chronological ASC order when query used DESC
     if not (cursor and direction == "after") then
@@ -1280,7 +1287,15 @@ function message_repo.list_after_message(session_id, after_message_id, limit: nu
         return nil, "Failed to list messages after message ID: " .. err
     end
 
-    for _, message in ipairs(messages) do decode_json_metadata(message) end
+    -- Prompt replay retains the ordinary decoder used by Session 0.7.4.
+    -- Null-preserving decoding belongs to public call-detail projection.
+    for _, message in ipairs(messages) do
+        if type(message.metadata) == "string" and message.metadata ~= "" then
+            local decoded, decode_err = json.decode(message.metadata)
+            if decode_err then return nil, "Failed to decode message metadata: " .. decode_err end
+            message.metadata = decoded
+        end
+    end
 
     if bounded then
         local chronological = {}

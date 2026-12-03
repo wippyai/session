@@ -13,6 +13,7 @@
 
 * BREAKING: A tool `_control` trait overlay or an agent switch that removes the approval trait turns native approval off until the trait returns. The stricter stored requirement applies again when the trait returns.
 * BREAKING: Raw tool details are hidden from clients by default. Configure `session_show_tool_details` to permit summaries or full details. Agent, tool and session settings can lower that limit.
+* Upgrade: The chat UI shows nothing new or less for apps that do not use the new features. An app that displays stored tool values outside the chat, for example an admin message view that prints REST history `data` or `metadata.result`, sets `session_show_tool_details: full` to keep seeing those values. Private tools and fields marked sensitive stay hidden.
 * BREAKING: `require: all` permits unmarked private tools to run invisibly. Use `all_strict` to forbid them. Private tools that need native approval are hidden before dispatch. A repeated blocked call ends the turn with a generic message.
 * BREAKING: Attention is enabled only when the app sets `attention.enabled: true`. Missing configuration, `{}`, and truthy non-booleans count as off. Actions and capture also require their nested `agentActions.enabled` and `visualCapture.enabled` flags to be strictly true.
 * BREAKING: Attention needs the Host availability declaration from Web Host 1.0.74. Hosts 1.0.72 and 1.0.73 lose Attention and do not display the new informational notice. Their child relay cannot enforce the declaration boundary; Host 1.0.74 closes that route. Deploy Host first, Session second, and the agent module with the new marks last.
@@ -20,6 +21,13 @@
 
 ### Bug Fixes
 
+* Keep waiting session starts after reconnect or explicit reopen, and forward their queued requests once the old holder exits.
+* Send `response_started` before the first public approval card, call failure or delegation output, using the originating response ID. Private-only steps stay silent.
+* Preserve validated inline artifact references in REST history and `latest_message`, matching live content.
+* Count history with privacy checks and fully project only the latest visible row on session reads.
+* Retry live call-event projection reads once and rate-limit delivery failures. Responses without calls skip the call-policy session read.
+* Keep tool-result prompt replay identical before and after checkpoints, including Session 0.7.4's scalar and nested null behavior.
+* Defer form-answer wakes and scans while a session waits for its old holder. The replacement admits pending answers on startup.
 * Filter replayed approval and revocation receipts and refusal replies using current privacy rules and stored approval and grant identities. Receipt read failures expose no stored details.
 * Share the history privacy memo across all pages and pending inputs in each HTTP request, including private rows and batch peer names.
 * Remove tool names from repeated-round stop errors and stored notices, and redact the equivalent notices from older sessions in history.

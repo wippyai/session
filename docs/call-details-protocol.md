@@ -338,8 +338,13 @@ allow list for call and assistant rows is:
 | Call | `call_id`, `function_name`, `registry_id`, `agent_id`, `batch_id`, `artifact_id`, `status`, `outcome`, filtered `result`, filtered `approval` | Existing, allow list P1 |
 | Delegation call | The call fields above, plus `to_agent`, `from_agent`, `model` (old sessions show the agent change from them) | Existing, allow list P1 |
 | Call | Filtered `duration_ms` | P1 |
-| Assistant | `agent_id`, `model`, `finish_reason`, `usage` | Existing, allow list P1 |
+| Assistant | `agent_id`, `model`, `finish_reason`, `usage`, validated `presentation.artifact_refs` | Existing, allow list P1 |
 | Assistant | Content-free `reasoning` | P2 |
+
+`presentation.artifact_refs` is an array of objects with only a nonempty
+string `artifact_id`. Drop invalid entries, duplicate IDs and unknown fields,
+as on the live content path. There is no additional count or ID-length limit.
+Omit `presentation` when no valid reference remains.
 
 Before Block 1 ships, check every `metadata.*` read in the
 Web Host (`src/features/chat/model/session-manager.ts`) and in the

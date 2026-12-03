@@ -3,13 +3,15 @@ local owner_events = require("owner_events")
 local details_projection = require("details_projection")
 local details_policy = require("details_policy")
 local message_repo = require("message_repo")
+local limited_log = require("limited_log")
+local logger = require("logger"):named("session.upstream")
 
 type UpstreamPayload = {
     type: string?,
     session_id: string?,
 }
 
-local session_upstream = { _session_repo = require("session_repo") }
+local session_upstream = { _session_repo = require("session_repo"), _logger = nil :: any }
 session_upstream.__index = session_upstream
 
 function session_upstream.new(session_id, conn_pid, parent_pid)
@@ -221,6 +223,20 @@ function session_upstream:_send_session_update(type, payload)
 end
 
 -- Send message-level update
+function session_upstream:_projection_inputs(message_id: string?): (any, any)
+    for _ = 1, 2 do
+        local row_ok, row = pcall(message_repo.get, message_id)
+        if row_ok and row then
+            local session_ok, session = pcall(session_upstream._session_repo.get, self.session_id)
+            if session_ok and session then return row, session end
+        end
+    end
+    limited_log.emit(session_upstream._logger or logger, "warn", "call event was not delivered",
+        "call_details_delivery", "projection_read_failed", { session_id = self.session_id },
+        nil, nil, nil, nil, "storage")
+    return nil, nil
+end
+
 function session_upstream:send_message_update(message_id, type, payload)
     local response_id = payload and payload.response_id or message_id
     if type == consts.UPSTREAM_TYPES.INVALIDATE and self.pending_responses
@@ -230,10 +246,8 @@ function session_upstream:send_message_update(message_id, type, payload)
     end
     if type == consts.UPSTREAM_TYPES.FUNCTION_CALL or type == consts.UPSTREAM_TYPES.FUNCTION_SUCCESS
         or type == consts.UPSTREAM_TYPES.FUNCTION_ERROR then
-        local row = message_repo.get(payload and payload.message_id)
-        if not row then return nil, "Call row unavailable for public projection" end
-        local session = session_upstream._session_repo.get(self.session_id)
-        if not session then return nil, "Session unavailable for public projection" end
+        local row, session = self:_projection_inputs(payload and payload.message_id)
+        if not row then return nil, "Call projection unavailable" end
         local existing = payload
         payload = details_projection.event(type, row, session.config)
         if not payload then return true end
@@ -246,8 +260,7 @@ function session_upstream:send_message_update(message_id, type, payload)
         end
     end
     if type == "tool_approval" then
-        local row = message_repo.get(payload and payload.message_id)
-        local session = session_upstream._session_repo.get(self.session_id)
+        local row, session = self:_projection_inputs(payload and payload.message_id)
         if not row or not session then return nil, "Approval projection unavailable" end
         local public = details_projection.row(row, session.config)
         if not public or not public.metadata.approval then return nil, "Approval projection unavailable" end
@@ -255,7 +268,8 @@ function session_upstream:send_message_update(message_id, type, payload)
         payload.approval = public.metadata.approval
     end
     if type == consts.UPSTREAM_TYPES.CONTENT or type == "thinking"
-        or type == consts.UPSTREAM_TYPES.FUNCTION_CALL then
+        or type == consts.UPSTREAM_TYPES.FUNCTION_CALL or type == "tool_approval"
+        or type == consts.UPSTREAM_TYPES.FUNCTION_ERROR or type == consts.UPSTREAM_TYPES.FUNCTION_SUCCESS then
         local sent, err = self:flush_response(response_id)
         if not sent then return nil, err end
     end

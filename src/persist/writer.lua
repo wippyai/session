@@ -328,8 +328,12 @@ function session_writer:add_response(content, metadata, calls, notes, trailing, 
     if id_err then return nil, nil, id_err end
     table.insert(rows, { message_id = assistant_id, type = "assistant", data = content, metadata = metadata })
     local call_ids = {}
-    local details_session, details_err = session_writer._session_repo.get(self.session_id, self.user_id)
-    if not details_session then return nil, nil, details_err or "Failed to read call details policy" end
+    local details_session
+    if #calls > 0 then
+        local details_err
+        details_session, details_err = session_writer._session_repo.get(self.session_id, self.user_id)
+        if not details_session then return nil, nil, details_err or "Failed to read call details policy" end
+    end
     for _, call in ipairs(calls) do
         local row_id, row_err = uuid.v7()
         if row_err then return nil, nil, row_err end

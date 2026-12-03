@@ -1030,6 +1030,8 @@ local function run(args)
             logger:debug("session already exists", { user_id = state.user_id, session_id = session_id })
             local session_info = state.active_sessions[session_id]
             if is_open then
+                session_info.finish_when_released = nil
+                if session_info.awaiting_holder then session_info.terminate_reason = nil end
                 if session_info.terminating then
                     session_info.terminating = false
                     session_info.terminate_reason = nil
@@ -1393,7 +1395,7 @@ local function run(args)
         -- A session that is running (not finishing) takes its wake-up also
         -- while the grace period after the last client's disconnect runs.
         if session_info then
-            if not session_info.terminating then
+            if session_info.pid and not session_info.awaiting_holder and not session_info.terminating then
                 local message_id = type(payload_data.message_id) == "string" and payload_data.message_id or nil
                 process.send(session_info.pid :: string, consts.TOPICS.FORM_ANSWER, { message_id = message_id })
             end
@@ -1637,6 +1639,10 @@ local function run(args)
                 -- Sessions a lapsed grace period already started to finish
                 -- go back to normal when a client returns.
                 for _, session_info in pairs(state.active_sessions) do
+                    if session_info.finish_when_released and session_info.terminate_reason == "shutdown" then
+                        session_info.finish_when_released = nil
+                        session_info.terminate_reason = nil
+                    end
                     if session_info.terminating and session_info.terminate_reason == "shutdown" then
                         session_info.terminating = false
                         session_info.terminate_reason = nil

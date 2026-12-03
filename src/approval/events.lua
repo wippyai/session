@@ -274,10 +274,11 @@ function events.not_run_payload(message_id: string, call_id: string, function_na
 end
 
 -- Publishes one tool_approval event.
-function events.publish_record(upstream: any, record: any, function_name: any, server_now: string)
+function events.publish_record(upstream: any, record: any, function_name: any, server_now: string, response_id: string?)
     if tool_meta.private(record.row_type, record.registry_id) then return true, nil end
-    return upstream:send_message_update(record.call_id, events.TOOL_APPROVAL,
-        events.tool_approval_payload(record, function_name, server_now))
+    local payload = events.tool_approval_payload(record, function_name, server_now)
+    payload.response_id = response_id
+    return upstream:send_message_update(record.call_id, events.TOOL_APPROVAL, payload)
 end
 
 -- Publishes the not-run settlement of one call (every row type).

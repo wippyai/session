@@ -758,7 +758,7 @@ local function call_row_writer(ctx: any, op: any): any
     return function(message_id, metadata) return ctx.writer:update_message_meta(message_id, metadata) end
 end
 
-local function settle_cancelled_call(ctx, call, message_id, call_type, validated, reason, write)
+local function settle_cancelled_call(ctx, call, message_id, call_type, validated, reason, write, response_id)
     call_type = call_type or call.type
     reason = reason or "Session stopped before the call executed"
     write = write or call_row_writer(ctx, nil)
@@ -774,6 +774,7 @@ local function settle_cancelled_call(ctx, call, message_id, call_type, validated
     if not private and not delegation then
         -- outcome matches the REST projection in api/session_messages.lua.
         ctx.upstream:send_message_update(call.id, consts.UPSTREAM_TYPES.FUNCTION_ERROR, {
+            response_id = response_id,
             message_id = message_id, call_id = call.id, function_name = call.name,
             error = reason, outcome = consts.FUNC_STATUS.CANCELLED,
         })
@@ -2258,7 +2259,7 @@ function message_handlers.agent_step(ctx, op)
                 if not intent then return nil, "Tool intent missing before cancellation" end
                 local _, cancel_err = settle_cancelled_call(ctx, call,
                     (call_message_ids :: table)[call.id], intent.type,
-                    validated_tools and validated_tools[call.id])
+                    validated_tools and validated_tools[call.id], nil, nil, response_id)
                 if cancel_err then return nil, cancel_err end
             end
         end
@@ -2585,7 +2586,7 @@ function message_handlers.process_tools(ctx, op)
         for _, call in ipairs(op.tool_calls) do
             local _, err = settle_cancelled_call(ctx, call, op.call_message_ids[call.id],
                 op.call_message_types and op.call_message_types[call.id],
-                op.validated_tools and op.validated_tools[call.id])
+                op.validated_tools and op.validated_tools[call.id], nil, nil, op.response_id)
             if err then return nil, err end
         end
         local settled, settle_err = settle_behavior_round(ctx, op, true)
@@ -2759,6 +2760,11 @@ function message_handlers.process_tools(ctx, op)
     run_tools = available_tools
 
     for call_id, tool_call in pairs(run_tools or {}) do
+        if tool_call.valid and ctx.config.delegation_func_id == tool_call.registry_id then
+            -- Delegation publishes its agent change during execution, without
+            -- a function_call event. Announce its originating step first.
+            ctx.upstream:flush_response(op.response_id)
+        end
         if tool_call.valid and (not ctx.config.delegation_func_id
             or tool_call.registry_id ~= ctx.config.delegation_func_id)
             and not tool_meta.private(op.call_message_types and op.call_message_types[call_id],
@@ -2806,6 +2812,7 @@ function message_handlers.process_tools(ctx, op)
     local end_turn = gated.end_turn == true
     local function announce_function_error(call_id, message_id, function_name, detail)
         ctx.upstream:send_message_update(call_id, consts.UPSTREAM_TYPES.FUNCTION_ERROR, {
+            response_id = op.response_id,
             message_id = message_id,
             call_id = call_id,
             function_name = function_name,
@@ -2853,7 +2860,7 @@ function message_handlers.process_tools(ctx, op)
             calls_cancelled = true
             local _, cancel_err = settle_cancelled_call(ctx, call, message_id,
                 op.call_message_types and op.call_message_types[call_id],
-                validated_tools and validated_tools[call_id], "Session stopped while the call was running", write_row)
+                validated_tools and validated_tools[call_id], "Session stopped while the call was running", write_row, op.response_id)
             if cancel_err then return fail_remaining(index, cancel_err) end
             goto continue_call
         end
@@ -3006,6 +3013,7 @@ function message_handlers.process_tools(ctx, op)
                 end
             elseif not is_delegation and not is_private then
                 ctx.upstream:send_message_update(call_id, consts.UPSTREAM_TYPES.FUNCTION_SUCCESS, {
+                    response_id = op.response_id,
                     message_id = message_id,
                     call_id = call_id,
                     function_name = result_data.tool_call.name

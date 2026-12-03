@@ -33,6 +33,12 @@ requirement `session_show_tool_details`, or `SESSION_SHOW_TOOL_DETAILS`, to
 `none` (default), `summary` or `full`. Boolean `true` and the string
 `"true"` mean full; false means none. Invalid values mean none and log a warning.
 
+The chat UI shows nothing new or less for apps that do not use the new
+features. An app that displays stored tool values outside the chat, for
+example an admin message view that prints REST history `data` or
+`metadata.result`, sets `session_show_tool_details: full` to keep seeing
+those values. Private tools and fields marked sensitive stay hidden.
+
 The `wippy.session.traits:call_details` agent trait accepts `arguments`,
 `result`, `error` and `timing` levels in its context. Optional
 `tools: { "<registry_id>": { result: summary } }` entries lower individual

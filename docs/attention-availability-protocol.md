@@ -751,8 +751,9 @@ test build must use an isolated cell with matching runtime and test settings.
 Release in this order: Host 1.0.74 first, then this Session, then the agent
 module with the marks. Roll back in the reverse order:
 
-1. Roll the agent module back to the version without the marks (for example
-   0.5.15). Do this before the Session rollback, because the row above shows
+1. Roll the agent module back to 0.5.16, the latest published version without
+   the marks. Version 0.5.15 also drops 0.5.16's Bedrock guardrails.
+   Do this before the Session rollback, because the row above shows
    that the marks with Session 0.7.4 turn confirm, select and capture into
    required approvals with cards.
 2. Roll the Session back to 0.7.4. Sessions and agents with `require:
