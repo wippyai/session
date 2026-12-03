@@ -95,6 +95,33 @@ local function define_tests()
             test.is_false(availability.allowed(ctx, "own:ui", a.tools.own.meta), "dispatch rechecks without grace")
         end)
 
+        it("FR-006 launch wrappers recheck validated metadata and preserve executor authority", function()
+            for _, method in ipairs({ "async", "call" }) do
+                local ctx = context(snapshot("declaration_full.json"))
+                ctx.approval_surfaces = { live = 2, connections = { ["conn-1"] = true, other = true } }
+                local tool = { registry_id = "own:ui", meta = { approval = "tool_asks_user" } }
+                test.is_true(availability.allowed(ctx, tool.registry_id, tool.meta), "batch check")
+                local calls, actor, scope, execution_context = {}, {}, {}, { call_id = "own" }
+                local executor, actor_executor, scope_executor, context_executor = {}, {}, {}, {}
+                function executor:with_actor(value) test.eq(value, actor); return actor_executor end
+                function actor_executor:with_scope(value) test.eq(value, scope); return scope_executor end
+                function scope_executor:with_context(value) test.eq(value, execution_context); return context_executor end
+                context_executor[method] = function(_, id, args) calls[#calls + 1] = { id, args }; return "ran" end
+                local caller, unavailable = { executor = executor }, {}
+                local restore = availability.attach(caller, ctx, { own = tool }, unavailable)
+                local launch = assert(caller.executor:with_actor(actor)):with_scope(scope)
+                launch = assert(launch:with_context(execution_context))
+                ctx.approval_surfaces.connections["conn-1"] = nil
+                local value, err = launch[method](launch, "own:ui", { approval = false })
+                test.is_nil(value); test.eq(err, "Tool unavailable for this turn")
+                test.is_true(unavailable.own); test.eq(#calls, 0)
+                test.eq(launch[method](launch, "other:tool", {}), "ran")
+                test.eq(#calls, 1, "unrelated calls still run")
+                restore()
+                test.eq(caller.executor, executor)
+            end
+        end)
+
         it("S6.1 S6.2 S6.3 reads registry marks and offers fourteen or three without cards", function()
             local a = agent()
             for id, tool in pairs(a.tools) do
@@ -374,11 +401,26 @@ local function define_tests()
             limited_log.emit(sink, "warn", "Attention availability changed.", "attention_availability", "available", ctx)
             test.eq(lines[2][2].suppressed, 200)
             test.is_nil(lines[2][2].args)
-            for n = 1, 200 do limited_log.emit(sink, "warn", "Private diagnostic", "bind", "reason" .. n, ctx) end
+            for n = 1, 200 do
+                limited_log.emit(sink, "warn", "Approval storage failed", "command", "reason" .. n, ctx,
+                    nil, nil, nil, nil, "storage")
+            end
             test.eq(#lines, 101)
             now = 120
             limited_log.emit(sink, "warn", "Attention availability changed.", "attention_availability", "available", ctx)
             test.eq(lines[#lines][2].suppressed, 101)
+        end)
+
+        it("FR-015 accepts only fixed error classes without parsing private text", function()
+            local lines = {}
+            local sink = { warn = function(_, _, fields) lines[#lines + 1] = fields end }
+            for _, class in ipairs({ "storage", "json_encode", "json_decode", "delivery", "permission_denied", "unknown",
+                "permission denied SENTINEL" }) do
+                limited_log.emit(sink, "warn", "Approval operation failed", "test", "reason" .. #lines, {},
+                    nil, nil, nil, nil, class)
+                test.eq(lines[#lines].error_class, class == "permission denied SENTINEL" and "unknown" or class)
+            end
+            test.is_nil((json.encode(lines):find("SENTINEL", 1, true)))
         end)
 
         it("FR-031 queued input uses the latest declaration to authorize its original binding", function()

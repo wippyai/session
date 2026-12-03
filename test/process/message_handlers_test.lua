@@ -235,6 +235,51 @@ end
 
 local function define_tests()
 
+    describe("Generic own UI tool launch availability", function()
+        before_all(function() wait_for_boot.run() end)
+        after_each(function() notice_fixtures.cleanup() end)
+        for _, method in ipairs({ "async", "call" }) do
+            it("FR-006 " .. method .. " settles a withdrawn tool without blocking unrelated calls", function()
+                local ctx = notice_fixtures.new_ctx({ protected = false })
+                ctx.turn_state.ui_action_runtime = { attention_snapshot = {
+                    browser = true, conn_pid = "own", groups = attention_availability.off("config_off") } }
+                ctx.approval_surfaces = { live = 2, connections = { own = true, other = true } }
+                local launched, executor = {}, {}
+                function executor:with_context() return self end
+                executor[method] = function(_, id)
+                    launched[#launched + 1] = id
+                    return { ok = true }
+                end
+                local caller = { executor = executor }
+                function caller:set_strategy() end
+                function caller:execute(_, tools)
+                    test.is_true(tools.own.valid, "the batch check allowed the tool")
+                    ctx.approval_surfaces.connections.own = nil
+                    local results = {}
+                    for call_id, tool in pairs(tools) do
+                        local launch = assert(self.executor:with_context({ call_id = call_id }))
+                        local value, err = launch[method](launch, tool.registry_id, tool.args)
+                        results[call_id] = { result = value, error = err, tool_call = tool }
+                    end
+                    return results
+                end
+                local op = notice_fixtures.round(ctx, {
+                    { id = "own", registry_id = notice_fixtures.PLAIN },
+                    { id = "other", registry_id = notice_fixtures.GRANTED },
+                }, caller)
+                op.validated_tools.own.meta = { approval = "tool_asks_user" }
+                local result, err = message_handlers.process_tools(ctx, op)
+                test.is_nil(err); test.not_nil(result)
+                test.eq(#launched, 1); test.eq(launched[1], notice_fixtures.GRANTED)
+                test.eq(notice_fixtures.row(op.call_message_ids.own).metadata.outcome, "unavailable")
+                test.eq(notice_fixtures.row(op.call_message_ids.other).metadata.status, consts.FUNC_STATUS.SUCCESS)
+                test.eq(#assert(approval_repo.list_pending(nil, ctx.session_id)), 0)
+                test.eq(#assert(approval_repo.list_grants(nil, ctx.session_id)), 0)
+                test.eq(caller.executor, executor, "restore both executor wrappers")
+            end)
+        end
+    end)
+
     describe("Private-only model steps", function()
         local original_new = tool_caller.new
         before_all(function() wait_for_boot.run() end)

@@ -2788,9 +2788,11 @@ function message_handlers.process_tools(ctx, op)
 
     local restore_timing
     durations, restore_timing = details_timing.attach(caller)
+    local restore_availability = attention_availability.attach(caller, ctx, validated_tools, unavailable_calls)
     local executed, results, execute_err = pcall(function()
         return caller:execute(session_context, run_tools, ctx.coordinator and ctx.coordinator.cancel)
     end)
+    restore_availability()
     restore_timing()
     if not executed then
         execute_err = tostring(results)

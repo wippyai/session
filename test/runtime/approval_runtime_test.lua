@@ -1618,6 +1618,45 @@ local function define_attention_tests()
             test.eq(current.revision, initial.revision)
         end)
 
+        it("FR-006 public own UI launch loses its originating surface with approval inactive", function()
+            local owner = new_user()
+            local session_id = new_session(owner, { { calls = {
+                { id = "own", tool = "approval_public_own_ui_tool", n = 1 },
+                { id = "other", tool = PLAIN, n = 2 },
+            } } })
+            assert(session_repo.update_session_meta(session_id, { config = {
+                agent_id = "app.runtime:own_ui_agent", active_traits = {},
+            } }))
+            local plugin = start_plugin(owner, { launch_guard = true })
+            local handle = via_plugin(plugin, session_id, owner, new_connection())
+            handle:open()
+            handle:surface(true)
+            handle:surface(true, new_connection())
+            local since = mark()
+            handle:message("Ask in your own UI and run the unrelated tool.")
+            await(function(topic, data)
+                return topic == "approval:launch_ready" and data.session_id == session_id
+            end, "the call after its batch check", since)
+            handle:surface(false)
+            turn_end(session_id, 2, since)
+            test.eq(launch_count(session_id), 1, "only the unrelated tool runs")
+            test.is_nil(storage():get("launch:" .. session_id .. ":1"))
+            test.not_nil(storage():get("launch:" .. session_id .. ":2"))
+            test.eq(count_logged(function(topic) return topic == "approval:own_ui" end, since), 0)
+            test.eq(count_logged(approval_event("pending", "own", session_id), since), 0)
+            test.eq(#assert(approval_repo.list_pending(nil, session_id)), 0)
+            test.eq(#assert(approval_repo.list_grants(nil, session_id)), 0)
+            local page = assert(message_repo.list_by_session(session_id, 100))
+            local settled = false
+            for _, row in ipairs(page.messages) do
+                if row.metadata and row.metadata.call_id == "own" then
+                    test.eq(row.metadata.outcome, "unavailable")
+                    settled = true
+                end
+            end
+            test.is_true(settled, "the unavailable call was stored")
+        end)
+
         it("S5.1 S5.2 FR-006 private tool_asks_user waits on its own UI without native cards at every level", function()
             for _, level in ipairs({ "marked", "all", "all_strict" }) do
                 local owner = new_user()

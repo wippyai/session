@@ -49,6 +49,28 @@ local function run(args: any)
     local session_id = args.session_id
     local storage = assert(store.get(STATE))
     local reply = storage:get("reply:" .. tostring(session_id))
+    if fixture.launch_guard then
+        local availability = require("attention_availability")
+        local attach = availability.attach
+        local held = false
+        availability.attach = function(caller, ctx, validated, unavailable)
+            local restore = attach(caller, ctx, validated, unavailable)
+            if held then return restore end
+            held = true
+            local execute = caller.execute
+            caller.execute = function(self, ...)
+                local conn = availability.snapshot(ctx).conn_pid
+                process.send(reply, "approval:launch_ready", { session_id = session_id, pid = process.pid() })
+                local deadline = time.now():unix() + 10
+                while ctx.approval_surfaces.connections[conn] do
+                    assert(time.now():unix() < deadline, "originating surface was not withdrawn")
+                    time.sleep("1ms")
+                end
+                return execute(self, ...)
+            end
+            return function() caller.execute = execute; restore() end
+        end
+    end
     if fixture.b10_context_during_read then
         local process_tools = message_handlers.process_tools
         message_handlers.process_tools = function(ctx, op)

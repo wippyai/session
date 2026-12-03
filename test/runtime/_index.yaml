@@ -686,7 +686,7 @@ entries:
       name: Own UI approval fixture
     model: gpt-4o
     prompt: Test only.
-    tools: [app.runtime:approval_own_ui_tool]
+    tools: [app.runtime:approval_own_ui_tool, app.runtime:approval_public_own_ui_tool, app.runtime:approval_plain_tool]
 
   - name: attention_full_agent
     kind: registry.entry
@@ -703,6 +703,18 @@ entries:
     meta:
       type: tool
       private: true
+      approval: tool_asks_user
+      input_schema: '{"type":"object","properties":{"n":{"type":"integer"}},"additionalProperties":false}'
+    source: file://approval_fixtures.lua
+    method: own_ui
+    modules: [ctx, store, time, sql]
+    imports:
+      consts: wippy.session:consts
+
+  - name: approval_public_own_ui_tool
+    kind: function.lua
+    meta:
+      type: tool
       approval: tool_asks_user
       input_schema: '{"type":"object","properties":{"n":{"type":"integer"}},"additionalProperties":false}'
     source: file://approval_fixtures.lua

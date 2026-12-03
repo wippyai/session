@@ -190,6 +190,50 @@ function availability.allowed(ctx, id, meta)
     return true
 end
 
+-- Recheck at the executor boundary, after the caller has prepared its actor,
+-- scope and context. Only the validated call supplies the tool's metadata.
+function availability.attach(caller, ctx, validated, unavailable)
+    local original = caller.executor
+    if original == nil then return function() end end
+    local function wrap(executor, call_id)
+        local function refused(id)
+            local call = call_id and validated and validated[call_id]
+            if call and call.registry_id == id and not availability.allowed(ctx, id, call.meta) then
+                unavailable[call_id] = true
+                return true
+            end
+            return false
+        end
+        return {
+            with_actor = function(_, actor)
+                local next_executor, err = executor:with_actor(actor)
+                if not next_executor then return nil, err end
+                return wrap(next_executor, call_id), err
+            end,
+            with_scope = function(_, scope)
+                local next_executor, err = executor:with_scope(scope)
+                if not next_executor then return nil, err end
+                return wrap(next_executor, call_id), err
+            end,
+            with_context = function(_, context)
+                local next_executor, err = executor:with_context(context)
+                if not next_executor then return nil, err end
+                return wrap(next_executor, context.call_id or call_id), err
+            end,
+            async = function(_, id, args)
+                if refused(id) then return nil, "Tool unavailable for this turn" end
+                return executor:async(id, args)
+            end,
+            call = function(_, id, args)
+                if refused(id) then return nil, "Tool unavailable for this turn" end
+                return executor:call(id, args)
+            end,
+        }
+    end
+    caller.executor = wrap(original, nil)
+    return function() caller.executor = original end
+end
+
 function availability.bind(ctx, agent)
     local bound = agent
     for key, tool in pairs(agent.tools or {}) do
