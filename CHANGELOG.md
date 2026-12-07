@@ -50,6 +50,27 @@
 * A Host answer to a UI action that has already ended (a repeat, or an answer after the action expired) is now logged as `UI action result ignored: the action already ended`. Before, it was logged as `UI action result accepted` with the Host's status, although the waiting tool kept the earlier result.
 * Opening a session right after the relay replaced the user hub (for example a new sign-in within 10 seconds of closing the session's last tab) no longer fails the first message with "Failed to create session: name already registered". The start waits until the old hub's plugin releases the session, at most 20 seconds, and then starts it.
 
+## [0.8.0](https://github.com/wippyai/session/compare/v0.7.4...v0.8.0) (2026-12-07)
+
+
+### ⚠ BREAKING CHANGES
+
+* **approval:** add `approval: tool_asks_user`, private tool rules and `all_strict`; under `require: all` unmarked private tools run without a card, and a tool `_control` overlay or agent switch that removes the approval trait turns native approval off until the trait returns
+* **attention:** Attention availability declarations and notices; Attention is on only with `attention.enabled: true` and needs Web Host 1.0.74
+* **details:** tool call details with none, summary and full levels and sensitive-field masks; raw tool details are hidden from clients by default, so an app that shows stored tool values outside the chat sets `session_show_tool_details: full`
+
+### Features
+
+* **approval:** add `approval: tool_asks_user`, private tool rules and `all_strict`; under `require: all` unmarked private tools run without a card, and a tool `_control` overlay or agent switch that removes the approval trait turns native approval off until the trait returns ([6e29032](https://github.com/wippyai/session/commit/6e29032d7d8e63e0ec64078d9f18118e9f279262))
+* **attention:** Attention availability declarations and notices; Attention is on only with `attention.enabled: true` and needs Web Host 1.0.74 ([6e29032](https://github.com/wippyai/session/commit/6e29032d7d8e63e0ec64078d9f18118e9f279262))
+* **details:** tool call details with none, summary and full levels and sensitive-field masks; raw tool details are hidden from clients by default, so an app that shows stored tool values outside the chat sets `session_show_tool_details: full` ([6e29032](https://github.com/wippyai/session/commit/6e29032d7d8e63e0ec64078d9f18118e9f279262))
+
+
+### Bug Fixes
+
+* **details:** keep private tool data and the Session's instruction to the model out of client history, live events, stop notices and logs ([6e29032](https://github.com/wippyai/session/commit/6e29032d7d8e63e0ec64078d9f18118e9f279262))
+* **session:** a session start after a quick reopen or a relay hub replacement waits for the old holder instead of failing with "name already registered" ([6e29032](https://github.com/wippyai/session/commit/6e29032d7d8e63e0ec64078d9f18118e9f279262))
+
 ## [0.7.4](https://github.com/wippyai/session/compare/v0.7.3...v0.7.4) (2026-11-30)
 
 
