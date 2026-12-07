@@ -8,6 +8,11 @@ entries:
       test_only: true
     data:
       fixtures:
+        viewer_check_live_descriptor.json: file://fixtures/viewer_check_live_descriptor.json
+        viewer_check_rest_denied.json: file://fixtures/viewer_check_rest_denied.json
+        viewer_check_failed_check.json: file://fixtures/viewer_check_failed_check.json
+        viewer_check_audit_record.json: file://fixtures/viewer_check_audit_record.json
+        viewer_check_settings.json: file://fixtures/viewer_check_settings.json
         assistant_thinking_after_step_masked.json: file://fixtures/assistant_thinking_after_step_masked.json
         assistant_thinking_full.json: file://fixtures/assistant_thinking_full.json
         assistant_thinking_none.json: file://fixtures/assistant_thinking_none.json
@@ -81,6 +86,28 @@ entries:
       message_repo: wippy.session.persist:message_repo
       upstream: wippy.session.process:upstream
       gate: wippy.session.approval:gate
+      wait_for_boot: app:wait_for_boot
+    method: run
+
+  - name: viewer_check_test
+    kind: function.lua
+    meta:
+      type: test
+      suite: session
+    source: file://viewer_check_test.lua
+    modules: [json, registry]
+    imports:
+      test: wippy.test:test
+      consts: wippy.session:consts
+      policy: wippy.session.details:policy
+      masks: wippy.session.details:masks
+      stream: wippy.session.details:stream
+      projection: wippy.session.details:projection
+      capabilities: wippy.session.api:get_capabilities
+      upstream: wippy.session.process:upstream
+      session_messages: wippy.session.api:session_messages
+      get_session: wippy.session.api:get_session
+      approval_repo: wippy.session.persist:approval_repo
       wait_for_boot: app:wait_for_boot
     method: run
 

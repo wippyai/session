@@ -2,6 +2,13 @@ version: "1.0"
 namespace: wippy.session.details
 
 entries:
+  - name: viewer
+    kind: library.lua
+    source: file://viewer.lua
+    modules: [json, security]
+    imports:
+      consts: wippy.session:consts
+
   - name: masks
     kind: library.lua
     source: file://masks.lua
@@ -58,3 +65,5 @@ entries:
       masks: wippy.session.details:masks
       preview: wippy.session.details:preview
       thinking: wippy.session.details:thinking
+      viewer: wippy.session.details:viewer
+      consts: wippy.session:consts

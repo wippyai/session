@@ -31,6 +31,8 @@ function stream.step(options: any): any
         local value = options.limits and options.limits() or {}
         value.app = value.app or consts.session_show_thinking()
         value.mode = value.mode or consts.session_thinking_stream()
+        value.viewer_check = consts.details_viewer_check()
+        if value.viewer_check then value.mode = "after_step" end
         value.level = policy.lowest(value.app, value.level or "none")
         value.revision = value.revision or 0
         if revision ~= nil and value.revision > revision then obsolete = true end
@@ -47,7 +49,8 @@ function stream.step(options: any): any
     function state:finish(outcome: string, current: any?)
         if first == nil or self.finished then return end
         self.duration_ms, self.finished = elapsed(first), true
-        emit({ state = "finished", duration_ms = self.duration_ms, outcome = outcome }, current or limits())
+        current = current or limits()
+        emit({ state = "finished", duration_ms = current.viewer_check and json.null or self.duration_ms, outcome = outcome }, current)
     end
     function state:queue_drained()
         obsolete = false

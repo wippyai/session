@@ -8,12 +8,15 @@ local json = require("json")
 local details_projection = require("details_projection")
 local details_policy = require("details_policy")
 local consts = require("consts")
+local logger = require("logger")
 
 local api = {
     _http = http,
     _security = security,
     _session_repo = session_repo,
     _message_repo = message_repo,
+    _logger = logger,
+    _now = function() return time.now():utc():format_rfc3339() end,
 }
 
 type SessionMessagesResponse = {
@@ -116,7 +119,7 @@ function api.handler()
         res:write_json({ success = false, error = pending_err })
         return
     end
-    local privacy_memo = {}
+    local privacy_memo = details_projection.request(session, api._security)
     local masks_loaded = false
     local function project(rows: any): (any, string?)
         if not masks_loaded and consts.session_show_thinking() == "full" then
@@ -169,6 +172,14 @@ function api.handler()
     result.prev_cursor = messages[#messages] and messages[#messages].message_id or nil
 
     -- Return JSON response
+    if consts.details_viewer_check() then
+        pcall(function()
+            api._logger:named("session.details.audit"):info("history read", {
+                reader_id = user_id, session_id = session_id,
+                details_revision = details_policy.revision(session.config), rows = #messages, at = api._now(),
+            })
+        end)
+    end
     res:set_content_type(http.CONTENT.JSON)
     res:set_status(http.STATUS.OK)
     res:write_json({

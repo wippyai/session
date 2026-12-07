@@ -210,6 +210,15 @@ entries:
         path: ".default"
     default: "none"
 
+  - name: details_viewer_check
+    kind: ns.requirement
+    meta:
+      description: "Check detail access for each authenticated reader"
+    targets:
+      - entry: wippy.session.env:details_viewer_check
+        path: ".default"
+    default: "false"
+
   - name: session_thinking_stream
     kind: ns.requirement
     meta:
@@ -280,6 +289,8 @@ entries:
       - entry: wippy.session.env:session_show_tool_details
         path: ".storage"
       - entry: wippy.session.env:session_show_thinking
+        path: ".storage"
+      - entry: wippy.session.env:details_viewer_check
         path: ".storage"
       - entry: wippy.session.env:session_thinking_stream
         path: ".storage"

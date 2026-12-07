@@ -129,7 +129,6 @@
         "meta": {
           "part": "thinking",
           "agent_id": "app.agents:billing",
-          "tool_id": null,
           "viewer_is_owner": true
         },
         "returns": false

@@ -115,6 +115,13 @@ entries:
       private: true
     variable: SESSION_SHOW_THINKING
 
+  - name: details_viewer_check
+    kind: env.variable
+    meta:
+      comment: Check the authenticated reader before returning details
+      private: true
+    variable: SESSION_DETAILS_VIEWER_CHECK
+
   - name: session_thinking_stream
     kind: env.variable
     meta:

@@ -37,6 +37,7 @@ local consts = {
         TOOL_APPROVAL_ENFORCEMENT = "wippy.session.env:tool_approval_enforcement",
         SESSION_SHOW_TOOL_DETAILS = "wippy.session.env:session_show_tool_details",
         SESSION_SHOW_THINKING = "wippy.session.env:session_show_thinking",
+        DETAILS_VIEWER_CHECK = "wippy.session.env:details_viewer_check",
         SESSION_THINKING_STREAM = "wippy.session.env:session_thinking_stream",
         ENCRYPTION_KEY = "ENCRYPTION_KEY"
     },
@@ -379,6 +380,7 @@ local consts = {
         TOOL_APPROVAL_ENFORCEMENT = "enforce",
         SESSION_SHOW_TOOL_DETAILS = "none",
         SESSION_SHOW_THINKING = "none",
+        DETAILS_VIEWER_CHECK = false,
         SESSION_THINKING_STREAM = "live",
     }
 }
@@ -410,6 +412,13 @@ function consts.normalize_thinking(value: any): string
     return visibility(value, "session_show_thinking")
 end
 
+function consts.normalize_viewer_check(value: any): boolean
+    if value == nil or value == false or value == "false" then return false end
+    if value == true or value == "true" then return true end
+    details_warn("invalid details_viewer_check; using true")
+    return true
+end
+
 function consts.normalize_thinking_stream(value: any): string
     if value == nil then return "live" end
     if value == "live" or value == "after_step" then return value end
@@ -419,7 +428,7 @@ end
 
 -- Parse each setting once per value, rather than warning on each row/chunk.
 local parsed_details: any = {}
-local function setting(id: string, normalize: any): string
+local function setting(id: string, normalize: any): any
     local value = (consts._details_env or env.get)(id)
     local saved = parsed_details[id]
     if not saved or saved.value ~= value then
@@ -435,6 +444,10 @@ end
 
 function consts.session_show_thinking(): string
     return setting(consts.ENV_IDS.SESSION_SHOW_THINKING, consts.normalize_thinking)
+end
+
+function consts.details_viewer_check(): boolean
+    return setting(consts.ENV_IDS.DETAILS_VIEWER_CHECK, consts.normalize_viewer_check)
 end
 
 function consts.session_thinking_stream(): string

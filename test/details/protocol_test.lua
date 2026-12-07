@@ -1141,10 +1141,13 @@ local function define_tests()
             local expected = fixture("capabilities_phase1").capabilities
             local original_consts = capabilities._consts
             capabilities._consts = { session_show_tool_details = function() return "full" end,
-                session_show_thinking = function() return "none" end, session_thinking_stream = function() return "live" end }
+                session_show_thinking = function() return "none" end, session_thinking_stream = function() return "live" end,
+                details_viewer_check = function() return false end }
             local actual = capabilities.describe()
             capabilities._consts = original_consts
             actual.attention = nil
+            test.eq(actual.details_viewer_check, false)
+            actual.details_viewer_check = nil
             actual.session_show_thinking, actual.session_thinking_stream, actual.thinking_stream = nil, nil, nil
             equal(actual, expected)
             local session = fixture("session_read").session

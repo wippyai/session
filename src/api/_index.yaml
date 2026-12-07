@@ -376,6 +376,7 @@ entries:
       router: app:api
     source: file://session_messages.lua
     modules:
+      - logger
       - http
       - json
       - security

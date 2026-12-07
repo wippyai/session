@@ -1612,6 +1612,7 @@ end
 
 function message_handlers.thinking_limits(ctx: any): any
     local app, mode = consts.session_show_thinking(), consts.session_thinking_stream()
+    if consts.details_viewer_check() then mode = "after_step" end
     local config = ctx.config
     local repo = ctx.writer._session_repo
     if app == "full" and mode == "live" and repo and type(repo.get) == "function" then

@@ -129,11 +129,14 @@ local function define_tests()
         it("P2 thinking_capabilities", function()
             local original = capabilities._consts
             capabilities._consts = { session_show_tool_details = function() return "full" end,
-                session_show_thinking = function() return "full" end, session_thinking_stream = function() return "live" end }
+                session_show_thinking = function() return "full" end, session_thinking_stream = function() return "live" end,
+                details_viewer_check = function() return false end }
             local ok, actual = pcall(capabilities.describe)
             capabilities._consts = original
             test.is_true(ok, tostring(actual))
             actual.attention, actual.message_receipt, actual.steering, actual.tool_approval = nil, nil, nil, nil
+            test.eq(actual.details_viewer_check, false)
+            actual.details_viewer_check = nil
             equal({ success = true, capabilities = actual }, fixture("thinking_capabilities"))
         end)
 
@@ -158,7 +161,8 @@ local function define_tests()
                 for _, level in ipairs({ "none", "summary", "full" }) do
                     for _, mode in ipairs({ "live", "after_step" }) do
                         capabilities._consts = { session_show_tool_details = function() return "none" end,
-                            session_show_thinking = function() return level end, session_thinking_stream = function() return mode end }
+                            session_show_thinking = function() return level end, session_thinking_stream = function() return mode end,
+                            details_viewer_check = function() return false end }
                         local value = capabilities.describe()
                         test.eq(value.thinking_stream, level == "full" and mode == "live")
                         test.eq(value.session_show_thinking, level); test.eq(value.session_thinking_stream, mode)

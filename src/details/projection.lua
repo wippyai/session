@@ -4,9 +4,12 @@ local policy = require("policy")
 local masks = require("masks")
 local preview = require("preview")
 local thinking = require("thinking")
+local viewer = require("viewer")
+local consts = require("consts")
 
 local projection: any = {}
 local NULL = json.null
+projection.request = viewer.request
 local CALL_KEYS = { "call_id", "function_name", "registry_id", "agent_id", "batch_id", "artifact_id" }
 local APPROVAL_KEYS = { "approval_id", "batch_id", "call_id", "state", "revision", "intent_digest",
     "requested_at", "expires_at", "decided_at", "decided_via", "then", "reason", "grant_id", "disposition" }
@@ -202,12 +205,16 @@ function projection.row(row: any, config: any, private_names: any, memo: any?): 
         out.response_id = type(meta.response_id) == "string" and meta.response_id or NULL
         local current = policy.current(config, meta.agent_id or config.agent_id, nil, nil, memo)
         local level = policy.read_thinking(meta.details, current.thinking)
+        level = viewer.level(memo, "thinking", meta.agent_id, nil, level)
         out.details = { thinking = thinking.descriptor(meta, level, memo and memo.thinking_values) }
         return out
     end
     local arguments, captured = decode_arguments(row.data)
     local current = policy.current(config, meta.agent_id or config.agent_id, meta.registry_id, arguments, memo)
     local effective = policy.read(meta.details, current)
+    for _, part in ipairs(policy.TOOL_PARTS) do
+        effective[part] = viewer.level(memo, part, meta.agent_id, meta.registry_id, effective[part])
+    end
     local status = meta.status or "pending"
     local outcome = meta.outcome
     if meta.result == "interrupted, outcome unknown" then outcome = "unknown" end
@@ -291,8 +298,9 @@ function projection.sensitive_session(repo: any, session_id: string, config: any
     return rows, memo, nil
 end
 
-function projection.history_summary(repo: any, session_id: string, config: any): (any, number?, string?)
-    local latest_row, count, cursor, names, memo = nil, 0, "", {}, {}
+function projection.history_summary(repo: any, session_id: string, config: any, memo: any?): (any, number?, string?)
+    memo = memo or {}
+    local latest_row, count, cursor, names = nil, 0, "", {}
     while true do
         local page, err = repo.list_by_session(session_id, 500, cursor, "before", true)
         if not page then return nil, nil, err end
@@ -325,12 +333,37 @@ function projection.history_summary(repo: any, session_id: string, config: any):
     return latest, count, nil
 end
 
-function projection.session(session: any): any
+function projection.session(session: any, memo: any?): any
     local levels = policy.current(session.config, session.config and session.config.agent_id, nil, nil)
     session.details = {}
-    for _, part in ipairs(policy.PARTS) do session.details[part] = levels[part] end
+    for _, part in ipairs(policy.PARTS) do
+        session.details[part] = viewer.level(memo, part, session.config and session.config.agent_id, nil, levels[part])
+    end
     session.details_revision = policy.revision(session.config)
     return session
+end
+
+-- Remove every live content copy after building the normal projection.
+-- Pending approval previews are the explicit consent exception (D7).
+function projection.live(value: any): any
+    if not value or not consts.details_viewer_check() then return value end
+    for _, part in pairs(value.details or {}) do
+        part.summary, part.preview, part.masked_paths, part.has_full = NULL, NULL, {}, false
+        part.text = nil
+    end
+    if value.metadata then
+        if value.type == "function" or value.type == "delegation" then
+            value.data, value.metadata.result, value.metadata.duration_ms = NULL, NULL, NULL
+        end
+        if value.metadata.reasoning then value.metadata.reasoning.duration_ms = NULL end
+    end
+    local approval = value.approval or (value.metadata and value.metadata.approval)
+    if approval and approval.state ~= "pending" and approval.display then
+        for _, key in ipairs({ "arguments", "cut", "numbers", "summary" }) do approval.display[key] = nil end
+    end
+    value.error = nil
+    value.duration_ms = NULL
+    return value
 end
 
 function projection.event(kind: string, row: any, config: any): any
@@ -352,7 +385,7 @@ function projection.event(kind: string, row: any, config: any): any
             payload.error = type(failure) == "string" and failure or json.encode(failure)
         end
     end
-    return payload
+    return projection.live(payload)
 end
 
 return projection
