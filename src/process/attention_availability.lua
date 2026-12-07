@@ -80,13 +80,20 @@ local function same(a, b)
     return true
 end
 
+-- A tombstone outlives relay messages that a dead connection left in flight.
+-- After this time a late declaration is not possible, so the tombstone goes.
+local TOMBSTONE_SECONDS = 300
+availability._now = nil :: any
+local function now() return (availability._now or function() return time.now():unix() end)() end
+
 local tracker = {}
 tracker.__index = tracker
 function availability.new()
-    return setmetatable({ sessions = {} }, tracker)
+    return setmetatable({ sessions = {}, disconnected = {} }, tracker)
 end
 
 function tracker:input(session_id, conn_pid, value, live)
+    if self.disconnected[conn_pid] then return false, "invalid_attention_availability" end
     local connections = self.sessions[session_id] or {}
     self.sessions[session_id] = connections
     local current = connections[conn_pid] or {}
@@ -128,15 +135,32 @@ function tracker:snapshot(session_id, conn_pid, bound)
 end
 
 function tracker:drop_connection(conn_pid)
-    local changed = {}
+    local changed, at = {}, now()
+    for pid, dropped_at in pairs(self.disconnected) do
+        if at - dropped_at >= TOMBSTONE_SECONDS then self.disconnected[pid] = nil end
+    end
     for session_id, connections in pairs(self.sessions) do
         local current = connections[conn_pid]
         if current and not current.disconnected then
+            self.disconnected[conn_pid] = at
             connections[conn_pid] = { invalid = "disconnected", surface_id = current.surface_id, disconnected = true }
             changed[#changed + 1] = session_id
         end
     end
     return changed
+end
+
+-- Queued activation still needs the disconnected surface identity. Once the
+-- session has settled, retain only the connection tombstone so delayed relay
+-- declarations cannot recreate a bucket or restore a dead connection.
+function tracker:prune(session_id, pending)
+    if pending then return end
+    local connections = self.sessions[session_id]
+    if not connections then return end
+    for conn_pid, current in pairs(connections) do
+        if current.disconnected then connections[conn_pid] = nil end
+    end
+    if next(connections) == nil then self.sessions[session_id] = nil end
 end
 
 function availability.reduce(snapshot, conn_pid, groups, revision)

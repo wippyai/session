@@ -21,6 +21,7 @@ local state_service = require("state_service")
 local approval_repo = require("approval_repo")
 local fx = require("gate_fixtures")
 local ui_action_broker = require("ui_action_broker")
+local limited_log = require("limited_log")
 
 local function plugin_message(topic, data, sender)
     return {
@@ -1311,6 +1312,13 @@ local function define_tests()
                 local broker: any = nil
                 local action_id, warnings = nil, {}
                 local terminal_attempts = 0
+                local function count(message)
+                    local n = 0
+                    for _, warning in ipairs(warnings) do if warning == message then n = n + 1 end end
+                    return n
+                end
+                -- The delivery WARN goes through the shared limiter; start from an empty one.
+                limited_log.reset()
                 ui_action_broker.new = function(deps)
                     deps.now = function() return 1000 end
                     broker = saved_new(deps)
@@ -1370,8 +1378,9 @@ local function define_tests()
                     probe(function()
                         test.is_true(terminal_attempts > 0, "config loss settles before any expiry tick")
                         if delivery_fails then
-                            test.eq(#warnings, 1)
-                            test.eq(warnings[1], "Attention terminal settlement awaits receiver death")
+                            test.eq(#warnings, 2)
+                            test.eq(count("Attention terminal settlement awaits receiver death"), 1)
+                            test.eq(count("Attention terminal result delivery failed"), 1)
                             test.not_nil(broker.pending[sid .. "\0" .. action_id])
                         else
                             test.eq(#warnings, 0)

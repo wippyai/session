@@ -461,6 +461,8 @@ function session_repo.update_attention_context(session_id, enabled, expected_rev
             latest.attention_updated_at, latest.attention_updated_by)
     end
 
+    -- This callback also reserves the caller's outcome before commit can
+    -- yield. A later availability loss must wait for the storage result.
     if can_commit and not can_commit() then
         dbtx:rollback()
         db:release()
@@ -472,9 +474,8 @@ function session_repo.update_attention_context(session_id, enabled, expected_rev
         db:release()
         return nil, 'ATTENTION_CONTEXT_STORAGE_UNAVAILABLE'
     end
-    db:release()
-
     if committed then committed() end
+    db:release()
     return attention_context(enabled, next_revision, now, updated_by)
 end
 

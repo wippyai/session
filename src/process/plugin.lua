@@ -20,7 +20,16 @@ local writer = require("writer")
 local upstream = require("upstream")
 local approval_surfaces = require("approval_surfaces")
 local attention_availability = require("attention_availability")
+local limited_log = require("limited_log")
 local plugin: any = { _logger = nil }
+
+-- One limiter key per tool: several stuck actions of one tool share one WARN
+-- a minute with a suppressed count, so the key map does not grow per action.
+local function warn_terminal_delivery(action)
+    limited_log.emit(plugin._logger or logger, "warn", "Attention terminal result delivery failed",
+        "ui_action_terminal_delivery", "delivery_failed",
+        { session_id = action.session_id }, action.registry_id, action.request_id, nil, nil, "delivery")
+end
 
 type PluginArgs = {
     user_id: string,
@@ -325,11 +334,7 @@ local function run(args)
         on_loss = function(session_id, conn_pid, groups)
             if notify_attention_loss then notify_attention_loss(session_id, conn_pid, groups) end
         end,
-        warn = function(action)
-            logger:warn("Attention terminal result delivery failed", {
-                session_id = action.session_id, call_id = action.request_id,
-            })
-        end,
+        warn = warn_terminal_delivery,
         monitor = function(pid)
             return process.monitor(pid)
         end,
@@ -386,7 +391,8 @@ local function run(args)
 
     local function record_availability(session_id, conn_pid, value, live)
         local ok, code = availability:input(session_id, conn_pid, value, live)
-        local current = availability.sessions[session_id][conn_pid]
+        local current = (availability.sessions[session_id] or {})[conn_pid]
+        if not current then return ok, code end
         if not current.monitored then
             local monitored = broker:retain_monitor(conn_pid)
             if not monitored then
@@ -449,6 +455,7 @@ local function run(args)
         for _, session_id in ipairs(availability:drop_connection(conn_pid)) do
             push_availability(session_id, conn_pid, attention_availability.off("disconnected"))
             broker:release_monitor(conn_pid)
+            availability:prune(session_id, state.active_sessions[session_id] ~= nil)
         end
         for _, session_id in ipairs(surfaces:drop_connection(conn_pid)) do
             broker:release_monitor(conn_pid)
@@ -868,6 +875,7 @@ local function run(args)
         end
         clear_handover(session_info)
         action_intents:forget(session_id)
+        availability:prune(session_id, false)
         fail_start_requests(session_info, message)
         if state.active_sessions[session_id] == session_info then
             state.active_sessions[session_id] = nil
@@ -1766,6 +1774,7 @@ local function run(args)
                             action_intents:finish(session_id)
                             if await_session_holder(session_id, session_info, refusal) then break end
                             action_intents:forget(session_id)
+                            availability:prune(session_id, false)
                             clear_handover(session_info)
                             fail_start_requests(session_info, refusal)
                             if state.active_sessions[session_id] == session_info then
@@ -1777,6 +1786,7 @@ local function run(args)
                             break
                         end
                         action_intents:forget(session_id)
+                        availability:prune(session_id, false)
                         clear_handover(session_info)
 
                         local start_failure = nil
@@ -1901,5 +1911,6 @@ local function run(args)
 end
 
 plugin.run = run
+plugin.warn_terminal_delivery = warn_terminal_delivery
 plugin.fire_session_end_hook = fire_session_end_hook
 return plugin

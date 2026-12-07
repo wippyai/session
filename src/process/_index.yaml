@@ -351,6 +351,7 @@ entries:
       - logger
       - funcs
     imports:
+      limited_log: wippy.session.approval:limited_log
       attention_availability: wippy.session.process:attention_availability
       message_repo: wippy.session.persist:message_repo
       consts: wippy.session:consts

@@ -454,6 +454,60 @@ local function define_tests()
             test.is_false(tracker:input("s", "old", fixture("declaration_full.json"), true))
         end)
 
+        it("prunes settled disconnected sessions back to the live set and refuses late declarations", function()
+            local tracker = availability.new()
+            tracker:input("live", "live-conn", fixture("declaration_full.json"), true)
+            for n = 1, 200 do
+                local sid, conn = "ended-" .. n, "closed-" .. n
+                tracker:input(sid, conn, fixture("declaration_full.json"), true)
+                tracker:drop_connection(conn)
+                tracker:prune(sid, true)
+                test.eq(tracker:snapshot(sid, conn, false).surface_id, "host-chat-1")
+                tracker:prune(sid, false)
+                test.is_nil(tracker.sessions[sid])
+                local late = fixture("declaration_full.json"); late.revision = 100
+                local ok, code = tracker:input(sid, conn, late, true)
+                test.is_false(ok)
+                test.eq(code, "invalid_attention_availability")
+                test.is_nil(tracker.sessions[sid])
+                test.is_false(tracker:input("live", conn, late, false))
+            end
+            test.eq(count(tracker.sessions), 1)
+            test.is_true(tracker:snapshot("live", "live-conn", true).groups.reads.available)
+        end)
+
+        it("expires connection tombstones five minutes after the disconnect", function()
+            local at = 1000
+            availability._now = function() return at end
+            local ok, err = pcall(function()
+                local tracker = availability.new()
+                tracker:input("s1", "old", fixture("declaration_full.json"), true)
+                tracker:drop_connection("old")
+                at = 1299
+                tracker:input("s2", "second", fixture("declaration_full.json"), true)
+                tracker:drop_connection("second")
+                test.eq(count(tracker.disconnected), 2)
+                at = 1300
+                tracker:input("s3", "third", fixture("declaration_full.json"), true)
+                tracker:drop_connection("third")
+                test.is_nil(tracker.disconnected.old)
+                test.eq(count(tracker.disconnected), 2)
+            end)
+            availability._now = nil
+            test.is_true(ok, tostring(err))
+        end)
+
+        it("prunes disconnected records without resetting a live connection revision", function()
+            local tracker = availability.new()
+            tracker:input("s", "old", fixture("declaration_full.json"), true)
+            tracker:input("s", "live", fixture("declaration_full.json"), true)
+            tracker:drop_connection("old")
+            tracker:prune("s", false)
+            test.eq(count(tracker.sessions.s), 1)
+            test.is_false(tracker:input("s", "live", fixture("declaration_full.json"), true))
+            test.is_false(tracker:input("s", "old", fixture("declaration_full.json"), true))
+        end)
+
         it("FR-024 FR-031 an expired queued route loses authority without becoming a non-browser turn", function()
             local tracker = availability.new()
             tracker:input("session-1", "conn-1", fixture("declaration_full.json"), true)
