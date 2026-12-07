@@ -9,6 +9,13 @@
 * When this fix and Agent's background-memory recall clarification are published and installed, affected users can remove their local checkpoint-task and memory-label patches. These changes are not included in Session 0.6.8.
 * PostgreSQL also requires the Runtime SQL timestamp-precision fix ([runtime #983](https://github.com/wippyai/runtime/pull/983)) so checkpoint cursors retain fractional seconds.
 
+## [0.8.1](https://github.com/wippyai/session/compare/v0.8.0...v0.8.1) (2026-12-07)
+
+
+### Bug Fixes
+
+* **traits:** add an icon to the call_details trait ([#136](https://github.com/wippyai/session/issues/136)) ([b496520](https://github.com/wippyai/session/commit/b49652039a31a408ef58f893726b392f75f90251))
+
 ## [0.8.0](https://github.com/wippyai/session/compare/v0.7.4...v0.8.0) (2026-12-07)
 
 All changes come from [#130](https://github.com/wippyai/session/issues/130) ([6e29032](https://github.com/wippyai/session/commit/6e29032d7d8e63e0ec64078d9f18118e9f279262)). It needs Web Host 1.0.74 and, with tool approval active, `wippy/agent` 0.5.17.
