@@ -24,6 +24,10 @@ local message_handlers = require("message_handlers")
 local control_handlers = require("control_handlers")
 local limited_log = require("limited_log")
 local approval_repo = require("approval_repo")
+local checkpoint = require("checkpoint")
+local title = require("title")
+local session = require("session")
+local llm = require("llm")
 
 local wait_for_boot = require("wait_for_boot")
 
@@ -145,14 +149,214 @@ local function define_tests()
         test.before_all(function() wait_for_boot.run() end)
         test.before_each(function()
             original.app, original.agent, original.tool = policy._app, policy._agent, policy._tool
+            original.open, original.generate, original.resolve = session.open, llm.generate, llm.resolve_model
+            original.details_env = consts._details_env
             policy._app = function() return "full" end
             policy._agent = function() return {} end
             policy._tool = tool
         end)
         test.after_each(function()
             policy._app, policy._agent, policy._tool = original.app, original.agent, original.tool
+            session.open, llm.generate, llm.resolve_model = original.open, original.generate, original.resolve
+            consts._details_env = original.details_env
             timing._now = nil
             fx.cleanup()
+        end)
+
+        it("C9-05 unstamped stored values stay restricted with every tool part at none", function()
+            local row, config = stored("call_legacy_no_stamp", fixture("call_legacy_no_stamp"))
+            local rows = projection.rows({ row }, config)
+            test.eq(#rows, 1)
+            for _, part in ipairs(policy.TOOL_PARTS) do
+                local detail = rows[1].details[part]
+                test.eq(detail.level, "none", part)
+                test.eq(detail.summary, NULL, part)
+                test.eq(detail.preview, NULL, part)
+                test.eq(detail.has_full, false, part)
+                equal(detail.masked_paths, {})
+            end
+            test.eq(rows[1].details.result.availability, "restricted")
+            test.eq(rows[1].details.arguments.availability, "restricted")
+            test.eq(rows[1].details.timing.availability, "restricted")
+            test.eq(rows[1].details.error.availability, "not_captured")
+            test.eq(rows[1].data, NULL)
+            test.eq(rows[1].metadata.result, NULL)
+            test.is_nil(row.metadata.details, "reading does not migrate storage")
+        end)
+
+        it("C9-05 an unstamped row without a stored result stays not_captured", function()
+            local row, config = stored("call_legacy_no_stamp", fixture("call_legacy_no_stamp"))
+            row.metadata.result = nil
+            local rows = projection.rows({ row }, config)
+            test.eq(#rows, 1)
+            test.eq(rows[1].details.result.level, "none")
+            test.eq(rows[1].details.result.availability, "not_captured")
+            test.eq(rows[1].metadata.result, NULL)
+        end)
+
+        it("C9-05 unstamped arguments distinguish stored undecodable and absent capture", function()
+            local captured, config = stored("call_legacy_no_stamp", fixture("call_legacy_no_stamp"))
+            local undecodable, absent = masks.copy(captured), masks.copy(captured)
+            undecodable.data, absent.data = "{invalid json", nil
+            local rows = projection.rows({ captured, undecodable, absent }, config)
+            test.eq(#rows, 3)
+            for index, availability in ipairs({ "restricted", "not_captured", "not_captured" }) do
+                test.eq(rows[index].details.arguments.level, "none")
+                test.eq(rows[index].details.arguments.availability, availability)
+                test.eq(rows[index].data, NULL)
+            end
+        end)
+
+        it("C9-05 a trusted migration stamp uses stored identities and the lower saved or current levels", function()
+            local row = stored("call_legacy_no_stamp", fixture("call_legacy_no_stamp"))
+            local migration_config = { agent_id = "unused-current-agent", call_details = {
+                arguments = "summary", result = "full", error = "none", timing = "full" } }
+            policy._agent = function(_, agent_id)
+                test.eq(agent_id, row.metadata.agent_id)
+                return {}
+            end
+            policy._tool = function(registry_id)
+                test.eq(registry_id, row.metadata.registry_id)
+                return tool()
+            end
+            -- Trusted app migration: save policy.stamp using the legacy row's identities.
+            row.metadata.details = policy.stamp(migration_config, row.metadata.agent_id,
+                row.metadata.registry_id, assert(json.decode(row.data)))
+            local stamp = masks.copy(row.metadata.details)
+            test.eq(policy.valid_stamp(stamp), true)
+            test.eq(stamp.v, 1)
+            test.eq(stamp.policy_revision, 1)
+            equal(stamp.masks, { arguments = { "/api_key" }, result = { "/access_token" } })
+            for part, level in pairs(migration_config.call_details) do test.eq(stamp[part], level, part) end
+            local migrated = projection.rows({ row }, migration_config)
+            test.eq(#migrated, 1)
+            for _, part in ipairs(policy.TOOL_PARTS) do test.eq(migrated[1].details[part].level, stamp[part], part) end
+            test.eq(migrated[1].details.result.availability, "available")
+            test.eq(migrated[1].metadata.result.access_token, masks.HIDDEN)
+            local missing = masks.copy(row)
+            missing.data, missing.metadata.result, missing.metadata.duration_ms = nil, nil, nil
+            local current = { agent_id = "unused-current-agent", call_details = {
+                arguments = "full", result = "summary", error = "full", timing = "none" } }
+            local rows = projection.rows({ row, missing }, current)
+            test.eq(#rows, 2)
+            for _, projected in ipairs(rows) do
+                for part, level in pairs({ arguments = "summary", result = "summary", error = "none", timing = "none" }) do
+                    test.eq(projected.details[part].level, level, part)
+                end
+            end
+            test.eq(rows[1].details.arguments.availability, "available")
+            test.eq(rows[1].details.result.availability, "available")
+            test.eq(rows[1].details.timing.availability, "restricted")
+            test.eq(rows[1].details.error.availability, "not_captured")
+            for _, part in ipairs(policy.TOOL_PARTS) do
+                test.eq(rows[2].details[part].availability, "not_captured", part)
+            end
+            equal(row.metadata.details, stamp)
+            test.is_nil((json.encode(rows):find("SECRET", 1, true)))
+        end)
+
+        it("T10-13 checkpoint input and summary retain private and hidden public call values", function()
+            local public, config = stored("call_success_none", fixture("call_success_none"))
+            public.data, public.metadata.result = '{"query":"HIDDEN-PUBLIC-ARGUMENT"}', "HIDDEN-PUBLIC-RESULT"
+            local private = masks.copy(public)
+            private.type, private.message_id = "private_function", "private-call"
+            private.data, private.metadata.result = '{"query":"PRIVATE-ARGUMENT"}', "PRIVATE-RESULT"
+            local rows = { private, public }
+            local visible = projection.rows(rows, config)
+            test.eq(#visible, 1)
+            test.eq(visible[1].details.result.level, "none")
+            test.eq(visible[1].details.result.availability, "restricted")
+            local query, contexts = {}, {}
+            function query:all() return rows, nil end
+            function contexts:type(_kind) return self end
+            function contexts:all() return {}, nil end
+            session.open = function()
+                return { messages = function() return query end, contexts = function() return contexts end }
+            end
+            llm.resolve_model = function() return { max_tokens = 200000 }, nil end
+            local summary = "Private call PRIVATE-ARGUMENT returned PRIVATE-RESULT; public call HIDDEN-PUBLIC-ARGUMENT returned HIDDEN-PUBLIC-RESULT."
+            local captured, calls = "", 0
+            llm.generate = function(builder)
+                calls = calls + 1
+                local parts = {}
+                for _, message in ipairs(builder:get_messages()) do
+                    for _, part in ipairs(message.content or {}) do parts[#parts + 1] = part.text or "" end
+                end
+                captured = table.concat(parts, "\n")
+                return { result = summary, finish_reason = "stop" }, nil
+            end
+            local result, err = checkpoint.handle({ session_id = public.session_id })
+            test.is_nil(err)
+            test.eq(result.summary, summary)
+            test.eq(calls, 1)
+            for _, value in ipairs({ "PRIVATE-ARGUMENT", "PRIVATE-RESULT", "HIDDEN-PUBLIC-ARGUMENT", "HIDDEN-PUBLIC-RESULT" }) do
+                test.contains(captured, value)
+                test.contains(result.summary, value)
+            end
+            test.eq(public.metadata.result, "HIDDEN-PUBLIC-RESULT", "storage remains internal and unfiltered")
+        end)
+
+        it("T10-13 title model input keeps checkpoint values unchanged at tool details none and full", function()
+            policy._app = nil -- Exercise the app setting through consts rather than the suite's policy override.
+            local rows = { { type = "user", data = "Plan the release.", metadata = {} },
+                { type = "assistant", data = "Release planned.", metadata = {} } }
+            local summary = "Private call PRIVATE-ARGUMENT returned PRIVATE-RESULT; public call HIDDEN-PUBLIC-ARGUMENT returned HIDDEN-PUBLIC-RESULT."
+            local query, contexts = {}, {}
+            function query:from_checkpoint() return self end
+            function query:all() return rows, nil end
+            function contexts:type(_kind) return self end
+            function contexts:all() return { { text = summary, time = "2026-12-07" } }, nil end
+            session.open = function()
+                return { messages = function() return query end, contexts = function() return contexts end }
+            end
+            local sent = {}
+            llm.generate = function(builder)
+                sent[#sent + 1] = masks.copy(builder:get_messages())
+                return { result = "Release planning" }, nil
+            end
+            for _, level in ipairs({ "none", "full" }) do
+                consts._details_env = function(id)
+                    if id == consts.ENV_IDS.SESSION_SHOW_TOOL_DETAILS then return level end
+                    if original.details_env then return original.details_env(id) end
+                    return nil
+                end
+                test.eq(consts.session_show_tool_details(), level)
+                local result, err = title.handle({ session_id = "session-title" })
+                test.is_nil(err)
+                test.eq(result.title, "Release planning")
+            end
+            test.eq(#sent, 2)
+            equal(sent[1], sent[2])
+            local encoded = json.encode(sent[1])
+            test.contains(encoded, summary)
+            test.contains(encoded, "User: Plan the release.")
+            test.contains(encoded, "Assistant: Release planned.")
+        end)
+
+        it("T10-13 live call events and stream chunks exclude checkpoint summaries at none and full", function()
+            for _, level in ipairs({ "none", "full" }) do
+                policy._app = function() return level end
+                local row, config = stored("call_success_full_masked", fixture("call_success_full_masked"))
+                row.metadata.checkpoint_summary = "SECRET-CHECKPOINT"
+                row.checkpoint_summary = "SECRET-CHECKPOINT"
+                for _, kind in ipairs({ "function_call", "function_success", "function_error", "tool_approval" }) do
+                    local event = projection.event(kind, row, config)
+                    test.not_nil(event, kind)
+                    test.eq(event.details.result.level, level, kind)
+                    test.is_nil(event.checkpoint_summary, kind)
+                    local encoded = json.encode(event)
+                    test.is_nil((encoded:find("checkpoint_summary", 1, true)), kind)
+                    test.is_nil((encoded:find("SECRET-CHECKPOINT", 1, true)), kind)
+                end
+                for _, kind in ipairs({ "chunk", "done", "error" }) do
+                    local event = stream.project({ type = kind, content = "Visible answer", error = "Failure",
+                        checkpoint_summary = "SECRET-CHECKPOINT", metadata = { checkpoint_summary = "SECRET-CHECKPOINT" } })
+                    test.not_nil(event, kind)
+                    local encoded = json.encode(event)
+                    test.is_nil((encoded:find("checkpoint_summary", 1, true)), kind)
+                    test.is_nil((encoded:find("SECRET-CHECKPOINT", 1, true)), kind)
+                end
+            end
         end)
 
         it("starts an approval-only response before its card and denial without running the tool", function()

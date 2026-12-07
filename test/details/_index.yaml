@@ -66,6 +66,10 @@ entries:
     imports:
       gate_fixtures: app.approval:gate_fixtures
       approval_repo: wippy.session.persist:approval_repo
+      checkpoint: wippy.session.funcs:checkpoint
+      title: wippy.session.funcs:title
+      session: wippy.session.persist:reader
+      llm: wippy.llm:llm
       message_handlers: wippy.session.process:message_handlers
       control_handlers: wippy.session.process:control_handlers
       limited_log: wippy.session.approval:limited_log
