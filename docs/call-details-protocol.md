@@ -513,15 +513,16 @@ passing a provider field through the current allow list is insufficient.
 ### 9.1 Capture and REST
 
 wippy/llm supplies internal `metadata.thinking` (readable text) and
-`metadata.thinking_kind`. Session stores the masked display text in
-`metadata.thinking`, the normalized kind in `metadata.thinking_kind`, the
+`metadata.thinking_kind`. Session stores the unmasked display text in
+`metadata.thinking` (internal; section 9.3 masks it on every send and
+projection), the normalized kind in `metadata.thinking_kind`, the
 content-free `metadata.reasoning = {duration_ms, kind}`, the step's internal
 `metadata.response_id`, and the assistant stamp from section 3. Project the
 saved step ID only as top-level `response_id`, never through metadata. Use
 null when a legacy row has no saved ID. Original signed blocks and opaque
-replay metadata remain internal and unchanged (D9). Masking the display capture must not
-rewrite those replay blocks. The display copy is masked so reload cannot
-restore a sensitive value.
+replay metadata remain internal and unchanged (D9). Masking the display
+capture never rewrites those replay blocks. Every client copy is masked by
+section 9.3, so a reload cannot restore a sensitive value.
 
 | `kind` | Meaning |
 | --- | --- |
@@ -543,8 +544,9 @@ labelling unknown capture as a provider decision.
 
 Every projected assistant row has `metadata.reasoning` with exactly
 `duration_ms` and `kind`. The duration is a nonnegative integer or explicit
-null when unmeasured, using section 9.2. Legacy rows without timing evidence use
-`{duration_ms: null, kind: "none"}`. No text, signature, error or nested
+null when unmeasured, using section 9.2. A legacy row without timing evidence
+has `duration_ms: null`; its `kind` follows the capture rules above (a
+legacy row without any capture has `kind: "none"`). No text, signature, error or nested
 provider field is allowed in `reasoning`. Extend the fresh assistant
 metadata object in `src/details/projection.lua`; never copy stored metadata.
 
@@ -560,7 +562,11 @@ The assistant's `data` remains its visible answer.
 | Nonempty readable text | `summary` | `available` | Label in `summary`, null preview, no `text`, `has_full: false`. |
 | Nonempty readable text | `none` | `restricted` | Null summary and preview, no `text`, `has_full: false`. |
 | Known withholding without readable text | Any | `provider_withheld` | Null summary and preview, no `text`, `has_full: false`. |
-| No capture, including legacy rows | Any | `not_captured` | Null summary and preview, no `text`, `has_full: false`. |
+| No capture, including legacy rows without capture | Any | `not_captured` | Null summary and preview, no `text`, `has_full: false`. |
+
+A legacy row with captured text but no section 3 stamp uses the lowest
+level of section 3 (no saved level), so it projects as `restricted` unless
+the current level and a saved stamp both allow more.
 
 `masked_paths` is always `[]` for thinking because text has no schema paths.
 Thinking history rows are terminal; `pending` is not used for them. Running
@@ -604,13 +610,23 @@ row ID for a step that is not persisted.
 | Chunk | Required fields in addition to the three identity/revision fields |
 | --- | --- |
 | Start | `type: "thinking"`, `state: "started"` |
-| Text delta | `type: "thinking"`, `content: <nonempty string>` |
+| Text delta | `type: "thinking"`, `content: <nonempty string>`, optional `kind` |
 | Finish | `type: "thinking"`, `state: "finished"`, `duration_ms: <integer or null>`, `outcome: "completed"`, `"stopped"` or `"error"` |
 
 Markers never contain `content` or `text`. Text deltas never contain `state`.
+A text delta carries `kind` only when the llm chunk names one of `summary`,
+`text` or `progress`; the Session drops any other value. The Host uses the
+latest `kind` of the step for the live caption ("Reasoning summary" for
+`summary`, "Progress notes" for `progress`) and shows the text disclaimer
+"Model reasoning. It may be wrong." while no kind has arrived. After the
+step, the stored row's `metadata.reasoning.kind` decides the caption.
 Construct each chunk afresh; provider fields, signatures and errors cannot
-be copied through. `outcome` here describes the model step, independently
-of tool outcomes in section 5.3.
+be copied through. `outcome` describes how the thinking interval ended,
+not the final outcome of the model step: `completed` when the thinking end
+event of section 9.2 closed it, `stopped` or `error` only when the step
+was stopped or failed while the pair was still open. A stop or failure after
+the finish sends no second finish; the existing terminal turn notifications
+report it. It is independent of tool outcomes in section 5.3.
 
 For a step with an observed thinking chunk, including an empty chunk that
 signals omitted reasoning, send exactly one start before any thinking text
@@ -667,7 +683,12 @@ when available; do not append it to the streamed copy and duplicate text.
 
 For a successful stored step, replace every exact occurrence of every
 sensitive string of at least four Unicode code points with
-`[hidden: sensitive]` before storing the display capture or sending it.
+`[hidden: sensitive]` before sending the display capture to any client.
+The stored `metadata.thinking` keeps the unmasked capture, like stored tool
+arguments and results (spec 6.1); it is internal and is never copied into a
+projection. Masking runs on every send and every history projection, so a
+mark found later masks the whole original value, also where it overlaps a
+value that was masked earlier.
 Use values from tool arguments and results anywhere in the session,
 including earlier turns and private tools. Sources are the saved and current
 marks in section 4, including `writeOnly` input properties. A marked object
@@ -678,15 +699,18 @@ current session masks on every history projection, including latest_message,
 so values discovered in later turns also mask earlier captured thinking.
 
 Match case-sensitively with no normalization, decoding or word-boundary
-requirement. At each position in the original text replace the longest
-matching sensitive string, then continue after it. Never match against an
+requirement. Find every occurrence of every sensitive string in the original
+text, including occurrences that overlap or touch each other. Merge
+overlapping and touching spans into one span, then replace each merged span
+with one `[hidden: sensitive]`. Example: with marked values `ABCD` and
+`CDEF`, `xABCDEFy` becomes `x[hidden: sensitive]y`. Never match against an
 inserted placeholder. The rule masks repeated copies and transport splits
 across chunks. It does not catch a value the model rewrites, inserts spaces
 into, splits in the generated text, or paraphrases. There is no automatic
 secret detector. `thinking_after_step_split.json` fixes the transport-split
 case and the earlier-turn input value.
 
-Both stream modes use the complete masked display capture for stored REST
+Both stream modes use the complete capture, masked at projection, for REST
 thinking. Live deltas remain unmasked and can reveal split values before
 the step completes; use after_step when that is unacceptable. Full provider
 replay data remains internal under section 9.1.
@@ -908,6 +932,7 @@ envelopes, following section 8.
 | `thinking_started.json`, `thinking_text.json`, `thinking_finished.json` | One step's markers and live content with the same identity and revision. |
 | `thinking_finished_stopped.json`, `thinking_finished_error.json` | An observed thinking interval closes without partial final text. |
 | `thinking_after_step_split.json` | An earlier-turn sensitive value split across chunks is masked after concatenation. |
+| `thinking_mask_overlap.json` | Overlapping and touching marked values merge into one masked span; the stored capture stays unmasked. |
 | `thinking_only_step.json` | Thinking alone creates no stored or history row. |
 | `thinking_capabilities.json`, `thinking_session_read.json` | App live capability with a lower effective session ceiling. |
 
