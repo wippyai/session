@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Documentation
+
+* Finalize the Phase 3 viewer-check and history-read audit contract in
+  `docs/call-details-protocol.md`. Add fixtures for descriptor-only live
+  events, REST denials, failed checks, audit fields and setting parsing.
+
 ### Features
 
 * Add `session_show_thinking` (`SESSION_SHOW_THINKING`), with `none`, `summary` and `full` levels. Its default is `none`, which sends no thinking stream chunks.

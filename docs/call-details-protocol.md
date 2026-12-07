@@ -42,7 +42,7 @@ There is no corresponding facade setting.
 | `session_show_tool_details` | `SESSION_SHOW_TOOL_DETAILS` | `none`, `summary`, `full` | `none` | P1 |
 | `session_show_thinking` | `SESSION_SHOW_THINKING` | `none`, `summary`, `full` | `none` | P2 |
 | `session_thinking_stream` | `SESSION_THINKING_STREAM` | `live`, `after_step` | `live` | P2 |
-| `details_viewer_check` | `SESSION_DETAILS_VIEWER_CHECK` | `true`, `false` | `false` | P3 |
+| `details_viewer_check` | `SESSION_DETAILS_VIEWER_CHECK` | `true`, `false`; invalid: on + WARN | `false` | P3 |
 
 For either visibility switch, boolean `true` and the environment string
 `"true"` read as `full`. Boolean `false` and `"false"` read as `none`.
@@ -75,8 +75,14 @@ Add `{entry: wippy.session.env:<name>, path: ".storage"}` to the existing
 The registration instructions define the required setup, not its implementation status.
 An absent stream mode uses `live` without a warning. An empty or invalid stream
 mode, including a boolean, uses `after_step` and logs one WARN for that setting
-when parsed. Do not log again for each chunk or row. An invalid viewer-check
-value enables the check with a warning, so it cannot silently disable it.
+when parsed. Do not log again for each chunk or row.
+
+An absent `details_viewer_check` uses `false` without a warning. Boolean
+`true` and string `"true"` enable it; boolean `false` and string `"false"`
+disable it. Values are case sensitive. Do not trim or lowercase them.
+Every other set value, including an empty string or null, enables the check
+and logs one WARN for that setting when parsed. The invalid value fails
+closed. Do not log again for each request, part, chunk or row.
 
 ## 2. Parts, levels and availability
 
@@ -203,7 +209,8 @@ through guessing. No new digest of a masked field is added.
 Use the existing history endpoint. No separate details endpoint is added.
 Every history response carries a P1 `details_revision` integer, and every
 projected row carries the same revision. Apply the projection to every row
-read path, including `latest_message` in a session read.
+read path, including `latest_message` in a session read. With viewer checking
+on, every REST path returning details or projected rows uses section 10.
 All detail responses, including session reads and capabilities, have
 `Cache-Control: no-store`.
 
@@ -401,6 +408,11 @@ At or above it, rebuild from filtered arguments. At summary,
 are absent. At none, all argument-derived display fields are absent and
 `data` is null. Private cards are never projected.
 
+With viewer checking on, live decided approvals omit all argument-derived
+display fields, even when the descriptor level meets the threshold above.
+The pending masked consent preview remains under D7. REST decided approvals
+use the reader's checked arguments level from section 10.
+
 The current approval `batch_peers` field is an array of static tool names,
 not an array of summary objects. Keep only public names, and do not add a
 new peer summary format in v1. If an implementation has argument-derived
@@ -441,6 +453,13 @@ entirely. Do not send it as raw error text or copy it into another part.
 Full values for "View all" still come from history; live descriptors carry
 only the bounded preview, except for P2 final thinking delivery below.
 
+With viewer checking on, all live parts are descriptor-only under section
+10. No preview, summary, full value, error text or duration is sent. The Host
+loads content for an opened row or thinking box through the existing REST
+history loader. It uses that reader's check, cache and invalidation rules
+(details spec 6.5). A part returned at `none` shows the existing restricted
+state. A full, available live descriptor does not authorize local content.
+
 A session configuration change sends `{type: "update", session_id,
 details_revision}` (P1), with a larger revision. Existing update fields may
 also be present under their own protocols. A `details_revision` is a
@@ -472,7 +491,7 @@ Keep the existing `{success: true, capabilities: {...}}` envelope and
 | `session_show_thinking` | Normalized app level | P2 |
 | `session_thinking_stream` | Configured `live` or `after_step` | P2 |
 | `thinking_stream` | Boolean, true only when `session_show_thinking` is `full`, `session_thinking_stream` is `live`, and viewer checking is off | P2 |
-| `details_viewer_check` | Boolean | P3 |
+| `details_viewer_check` | Normalized boolean; true forces descriptor-only live events and `thinking_stream: false` | P3 |
 
 Existing `message_receipt`, `steering` and `tool_approval` remain integer
 version capabilities. Other existing keys, such as `attention`, keep their
@@ -483,6 +502,9 @@ thinking is off. Missing `thinking_stream` means false; a missing
 `thinking_stream` is true, the effective level for the particular step must
 be full before text can stream. The capability cannot raise an agent limit,
 session limit or saved row level. Clients use REST when live text is disabled.
+With viewer checking on, advertise `details_viewer_check: true` and
+`thinking_stream: false`, even with full app thinking and configured live
+mode. `session_thinking_stream` still reports the configured mode.
 
 The session-read response keeps `success`, `server_now` and `session`.
 Existing `session_id`, `user_id`, `title`, `kind` and `status`
@@ -578,6 +600,8 @@ Thinking history rows are terminal; `pending` is not used for them. Running
 thinking uses stream markers instead of a provisional stored row.
 Withheld and missing capture retain their availability even at level none,
 as required by section 2. Content-free `reasoning` may remain at every level.
+With viewer checking on, REST still applies the thinking denial in section
+10. Live finish markers always use `duration_ms: null`.
 
 For available thinking at summary/full, `summary` is
 `Thought for <seconds> s` when duration exists. Format seconds as in section
@@ -663,6 +687,10 @@ Live text requires all of: app `thinking_stream: true`, effective step level
 full and effective mode live. In after_step mode or below full, the filter
 still consumes thinking internally but forwards only markers. Do not drop
 the internal llm input before the filter: doing so loses timing evidence.
+Viewer checking also suppresses all text deltas, including late deltas.
+It keeps content-free markers under the same app switch and evidence rules,
+but replaces the finish marker's duration with null. Internal measurement
+and stored timing are unchanged; checked REST controls their disclosure.
 The finish marker arrives when the answer or the first tool call starts, so
 the Host closes the visual thinking view and stops its live timer on that
 marker.
@@ -730,8 +758,9 @@ not a new text event. Finish does not contain final text or a descriptor,
 and does not promise that persistence has completed. The Host refreshes on
 the following existing content, function-call or terminal turn notification;
 successful row persistence must be visible before that notification.
-No text is sent at summary/none. The viewer check forces after_step and checked REST as in
-section 10; its content restrictions remain unchanged.
+No text is sent at summary/none. The viewer check forces effective after_step
+delivery and checked REST as in section 10. Its finish markers have null
+duration, and the configured stream mode remains unchanged.
 
 ### 9.4 Thinking-only storage limit
 
@@ -815,28 +844,99 @@ after an approval decision, with an inline panel and optional dialog (D10).
 
 ## 10. Viewer check and audit (phase 3)
 
-With `details_viewer_check: true`, perform
-`security.can("session.details.read", "session:<id>", meta)` for each part.
-P3 meta fields are `part`, `agent_id`, `tool_id` (the registry ID,
-null for thinking) and `viewer_is_owner` (boolean). Use the authenticated
-history reader's identity, never a model-supplied identity. Denial or inability
-to establish the viewer check lowers the part to none. The session's existing
-owner-access check is not broadened by this contract. Confirm security-scope
-support before implementing P3.
+Phase 3 follows details spec 4.2 (effective levels), 5.3 (viewer check),
+6.5 (history loading and cache) and 6.6 (history-read audit).
+The setting and its fail-closed parser are defined in section 1.
 
-Live events then carry descriptors without content for every part, even
-when a descriptor says full and available. Set `summary` and `preview`
-to null, `masked_paths` to [], omit thinking `text` and `error`, and
-set `has_full` false. Do not include `duration_ms` content; use null.
-The level and availability describe the session ceiling and captured state;
-they do not grant a particular viewer access. Strip argument-derived
-decided approval display fields too. Pending masked consent previews retain
-D7's authorized approval exception. The Host obtains detail content from
-REST with that reader's check. `thinking_stream` is false.
+### 10.1 Checked REST projection
 
-P3 audit records each history read with reader identity, session ID, time
-and revision, without content. No request identifies a single opened part,
-so the audit cannot claim which detail the person expanded.
+With `details_viewer_check` on, run the check inside the HTTP request in
+`src/api/session_messages.lua`. Apply it to every other REST path that
+returns details or a projected assistant or call row. The paths include
+`get_session`'s `latest_message` and history summary, and list paths when
+they project rows. The check uses the authenticated reader's actor and
+scope from the request. Never use a model-supplied identity.
+
+For each part of each row, call:
+
+```lua
+security.can("session.details.read", "session:<id>", {
+    part = part,
+    agent_id = agent_id,
+    tool_id = tool_id,
+    viewer_is_owner = viewer_is_owner,
+})
+```
+
+`part` is `arguments`, `result`, `error` or `timing` on a call row, and
+`thinking` on an assistant row. `agent_id` is the row's agent ID, or null
+when absent. `tool_id` is the registry ID, or null for thinking.
+`viewer_is_owner` is the boolean comparison of the reader's actor ID with
+the session's user ID. Null IDs mean absence, never an identity from model
+output. The Lua example names the values passed in the metadata map.
+
+Cache the decision per HTTP request for the same tuple
+`(part, agent_id, tool_id, viewer_is_owner)` within the checked session
+resource. Never reuse a decision across requests or session resources.
+A false result, an error (returned or raised), or a missing actor lowers
+that part to `none`. Cache failures as denials for the request too.
+If the actor is missing, do not call with an alternate identity.
+
+A true result permits only the lowest stamped and current level:
+`effective(part) = lowest(stamp, app, session, tool, viewer)` (spec 4.2).
+The viewer limit is `full` for true and `none` for denial. Reapply the
+current agent limit too, as required by section 3 and the section 13
+resolution of the spec formula. A true result never raises any limit.
+Availability still follows capture under section 2. Rebuild all content
+and approval display copies using the checked levels.
+
+The session's existing owner-access check is not broadened. Readers other
+than the session owner remain out of scope (spec open question 2; owner
+decision at gate G1). A positive details check cannot grant session access.
+
+### 10.2 Live delivery and Host loading
+
+With the check on, every live part is descriptor-only, even when its level
+is `full` and availability is `available`. Set `summary` and `preview` to
+null, `masked_paths` to `[]` and `has_full` to false. Omit thinking `text`
+and all `error` text. Set `duration_ms` to null. The level and availability
+describe the session ceiling and captured state, not the reader's access.
+
+Strip argument-derived decided approval display fields, including
+`arguments`, `cut`, `numbers`, `summary` and any argument-derived peer
+summaries. Static registry display fields can remain. The pending masked
+consent preview retains D7's authorized approval exception.
+
+Thinking uses effective `after_step` delivery. Send no text deltas, including
+late deltas. Keep content-free start and finish markers under section 9.2's
+app switch and evidence rules. The finish marker has `duration_ms: null`.
+Advertise `details_viewer_check: true` and `thinking_stream: false`.
+
+On a descriptor-only event, the Host loads an opened row or thinking box
+from REST history with the authenticated reader's check. Use the existing
+history loader, cache and invalidation rules (spec 6.5 and section 7).
+Do not treat a live descriptor as cached content. A part that REST returns
+at `none` shows the existing restricted state.
+
+### 10.3 History-read audit
+
+With the check on, write one structured INFO record per history read.
+Use logger name `session.details.audit` and message `history read`.
+The record has exactly these fields (spec 6.6):
+
+| Field | Value |
+| --- | --- |
+| `reader_id` | Authenticated reader's actor ID |
+| `session_id` | Session ID |
+| `details_revision` | Revision used for the projection |
+| `rows` | Count of projected rows in the returned history page |
+| `at` | UTC time in RFC 3339 format |
+
+Write the record after projection and before the response, including for
+an empty history page. Count returned rows after private-row filtering.
+Do not log content, part names or a claim about which detail was opened.
+A logging failure does not fail the read. With the check off, write no
+audit record. A projected latest row alone is not a history-read audit.
 
 ## 11. Compatibility
 
@@ -951,3 +1051,22 @@ The existing `test/details/protocol_test.lua` loads P1 fixtures through
 It requires Wippy modules and a test database. There is no separate offline
 fixture/doc test in this checkout. JSON parsing and contract inspection can
 run without Wippy; P2 implementation tests remain required before release.
+
+Phase 3 adds the fixtures below. The live, REST-denied, failed-check and
+settings fixtures use test-only `setup`, `input` and `expected` objects.
+The REST fixtures contain one stored history page before projection and
+the expected REST envelope after projection. The audit fixture is a
+structured log record, not a Session wire payload.
+The live call result uses the existing `function_success` event name.
+
+| Fixture | Contract case |
+| --- | --- |
+| `viewer_check_live_descriptor.json` | Live call result and thinking markers carry no detail content. |
+| `viewer_check_rest_denied.json` | Arguments allowed; result and thinking denied on one history page. |
+| `viewer_check_failed_check.json` | A raised security check lowers all five parts to none. |
+| `viewer_check_audit_record.json` | Exact history-read audit logger, level, message and fields. |
+| `viewer_check_settings.json` | Case-sensitive boolean parsing, defaults and one WARN for invalid values. |
+
+Phase 3 implementation must register these fixtures in
+`test/details/_index.yaml` and add the consuming tests. The fixtures alone
+do not implement viewer checking or demonstrate that it ran.

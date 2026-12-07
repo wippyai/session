@@ -1,0 +1,187 @@
+{
+  "_case": "Parse each setting once; repeated reads do not repeat WARN.",
+  "setup": {
+    "setting": "details_viewer_check",
+    "environment": "SESSION_DETAILS_VIEWER_CHECK",
+    "default": false,
+    "reads_after_parse": 3
+  },
+  "input": {
+    "cases": [
+      {
+        "name": "absent",
+        "present": false,
+        "value": null
+      },
+      {
+        "name": "boolean true",
+        "present": true,
+        "value": true
+      },
+      {
+        "name": "string true",
+        "present": true,
+        "value": "true"
+      },
+      {
+        "name": "boolean false",
+        "present": true,
+        "value": false
+      },
+      {
+        "name": "string false",
+        "present": true,
+        "value": "false"
+      },
+      {
+        "name": "empty string",
+        "present": true,
+        "value": ""
+      },
+      {
+        "name": "uppercase true",
+        "present": true,
+        "value": "TRUE"
+      },
+      {
+        "name": "uppercase false",
+        "present": true,
+        "value": "FALSE"
+      },
+      {
+        "name": "mixed case false",
+        "present": true,
+        "value": "False"
+      },
+      {
+        "name": "leading space",
+        "present": true,
+        "value": " true"
+      },
+      {
+        "name": "trailing space",
+        "present": true,
+        "value": "false "
+      },
+      {
+        "name": "arbitrary string",
+        "present": true,
+        "value": "invalid"
+      },
+      {
+        "name": "number zero",
+        "present": true,
+        "value": 0
+      },
+      {
+        "name": "number one",
+        "present": true,
+        "value": 1
+      },
+      {
+        "name": "explicit null",
+        "present": true,
+        "value": null
+      },
+      {
+        "name": "object",
+        "present": true,
+        "value": {}
+      },
+      {
+        "name": "array",
+        "present": true,
+        "value": []
+      }
+    ]
+  },
+  "expected": {
+    "cases": [
+      {
+        "name": "absent",
+        "details_viewer_check": false,
+        "warn_count": 0
+      },
+      {
+        "name": "boolean true",
+        "details_viewer_check": true,
+        "warn_count": 0
+      },
+      {
+        "name": "string true",
+        "details_viewer_check": true,
+        "warn_count": 0
+      },
+      {
+        "name": "boolean false",
+        "details_viewer_check": false,
+        "warn_count": 0
+      },
+      {
+        "name": "string false",
+        "details_viewer_check": false,
+        "warn_count": 0
+      },
+      {
+        "name": "empty string",
+        "details_viewer_check": true,
+        "warn_count": 1
+      },
+      {
+        "name": "uppercase true",
+        "details_viewer_check": true,
+        "warn_count": 1
+      },
+      {
+        "name": "uppercase false",
+        "details_viewer_check": true,
+        "warn_count": 1
+      },
+      {
+        "name": "mixed case false",
+        "details_viewer_check": true,
+        "warn_count": 1
+      },
+      {
+        "name": "leading space",
+        "details_viewer_check": true,
+        "warn_count": 1
+      },
+      {
+        "name": "trailing space",
+        "details_viewer_check": true,
+        "warn_count": 1
+      },
+      {
+        "name": "arbitrary string",
+        "details_viewer_check": true,
+        "warn_count": 1
+      },
+      {
+        "name": "number zero",
+        "details_viewer_check": true,
+        "warn_count": 1
+      },
+      {
+        "name": "number one",
+        "details_viewer_check": true,
+        "warn_count": 1
+      },
+      {
+        "name": "explicit null",
+        "details_viewer_check": true,
+        "warn_count": 1
+      },
+      {
+        "name": "object",
+        "details_viewer_check": true,
+        "warn_count": 1
+      },
+      {
+        "name": "array",
+        "details_viewer_check": true,
+        "warn_count": 1
+      }
+    ]
+  }
+}
