@@ -262,6 +262,32 @@ local function define_tests()
             test.eq(#result.checks, 5)
         end)
 
+        it("returned_error_cached_for_repeated_tuple", function()
+            local case = scenario()
+            local twin = masks.copy(case.input.history_page.messages[1])
+            twin.message_id = "call-twin"
+            table.insert(case.input.history_page.messages, 2, twin)
+            -- The first check of each part fails with an error. A repeated
+            -- check would succeed, so only the cached denial keeps the twin denied.
+            local failed = {}
+            local result = install(case, { check = function(_, _, meta)
+                if failed[meta.part] then return true end
+                failed[meta.part] = true
+                return true, "Synthetic check error"
+            end })
+            session_messages.handler()
+            test.eq(result.status, 200)
+            local calls = 0
+            for _, row in ipairs(result.body.messages) do
+                if row.message_id == case.input.history_page.messages[1].message_id or row.message_id == "call-twin" then
+                    calls = calls + 1
+                end
+                for _, part in pairs(row.details) do test.eq(part.level, "none") end
+            end
+            test.eq(calls, 2)
+            test.eq(#result.checks, 5)
+        end)
+
         it("allow_never_raises", function()
             local case = scenario()
             local row = case.input.history_page.messages[1]
