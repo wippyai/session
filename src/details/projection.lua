@@ -292,20 +292,37 @@ function projection.sensitive_session(repo: any, session_id: string, config: any
 end
 
 function projection.history_summary(repo: any, session_id: string, config: any): (any, number?, string?)
-    local rows, memo, err = projection.sensitive_session(repo, session_id, config)
-    if not rows then return nil, nil, err end
-    local latest, count, names = nil, 0, {}
-    for _, row in ipairs(rows) do
-        local meta = projection.metadata(row)
-        if projection.private(row, meta, memo) then
-            if meta.function_name then names[meta.function_name] = true end
-            if meta.registry_id then names[meta.registry_id] = true end
-        else
-            count = count + 1
-            if not latest then latest = row end
+    local latest_row, count, cursor, names, memo = nil, 0, "", {}, {}
+    while true do
+        local page, err = repo.list_by_session(session_id, 500, cursor, "before", true)
+        if not page then return nil, nil, err end
+        local messages = page.messages or {}
+        for index = #messages, 1, -1 do
+            local row = messages[index]
+            local meta = projection.metadata(row)
+            if projection.private(row, meta, memo) then
+                if meta.function_name then names[meta.function_name] = true end
+                if meta.registry_id then names[meta.registry_id] = true end
+            else
+                count = count + 1
+                if not latest_row then latest_row = row end
+            end
         end
+        if not page.has_more then break end
+        local next_cursor = page.next_cursor
+        if not next_cursor or next_cursor == cursor then return nil, nil, "Invalid history cursor" end
+        cursor = next_cursor
     end
-    return latest and projection.row(latest, config, names, memo) or nil, count, nil
+    if not latest_row then return nil, count, nil end
+    local latest = projection.row(latest_row, config, names, memo)
+    -- Only full thinking text needs the session masks, so load them only then.
+    local shown = latest and latest.details and latest.details.thinking
+    if shown and shown.has_full then
+        local rows, _, mask_err = projection.sensitive_session(repo, session_id, config, memo)
+        if not rows then return nil, nil, mask_err end
+        latest = projection.row(latest_row, config, names, memo)
+    end
+    return latest, count, nil
 end
 
 function projection.session(session: any): any

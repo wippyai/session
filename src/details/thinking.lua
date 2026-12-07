@@ -33,12 +33,17 @@ end
 -- More occurrences than this hide the whole text. A long run of one character
 -- holds an occurrence at every offset, and finding each one takes seconds.
 thinking.MASK_MATCH_LIMIT = 10000
+-- Each sensitive string costs one scan of the text. Past this many bytes of
+-- scanning (text length times strings) the whole text is hidden.
+thinking.MASK_WORK_LIMIT = 200 * 1024 * 1024
 
 -- Match all spans in the original text. Replacements never become input.
 function thinking.mask(text: string, values: any): string
     local reach: {[number]: number} = {}
-    local matches = 0
+    local matches, work = 0, 0
     for value in pairs(values or {}) do
+        work = work + #text + #value
+        if work > thinking.MASK_WORK_LIMIT then return masks.HIDDEN end
         local _, points = value:gsub("[^\128-\191]", "")
         if points >= 4 then
             local offset = 1

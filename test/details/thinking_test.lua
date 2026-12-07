@@ -419,6 +419,17 @@ local function define_tests()
             test.eq(thinking.mask("visible " .. string.rep("abcd", limit + 1), values), masks.HIDDEN)
         end)
 
+        it("P2 mask_work_limit_hides_whole_text", function()
+            local text = string.rep("x", 100 * 1024)
+            local per_value = #text + #"absent-value-0000"
+            local fits = math.floor(thinking.MASK_WORK_LIMIT / per_value)
+            local values = {}
+            for index = 1, fits do values[string.format("absent-value-%04d", index)] = true end
+            test.eq(thinking.mask(text, values), text)
+            values[string.format("absent-value-%04d", fits + 1)] = true
+            test.eq(thinking.mask(text, values), masks.HIDDEN)
+        end)
+
         it("P2 remember_masks_preserves_terminal_result", function()
             local ctx = fx.new_ctx({ protected = false })
             local id = assert(ctx.writer:add_message("private_function", '{"token":"SECRET"}', {
@@ -534,6 +545,41 @@ local function define_tests()
             local rows, memo, err = projection.sensitive_session(repo, "s", {})
             test.is_nil(err); test.eq(reads, 2); test.eq(#rows, 2)
             test.eq(projection.rows({ row }, {}, memo)[1].details.thinking.text, masks.HIDDEN)
+        end)
+
+        it("P2 history_summary_loads_masks_only_for_full_text", function()
+            local row = assistant(fixture("assistant_thinking_full"))
+            row.metadata.thinking = "xSECRETy"
+            local call = { message_id = "call", type = "private_function", data = '{"token":"SECRET"}',
+                metadata = { registry_id = "private" } }
+            local reads, remembered = 0, 0
+            local repo = {
+                list_by_session = function()
+                    reads = reads + 1
+                    return { messages = { row, call }, has_more = false }
+                end,
+                remember_thinking_masks = function()
+                    remembered = remembered + 1
+                    return true
+                end,
+            }
+            policy._tool = function() return { meta = { display = { sensitive = { arguments = { "/token" } } } } } end
+            for _, level in ipairs({ "none", "summary" }) do
+                reads, remembered = 0, 0
+                policy._thinking = function() return level end
+                local latest, count, err = projection.history_summary(repo, "s", {})
+                test.is_nil(err); test.eq(count, 1); test.eq(latest.message_id, row.message_id)
+                test.is_false(latest.details.thinking.has_full == true, level .. " must not expose full text")
+                test.eq(reads, 1, level .. " must read the history once")
+                test.eq(remembered, 0, level .. " must not remember thinking masks")
+            end
+            reads, remembered = 0, 0
+            policy._thinking = function() return "full" end
+            local latest, count, err = projection.history_summary(repo, "s", {})
+            test.is_nil(err); test.eq(count, 1)
+            test.eq(reads, 2, "full text must load the session masks")
+            test.eq(remembered, 1)
+            test.eq(latest.details.thinking.text, "x" .. masks.HIDDEN .. "y")
         end)
 
         it("P2 stream_order", function()

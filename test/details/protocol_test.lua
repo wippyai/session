@@ -275,7 +275,7 @@ local function define_tests()
             projection.row, policy.current = saved_row, saved_current
             test.is_true(ok, tostring(latest)); test.is_nil(err)
             test.eq(count, 2500); test.eq(latest.message_id, "m4999")
-            test.eq(projections, 1); test.eq(evaluations, 5001); test.eq(pages, 10)
+            test.eq(projections, 1); test.eq(evaluations, 1); test.eq(pages, 10)
         end)
 
         it("keeps unauthored inline artifact refs identical live, in messages and in latest_message", function()

@@ -564,6 +564,11 @@ The assistant's `data` remains its visible answer.
 | Known withholding without readable text | Any | `provider_withheld` | Null summary and preview, no `text`, `has_full: false`. |
 | No capture, including legacy rows without capture | Any | `not_captured` | Null summary and preview, no `text`, `has_full: false`. |
 
+A row with `not_captured` thinking, `reasoning.kind` `none` and a null
+`reasoning.duration_ms` is a step that did not think. A client shows no
+thinking box for it. A `not_captured` row with a measured duration (a
+stopped or failed step) shows the "not available" state.
+
 A legacy row with captured text but no section 3 stamp uses the lowest
 level of section 3 (no saved level), so it projects as `restricted` unless
 the current level and a saved stamp both allow more.
