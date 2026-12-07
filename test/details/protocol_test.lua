@@ -92,7 +92,7 @@ local function stored(name: string, expected: any): (any, any)
         prefix_fingerprint = "INTERNAL", checkpoint_summary = "INTERNAL", unknown_future_internal = "INTERNAL",
     }
     local config = { details_revision = 4, call_details = {} }
-    for _, part in ipairs(policy.PARTS) do config.call_details[part] = expected.details[part].level end
+    for _, part in ipairs(policy.TOOL_PARTS) do config.call_details[part] = expected.details[part].level end
     if name:find("not_approved") or name == "call_pending_approval_none" then
         meta.function_name, meta.registry_id = "delete_invoice", "app.tools:delete_invoice"
         meta.approval = masks.copy(expected.metadata.approval)
@@ -275,7 +275,7 @@ local function define_tests()
             projection.row, policy.current = saved_row, saved_current
             test.is_true(ok, tostring(latest)); test.is_nil(err)
             test.eq(count, 2500); test.eq(latest.message_id, "m4999")
-            test.eq(projections, 1); test.eq(evaluations, 1); test.eq(pages, 10)
+            test.eq(projections, 1); test.eq(evaluations, 5001); test.eq(pages, 10)
         end)
 
         it("keeps unauthored inline artifact refs identical live, in messages and in latest_message", function()
@@ -649,7 +649,9 @@ local function define_tests()
             test.eq(result.completed, true)
             test.eq(#ctx.config.active_traits, 0)
             local stamp = policy.stamp(ctx.config, ctx.config.agent_id, "tool", {})
-            for _, part in ipairs(policy.PARTS) do test.eq(stamp[part], "none", part) end
+            -- A tool stamp has no thinking part; thinking has its own assistant stamp.
+            for _, part in ipairs(policy.TOOL_PARTS) do test.eq(stamp[part], "none", part) end
+            test.is_nil(stamp.thinking)
         end)
 
         it("allows active traits only to lower the registry ceiling", function()
@@ -825,7 +827,7 @@ local function define_tests()
         it("shares privacy and peer lookups across three HTTP history pages and pending inputs", function()
             local saved_http, saved_repo, saved_sessions = session_messages._http, session_messages._message_repo, session_messages._session_repo
             local saved_get, saved_schema = tool_meta._registry_get, tool_meta._schema
-            local pages, reads = 0, {}
+            local pages, scans, reads = 0, 0, {}
             local response: any = nil
             local private_id, peer_id = "app.details:private-peer-generated", "app.details:archive_invoice"
             local function call(id, index, kind, private)
@@ -855,23 +857,28 @@ local function define_tests()
                 }
                 session_messages._session_repo = { get = function() return { user_id = security.actor():id(), config = {} } end }
                 session_messages._message_repo = {
-                    list_by_session = function(_, _, cursor)
-                        pages = pages + 1
-                        test.eq(cursor, pages == 1 and "" or "page-" .. (pages - 1))
-                        local rows = { call(private_id, pages .. "a"), call(private_id, pages .. "b"),
-                            call(private_id, pages .. "c", "private_function"), call(private_id, pages .. "d", "function", true) }
-                        if pages == 3 then
+                    list_by_session = function(_, _, cursor, _, privacy_only)
+                        local index = cursor == "" and 1 or (tonumber(cursor:match("%d+$")) or 0) + 1
+                        if privacy_only then scans = scans + 1
+                        else
+                            pages = pages + 1
+                            test.eq(cursor, pages == 1 and "" or "page-" .. (pages - 1))
+                        end
+                        local rows = { call(private_id, index .. "a"), call(private_id, index .. "b"),
+                            call(private_id, index .. "c", "private_function"), call(private_id, index .. "d", "function", true) }
+                        if index == 3 then
                             rows[#rows + 1] = call("public-tool", "public1")
                             rows[#rows + 1] = call("public-tool", "public2")
                             rows[#rows + 1] = call("delegated-agent", "delegate", "delegation")
                         end
-                        return { messages = rows, has_more = pages < 3, next_cursor = "page-" .. pages }
+                        return { messages = rows, has_more = index < 3, next_cursor = "page-" .. index }
                     end,
                     list_pending_inputs = function() return { call(private_id, "pending"), call("public-tool", "pending-public") } end,
                 }
                 session_messages.handler()
                 test.is_true(response.success)
                 test.eq(pages, 3)
+                test.eq(scans, 0)
                 test.eq(#response.messages, 3)
                 test.eq(#response.pending_inputs, 1)
                 test.eq(reads[private_id], 1, "one privacy lookup across all three pages")
@@ -883,7 +890,7 @@ local function define_tests()
             if not ok then error(err) end
         end)
 
-        it("bounds invalid-switch and removed-agent history diagnostics and reports suppression counts", function()
+        it("bounds removed-agent history diagnostics and reports suppression counts", function()
             local saved_emit, saved_now = limited_log.emit, limited_log._now
             local lines, now = {}, 1000
             local sink = { warn = function(_, message, fields) lines[#lines + 1] = { message = message, fields = fields } end }
@@ -892,7 +899,7 @@ local function define_tests()
                 limited_log._now = function() return now end
                 limited_log.emit = function(_, ...) return saved_emit(sink, ...) end
                 policy._agent = nil
-                policy._app = function() return "invalid-switch" end
+                policy._app = function() return "none" end
                 local rows = {}
                 for index = 1, 250 do rows[index] = { message_id = "m" .. index, type = "function", data = "{}",
                     metadata = { agent_id = "app.details:removed-agent", registry_id = "public-tool", result = "PRIVATE-RESULT", status = "success",
@@ -908,12 +915,12 @@ local function define_tests()
                 -- A full history page still evaluates each projected row;
                 -- verify its repeated diagnostics use the shared limiter.
                 projection.rows(rows, {})
-                test.eq(#lines, 3, "one line each for the unreadable agent, invalid trait and invalid switch")
+                test.eq(#lines, 2, "one line each for the unreadable agent and invalid trait")
                 now = now + 60
                 projection.row(rows[1], {})
-                test.eq(#lines, 6)
+                test.eq(#lines, 4)
                 local reasons = {}
-                for index = 4, 6 do
+                for index = 3, 4 do
                     local fields = lines[index].fields
                     test.eq(fields.agent_id, "app.details:removed-agent")
                     test.eq(fields.tool_id, "public-tool")
@@ -922,7 +929,6 @@ local function define_tests()
                 end
                 test.is_true(reasons.agent_unreadable)
                 test.is_true(reasons.invalid_trait)
-                test.is_true(reasons.invalid_switch)
             end)
             limited_log.emit, limited_log._now = saved_emit, saved_now
             limited_log.reset()
@@ -1131,13 +1137,15 @@ local function define_tests()
             test.is_nil(body.messages[1].metadata.details)
         end)
 
-        it("projects capabilities_phase1 and session_read P1 fields", function()
+        it("retains capabilities_phase1 and session_read P1 fields alongside P2", function()
             local expected = fixture("capabilities_phase1").capabilities
             local original_consts = capabilities._consts
-            capabilities._consts = { session_show_tool_details = function() return "full" end }
+            capabilities._consts = { session_show_tool_details = function() return "full" end,
+                session_show_thinking = function() return "none" end, session_thinking_stream = function() return "live" end }
             local actual = capabilities.describe()
             capabilities._consts = original_consts
             actual.attention = nil
+            actual.session_show_thinking, actual.session_thinking_stream, actual.thinking_stream = nil, nil, nil
             equal(actual, expected)
             local session = fixture("session_read").session
             session.details.thinking = nil
@@ -1145,6 +1153,7 @@ local function define_tests()
             session.details, session.details_revision = nil, nil
             session.config = { details_revision = 4, call_details = wanted.details }
             projection.session(session)
+            session.details.thinking = nil
             session.config = nil
             equal(session, wanted)
         end)

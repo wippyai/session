@@ -3,6 +3,7 @@ local time = require("time")
 local policy = require("policy")
 local masks = require("masks")
 local preview = require("preview")
+local thinking = require("thinking")
 
 local projection: any = {}
 local NULL = json.null
@@ -197,6 +198,11 @@ function projection.row(row: any, config: any, private_names: any, memo: any?): 
                 if type(value) == "number" and value >= 0 and value % 1 == 0 then out.metadata.usage[key] = value end
             end
         end
+        out.metadata.reasoning = thinking.reasoning(meta)
+        out.response_id = type(meta.response_id) == "string" and meta.response_id or NULL
+        local current = policy.current(config, meta.agent_id or config.agent_id, nil, nil, memo)
+        local level = policy.read_thinking(meta.details, current.thinking)
+        out.details = { thinking = thinking.descriptor(meta, level, memo and memo.thinking_values) }
         return out
     end
     local arguments, captured = decode_arguments(row.data)
@@ -246,6 +252,7 @@ end
 
 function projection.rows(rows: any, config: any, memo: any?): any
     memo = memo or {}
+    thinking.collect(rows, config, memo, projection.metadata)
     local names, out = {}, {}
     for _, row in ipairs(rows or {}) do
         local meta = projection.metadata(row)
@@ -261,33 +268,44 @@ function projection.rows(rows: any, config: any, memo: any?): any
     return out
 end
 
-function projection.history_summary(repo: any, session_id: string, config: any): (any, number?, string?)
-    local latest, count, cursor = nil, 0, ""
-    local memo = {}
+-- Load the entire session, not just the requested history page. A later call
+-- can introduce a sensitive value that also occurs in older thinking.
+function projection.sensitive_session(repo: any, session_id: string, config: any, memo: any?): (any, any, string?)
+    memo = memo or {}
+    local rows, cursor = {}, ""
     while true do
         local page, err = repo.list_by_session(session_id, 500, cursor, "before", true)
         if not page then return nil, nil, err end
-        local names, latest_row = {}, nil
-        for _, row in ipairs(page.messages or {}) do
-            -- Privacy needs no null preservation, detail policy or masks.
-            local meta = row.metadata
-            if type(row.metadata_json) == "string" then meta = json.decode(row.metadata_json) end
-            if type(meta) ~= "table" then meta = {} end
-            if projection.private(row, meta, memo) then
-                if meta.function_name then names[meta.function_name] = true end
-                if meta.registry_id then names[meta.registry_id] = true end
-            else
-                count = count + 1
-                latest_row = row
-            end
-        end
-        if not latest and latest_row then latest = projection.row(latest_row, config, names, memo) end
+        local messages = page.messages or {}
+        for index = #messages, 1, -1 do rows[#rows + 1] = messages[index] end
         if not page.has_more then break end
         local next_cursor = page.next_cursor
         if not next_cursor or next_cursor == cursor then return nil, nil, "Invalid history cursor" end
         cursor = next_cursor
     end
-    return latest, count, nil
+    local values, err = thinking.collect(rows, config, memo, projection.metadata, function(row, paths)
+        if type(repo.remember_thinking_masks) ~= "function" then return nil, "Cannot retain thinking masks" end
+        return repo.remember_thinking_masks(session_id, row.message_id, paths)
+    end)
+    if not values then return nil, nil, err end
+    return rows, memo, nil
+end
+
+function projection.history_summary(repo: any, session_id: string, config: any): (any, number?, string?)
+    local rows, memo, err = projection.sensitive_session(repo, session_id, config)
+    if not rows then return nil, nil, err end
+    local latest, count, names = nil, 0, {}
+    for _, row in ipairs(rows) do
+        local meta = projection.metadata(row)
+        if projection.private(row, meta, memo) then
+            if meta.function_name then names[meta.function_name] = true end
+            if meta.registry_id then names[meta.registry_id] = true end
+        else
+            count = count + 1
+            if not latest then latest = row end
+        end
+    end
+    return latest and projection.row(latest, config, names, memo) or nil, count, nil
 end
 
 function projection.session(session: any): any

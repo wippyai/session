@@ -1088,6 +1088,30 @@ function message_repo.update_metadata(message_id, metadata, expected_session_id,
     return merge_metadata(message_repo.get, exec_pooled, message_id, metadata, expected_session_id)
 end
 
+-- Keep remembered paths and concurrent tool results under the same lock.
+function message_repo.remember_thinking_masks(session_id: string, message_id: string, paths: any): (boolean?, string?)
+    return tx.run(function(dbtx)
+        local _, lock_err = message_date.lock_session(dbtx, session_id)
+        if lock_err then return nil, lock_err end
+        local row, read_err = message_repo.get(message_id, { tx = dbtx })
+        if not row then return nil, read_err end
+        if row.session_id ~= session_id then return nil, "Message belongs to different session" end
+        local meta = type(row.metadata) == "table" and row.metadata or {}
+        local saved = type(meta.thinking_masks) == "table" and meta.thinking_masks or {}
+        local merged: any = {}
+        local changed = false
+        for _, part in ipairs({ "arguments", "result" }) do
+            local old = details_masks.valid(saved[part]) and saved[part] or {}
+            merged[part] = details_masks.union(old, paths[part])
+            if #merged[part] ~= #old then changed = true end
+        end
+        if not changed then return true end
+        local updated, update_err = message_repo.update_metadata(message_id, { thinking_masks = merged }, session_id, { tx = dbtx })
+        if not updated then return nil, update_err end
+        return true
+    end)
+end
+
 -- Checks that `message_id` is a row of the session. Returns true, or nil and
 -- an error.
 local function anchor_exists(db, session_id, message_id)

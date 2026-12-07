@@ -19,6 +19,8 @@ api.SCHEMA = 'wippy.session.capabilities.v1'
 
 function api.describe()
     local attachments = api._context_attachments.capabilities()
+    local level = api._consts.session_show_thinking()
+    local mode = api._consts.session_thinking_stream()
     return {
         schema = api.SCHEMA,
         -- `received` echoes request_id, and an identical retry returns the same message.
@@ -33,6 +35,9 @@ function api.describe()
         tool_approval = 1,
         call_details = 1,
         session_show_tool_details = api._consts.session_show_tool_details(),
+        session_show_thinking = level,
+        session_thinking_stream = mode,
+        thinking_stream = level == "full" and mode == "live",
         details_limits = {
             preview_bytes = 8192, preview_depth = 6, string_bytes = 1024,
             key_chars = 128, summary_chars = 80,

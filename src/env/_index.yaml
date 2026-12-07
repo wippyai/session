@@ -108,6 +108,20 @@ entries:
       private: true
     variable: SESSION_SHOW_TOOL_DETAILS
 
+  - name: session_show_thinking
+    kind: env.variable
+    meta:
+      comment: Thinking visibility
+      private: true
+    variable: SESSION_SHOW_THINKING
+
+  - name: session_thinking_stream
+    kind: env.variable
+    meta:
+      comment: Thinking delivery mode
+      private: true
+    variable: SESSION_THINKING_STREAM
+
   # wippy.session.env:tool_approval_enforcement
   - name: tool_approval_enforcement
     kind: env.variable

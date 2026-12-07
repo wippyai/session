@@ -36,6 +36,8 @@ local consts = {
         UI_ACTION_TTL_SECONDS = "wippy.session.env:ui_action_ttl_seconds",
         TOOL_APPROVAL_ENFORCEMENT = "wippy.session.env:tool_approval_enforcement",
         SESSION_SHOW_TOOL_DETAILS = "wippy.session.env:session_show_tool_details",
+        SESSION_SHOW_THINKING = "wippy.session.env:session_show_thinking",
+        SESSION_THINKING_STREAM = "wippy.session.env:session_thinking_stream",
         ENCRYPTION_KEY = "ENCRYPTION_KEY"
     },
 
@@ -375,6 +377,9 @@ local consts = {
         GC_INTERVAL = "300s",
         UI_ACTION_TTL_SECONDS = 120,
         TOOL_APPROVAL_ENFORCEMENT = "enforce",
+        SESSION_SHOW_TOOL_DETAILS = "none",
+        SESSION_SHOW_THINKING = "none",
+        SESSION_THINKING_STREAM = "live",
     }
 }
 
@@ -382,18 +387,58 @@ local consts = {
 -- gate off for every session, a documented security downgrade for rollback.
 -- Any other value, including a missing or misspelt one, reads as "enforce",
 -- so a typo never turns enforcement off.
-function consts.normalize_tool_details(value: any, ctx: any?, tool_id: any?): string
+consts._details_env = nil :: any
+consts._details_warn = nil :: any
+local function details_warn(message: string)
+    if consts._details_warn then consts._details_warn(message)
+    else require("logger"):named("session.details"):warn(message) end
+end
+
+local function visibility(value: any, setting: string): string
     if value == true or value == "true" then return "full" end
-    if value == false or value == "false" or value == nil or value == "" then return "none" end
+    if value == false or value == "false" or value == nil then return "none" end
     if value == "none" or value == "summary" or value == "full" then return value end
-    require("limited_log").emit(require("logger"):named("session.details"), "warn",
-        "invalid session_show_tool_details; using none", "call_details", "invalid_switch", ctx, tool_id)
+    details_warn("invalid " .. setting .. "; using none")
     return "none"
 end
 
-function consts.session_show_tool_details(ctx: any?, tool_id: any?): string
-    local value = env.get(consts.ENV_IDS.SESSION_SHOW_TOOL_DETAILS)
-    return consts.normalize_tool_details(value, ctx, tool_id)
+function consts.normalize_tool_details(value: any, _ctx: any?, _tool_id: any?): string
+    return visibility(value, "session_show_tool_details")
+end
+
+function consts.normalize_thinking(value: any): string
+    return visibility(value, "session_show_thinking")
+end
+
+function consts.normalize_thinking_stream(value: any): string
+    if value == nil then return "live" end
+    if value == "live" or value == "after_step" then return value end
+    details_warn("invalid session_thinking_stream; using after_step")
+    return "after_step"
+end
+
+-- Parse each setting once per value, rather than warning on each row/chunk.
+local parsed_details: any = {}
+local function setting(id: string, normalize: any): string
+    local value = (consts._details_env or env.get)(id)
+    local saved = parsed_details[id]
+    if not saved or saved.value ~= value then
+        saved = { value = value, level = normalize(value) }
+        parsed_details[id] = saved
+    end
+    return saved.level
+end
+
+function consts.session_show_tool_details(_ctx: any?, _tool_id: any?): string
+    return setting(consts.ENV_IDS.SESSION_SHOW_TOOL_DETAILS, consts.normalize_tool_details)
+end
+
+function consts.session_show_thinking(): string
+    return setting(consts.ENV_IDS.SESSION_SHOW_THINKING, consts.normalize_thinking)
+end
+
+function consts.session_thinking_stream(): string
+    return setting(consts.ENV_IDS.SESSION_THINKING_STREAM, consts.normalize_thinking_stream)
 end
 
 function consts.tool_approval_enforcement(): string

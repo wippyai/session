@@ -3,6 +3,7 @@ local json = require("json")
 local security = require("security")
 local details_policy = require("details_policy")
 local details_masks = require("details_masks")
+local details_thinking = require("details_thinking")
 local limited_log = require("limited_log")
 local logger = require("logger"):named("session.writer")
 
@@ -326,14 +327,20 @@ function session_writer:add_response(content, metadata, calls, notes, trailing, 
     if notes_err then return nil, nil, notes_err end
     local assistant_id, id_err = uuid.v7()
     if id_err then return nil, nil, id_err end
-    table.insert(rows, { message_id = assistant_id, type = "assistant", data = content, metadata = metadata })
+    metadata = metadata or {}
     local call_ids = {}
     local details_session
-    if #calls > 0 then
+    local assistant_stamp = details_policy.thinking_stamp({}, metadata.agent_id)
+    if #calls > 0 or assistant_stamp.thinking ~= "none" then
         local details_err
         details_session, details_err = session_writer._session_repo.get(self.session_id, self.user_id)
         if not details_session then return nil, nil, details_err or "Failed to read call details policy" end
+        assistant_stamp = details_policy.thinking_stamp(details_session.config, metadata.agent_id)
     end
+    metadata.details = assistant_stamp
+    metadata.reasoning = details_thinking.reasoning(metadata)
+    metadata.thinking_kind = metadata.reasoning.kind
+    table.insert(rows, { message_id = assistant_id, type = "assistant", data = content, metadata = metadata })
     for _, call in ipairs(calls) do
         local row_id, row_err = uuid.v7()
         if row_err then return nil, nil, row_err end

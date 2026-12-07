@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Features
+
+* Add `session_show_thinking` (`SESSION_SHOW_THINKING`), with `none`, `summary` and `full` levels. Its default is `none`, which sends no thinking stream chunks.
+* Add `session_thinking_stream` (`SESSION_THINKING_STREAM`), with `live` and `after_step` modes. Its default is `live`. Live text requires full app and step permission; after_step sends markers and delivers masked text through history.
+* Add the assistant `thinking` detail part and content-free `metadata.reasoning`, containing only `duration_ms` and `kind`. History uses saved and current permissions and masks, and exposes the step ID as `response_id`.
+
 ### Bug Fixes
 
 * Preserve manual session names during automatic title generation. Running sessions publish both title paths through the existing owner using the stored title; renaming a stopped session persists without starting it.

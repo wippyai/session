@@ -7,6 +7,7 @@ local time = require("time")
 local json = require("json")
 local details_projection = require("details_projection")
 local details_policy = require("details_policy")
+local consts = require("consts")
 
 local api = {
     _http = http,
@@ -116,7 +117,28 @@ function api.handler()
         return
     end
     local privacy_memo = {}
-    messages = details_projection.rows(messages, session.config, privacy_memo)
+    local masks_loaded = false
+    local function project(rows: any): (any, string?)
+        if not masks_loaded and consts.session_show_thinking() == "full" then
+            for _, row in ipairs(rows) do
+                local meta = details_projection.metadata(row)
+                if row.type == "assistant" and type(meta.thinking) == "string" and meta.thinking ~= "" then
+                    local _, masks_memo = details_projection.sensitive_session(api._message_repo, session_id, session.config, privacy_memo)
+                    if not masks_memo then return nil, "Failed to read thinking masks" end
+                    masks_loaded = true
+                    break
+                end
+            end
+        end
+        return details_projection.rows(rows, session.config, privacy_memo), nil
+    end
+    local projection_err
+    messages, projection_err = project(messages)
+    if not messages then
+        res:set_status(http.STATUS.INTERNAL_ERROR)
+        res:write_json({ success = false, error = projection_err })
+        return
+    end
     -- An all-private page must not strand a client at an empty public cursor.
     local scanned_cursor = cursor
     while #messages == 0 and result.has_more do
@@ -134,7 +156,12 @@ function api.handler()
             return
         end
         result = page
-        messages = details_projection.rows(result.messages, session.config, privacy_memo)
+        messages, projection_err = project(result.messages)
+        if not messages then
+            res:set_status(http.STATUS.INTERNAL_ERROR)
+            res:write_json({ success = false, error = projection_err })
+            return
+        end
     end
     pending_inputs = details_projection.rows(pending_inputs, session.config, privacy_memo)
     -- Never expose a private row ID through a pagination cursor.

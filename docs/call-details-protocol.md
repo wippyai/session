@@ -709,6 +709,11 @@ across chunks. It does not catch a value the model rewrites, inserts spaces
 into, splits in the generated text, or paraphrases. There is no automatic
 secret detector. `thinking_after_step_split.json` fixes the transport-split
 case and the earlier-turn input value.
+When one thinking text holds more than 10 000 occurrences of sensitive
+strings, replace the whole text with one `[hidden: sensitive]`. A long run of
+one character can hold an occurrence at every offset, and the limit bounds
+the work of each projection. The limit fails closed: it hides more, never
+less.
 
 Both stream modes use the complete capture, masked at projection, for REST
 thinking. Live deltas remain unmasked and can reveal split values before
@@ -914,8 +919,8 @@ placement, content thresholds, preview size, masked copies and the phase
 rules above. The fixtures describe expected projections and do not imply
 that runtime implementation or integration tests have run.
 
-Phase 2 fixtures are listed below. `thinking_after_step_split.json` and
-`thinking_only_step.json` are scenario fixtures: `setup`, `input` and
+Phase 2 fixtures are listed below. `thinking_after_step_split.json`,
+`thinking_mask_overlap.json` and `thinking_only_step.json` are scenario fixtures: `setup`, `input` and
 `expected` are test-only objects, not Session payloads. All other thinking
 fixtures are complete stream chunks or individual projected assistant rows.
 `thinking_capabilities.json` and `thinking_session_read.json` are REST

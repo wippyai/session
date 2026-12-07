@@ -381,6 +381,7 @@ entries:
       - security
       - time
     imports:
+      consts: wippy.session:consts
       details_projection: wippy.session.details:projection
       details_policy: wippy.session.details:policy
       message_repo: wippy.session.persist:message_repo

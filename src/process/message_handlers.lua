@@ -1610,6 +1610,21 @@ function message_handlers.admit_answer(ctx)
     }} }
 end
 
+function message_handlers.thinking_limits(ctx: any): any
+    local app, mode = consts.session_show_thinking(), consts.session_thinking_stream()
+    local config = ctx.config
+    local repo = ctx.writer._session_repo
+    if app == "full" and mode == "live" and repo and type(repo.get) == "function" then
+        local session = repo.get(ctx.session_id, ctx.user_id)
+        -- A failed policy read cannot authorize live content.
+        if not session then return { app = app, level = "none", mode = mode,
+            revision = details_policy.revision(config) } end
+        config = session.config
+    end
+    local level = details_policy.current(config, ctx.config.agent_id, nil, nil).thinking
+    return { app = app, level = level, mode = mode, revision = details_policy.revision(config) }
+end
+
 -- Agent, provider, and configuration failures end the turn through fail_turn and keep
 -- the session open. Storage and consistency failures return nil, err, which the
 -- command bus treats as fatal.
@@ -1921,17 +1936,25 @@ function message_handlers.agent_step(ctx, op)
     end
 
     local visible_stream = false
+    local thinking_stamp = details_policy.thinking_stamp(ctx.config, ctx.config.agent_id)
     local filtered_target, close_stream, stream_err = details_stream.open(runtime_options.stream_target, response_id, function()
         local sent = ctx.upstream:flush_response(response_id)
         visible_stream = sent == true
         return visible_stream
-    end)
+    end, {
+        session_id = ctx.session_id,
+        revision = details_policy.revision(ctx.config),
+        limits = function() return message_handlers.thinking_limits(ctx) end,
+    })
     if stream_err then return nil, stream_err end
     runtime_options.stream_target = filtered_target
     agent = attention_availability.bind(ctx, agent)
     ctx.current_agent = agent
     local stepped, result, exec_err, exec_details = pcall(agent.step, agent, builder, runtime_options)
-    close_stream()
+    local thinking_outcome = (not stepped or exec_err or type(result) ~= "table") and "error"
+        or (result.stopped and "stopped" or "completed")
+    local thinking_capture = close_stream(thinking_outcome, type(result) == "table" and result.metadata or nil)
+    thinking_capture.details = thinking_stamp
     if not stepped then error(result) end
     if expiring_prompt_cache(agent) then
         remember_cache_activity(ctx, type(result) == "table" and result.tokens or nil)
@@ -1983,6 +2006,10 @@ function message_handlers.agent_step(ctx, op)
                 agent_id = ctx.config.agent_id,
                 model = ctx.config.model,
                 stopped = true,
+                thinking_kind = thinking_capture.thinking_kind,
+                reasoning = thinking_capture.reasoning,
+                response_id = response_id,
+                details = thinking_stamp,
                 generation_checkpoint_id = ctx.reader:get_context(consts.CONTEXT_KEYS.CURRENT_CHECKPOINT_ID) or "",
                 memory_recall_error = memory_recall_error
             }, {}, step_notes)
@@ -2040,6 +2067,11 @@ function message_handlers.agent_step(ctx, op)
                 model = ctx.config.model,
                 tokens = result.tokens,
                 truncated = true,
+                thinking = thinking_capture.thinking,
+                thinking_kind = thinking_capture.thinking_kind,
+                reasoning = thinking_capture.reasoning,
+                response_id = response_id,
+                details = thinking_stamp,
                 generation_checkpoint_id = ctx.reader:get_context(consts.CONTEXT_KEYS.CURRENT_CHECKPOINT_ID) or "",
                 memory_recall_error = memory_recall_error
             }, {}, step_notes, { truncation_notice })
@@ -2186,6 +2218,10 @@ function message_handlers.agent_step(ctx, op)
                 if k ~= "presentation" then metadata[k] = v end
             end
         end
+        -- Session owns display capture, timing, identity and permission. Provider
+        -- metadata cannot overwrite them. Replay blocks above stay untouched.
+        for key, value in pairs(thinking_capture) do metadata[key] = value end
+        metadata.thinking = thinking_capture.thinking
         -- Thinking blocks in result.metadata are bound to this prefix; later
         -- steps keep them only while the prefix is unchanged.
         metadata.prefix_fingerprint = result.prefix_fingerprint
@@ -2226,8 +2262,11 @@ function message_handlers.agent_step(ctx, op)
         -- Keep the complete step for model replay and checkpoints. Only its
         -- client projection is hidden, using the same classification as calls.
         metadata.private_step = nil
+        local visible_thinking = consts.session_show_thinking() ~= "none"
+            and thinking_stamp.thinking ~= "none"
+            and (thinking_capture.thinking_kind ~= "none" or thinking_capture.reasoning.duration_ms ~= json.null)
         if output_text == "" and not visible_stream and not (response and response.visible)
-            and not terminal_presentation and #intents > 0 then
+            and not visible_thinking and not terminal_presentation and #intents > 0 then
             local private_step = true
             for _, intent in ipairs(intents) do
                 if intent.type ~= consts.MSG_TYPE.PRIVATE_FUNCTION then private_step = false; break end

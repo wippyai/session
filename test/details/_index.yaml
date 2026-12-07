@@ -8,6 +8,22 @@ entries:
       test_only: true
     data:
       fixtures:
+        assistant_thinking_after_step_masked.json: file://fixtures/assistant_thinking_after_step_masked.json
+        assistant_thinking_full.json: file://fixtures/assistant_thinking_full.json
+        assistant_thinking_none.json: file://fixtures/assistant_thinking_none.json
+        assistant_thinking_not_captured.json: file://fixtures/assistant_thinking_not_captured.json
+        assistant_thinking_provider_withheld.json: file://fixtures/assistant_thinking_provider_withheld.json
+        assistant_thinking_summary.json: file://fixtures/assistant_thinking_summary.json
+        thinking_after_step_split.json: file://fixtures/thinking_after_step_split.json
+        thinking_capabilities.json: file://fixtures/thinking_capabilities.json
+        thinking_finished.json: file://fixtures/thinking_finished.json
+        thinking_finished_error.json: file://fixtures/thinking_finished_error.json
+        thinking_finished_stopped.json: file://fixtures/thinking_finished_stopped.json
+        thinking_mask_overlap.json: file://fixtures/thinking_mask_overlap.json
+        thinking_only_step.json: file://fixtures/thinking_only_step.json
+        thinking_session_read.json: file://fixtures/thinking_session_read.json
+        thinking_started.json: file://fixtures/thinking_started.json
+        thinking_text.json: file://fixtures/thinking_text.json
         call_cancelled.json: file://fixtures/call_cancelled.json
         call_error_full.json: file://fixtures/call_error_full.json
         call_error_summary.json: file://fixtures/call_error_summary.json
@@ -65,6 +81,33 @@ entries:
       message_repo: wippy.session.persist:message_repo
       upstream: wippy.session.process:upstream
       gate: wippy.session.approval:gate
+      wait_for_boot: app:wait_for_boot
+    method: run
+
+  - name: thinking_test
+    kind: function.lua
+    meta:
+      type: test
+      suite: session
+    source: file://thinking_test.lua
+    modules: [json, registry, uuid, security, time]
+    imports:
+      test: wippy.test:test
+      consts: wippy.session:consts
+      policy: wippy.session.details:policy
+      masks: wippy.session.details:masks
+      thinking: wippy.session.details:thinking
+      stream: wippy.session.details:stream
+      projection: wippy.session.details:projection
+      capabilities: wippy.session.api:get_capabilities
+      upstream: wippy.session.process:upstream
+      session_messages: wippy.session.api:session_messages
+      get_session: wippy.session.api:get_session
+      session_repo: wippy.session.persist:session_repo
+      message_repo: wippy.session.persist:message_repo
+      message_date: wippy.session.persist:message_date
+      tx: wippy.session.persist:tx
+      gate_fixtures: app.approval:gate_fixtures
       wait_for_boot: app:wait_for_boot
     method: run
 
