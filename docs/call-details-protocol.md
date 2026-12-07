@@ -662,7 +662,12 @@ signals omitted reasoning, send exactly one start before any thinking text
 and exactly one finish at the thinking end event below. Drain queued
 thinking before the finish. Multiple provider blocks belong to
 the same step and never add marker pairs. Flush the held `response_started`
-before the start marker. A step without thinking evidence sends no markers.
+before the start marker. The two messages use different routes:
+`response_started` goes through the session host and user hub to every
+connection, and stream chunks go straight to the stream target. Send order
+is therefore not delivery order, and a client can receive a stream chunk
+before its `response_started`. Clients match both by `response_id` and must
+accept either order. The same holds for answer content chunks. A step without thinking evidence sends no markers.
 The app switch at none suppresses all thinking chunks. When the app switch
 is on, lower agent/session levels still permit content-free markers.
 
@@ -869,11 +874,13 @@ security.can("session.details.read", "session:<id>", {
 ```
 
 `part` is `arguments`, `result`, `error` or `timing` on a call row, and
-`thinking` on an assistant row. `agent_id` is the row's agent ID, or null
-when absent. `tool_id` is the registry ID, or null for thinking.
+`thinking` on an assistant row. `agent_id` is the row's agent ID.
+`tool_id` is the registry ID; a thinking part has none. An absent ID is
+left out of the metadata map, so a policy reads it as a missing field
+(`nexists`), never as a placeholder value or an identity from model output.
 `viewer_is_owner` is the boolean comparison of the reader's actor ID with
-the session's user ID. Null IDs mean absence, never an identity from model
-output. The Lua example names the values passed in the metadata map.
+the session's user ID. The Lua example names the values passed in the
+metadata map.
 
 Cache the decision per HTTP request for the same tuple
 `(part, agent_id, tool_id, viewer_is_owner)` within the checked session
