@@ -143,6 +143,17 @@ local function define_tests()
             for key, value in pairs(saved.get) do get_session[key] = value end
         end)
 
+        it("setting_registry", function()
+            local variable = assert(registry.get("wippy.session.env:details_viewer_check"), "viewer env entry is registered")
+            local requirement = assert(registry.get("wippy.session:details_viewer_check"), "viewer requirement is registered")
+            local tools = assert(registry.get("wippy.session.env:session_show_tool_details"), "tool env entry is registered")
+            test.eq(variable.data.variable, "SESSION_DETAILS_VIEWER_CHECK", "viewer env name")
+            test.eq(requirement.data.default, "false", "viewer requirement default is the string false")
+            equal(requirement.data.targets, { { entry = "wippy.session.env:details_viewer_check", path = ".default" } })
+            test.not_nil(tools.data.storage, "tool env storage is configured")
+            test.eq(variable.data.storage, tools.data.storage, "viewer and tool details share env storage")
+        end)
+
         it("settings_fixture", function()
             local case = fixture("viewer_check_settings")
             for index, input in ipairs(case.input.cases) do

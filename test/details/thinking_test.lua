@@ -354,6 +354,40 @@ local function define_tests()
             end
         end)
 
+        it("P2 thinking_four_layer_matrix", function()
+            -- Only the app setting accepts boolean aliases; malformed limits deny.
+            local values = {
+                { value = "none", app = 0, limit = 0 },
+                { value = "summary", app = 1, limit = 1 },
+                { value = "full", app = 2, limit = 2 },
+                { value = true, app = 2, limit = 0 },
+                { value = false, app = 0, limit = 0 },
+                { value = "unknown", app = 0, limit = 0 },
+                { value = 3, app = 0, limit = 0 },
+            }
+            local levels = { "none", "summary", "full" }
+            policy._thinking = nil
+            consts._details_warn = function() end
+            for _, app in ipairs(values) do
+                consts._details_env = function() return app.value end
+                for _, agent in ipairs(values) do
+                    policy._agent = function()
+                        return { { id = policy.TRAIT_ID, context = { thinking = agent.value } } }
+                    end
+                    for _, session in ipairs(values) do
+                        local current = policy.current({ call_details = { thinking = session.value } }, "agent", nil, nil)
+                        for _, row in ipairs(values) do
+                            local stamp = { v = 1, thinking = row.value, policy_revision = 1 }
+                            local expected = levels[math.min(app.app, agent.limit, session.limit, row.limit) + 1]
+                            local label = string.format("app=%s agent=%s session=%s row=%s",
+                                tostring(app.value), tostring(agent.value), tostring(session.value), tostring(row.value))
+                            test.eq(policy.read_thinking(stamp, current.thinking), expected, label)
+                        end
+                    end
+                end
+            end
+        end)
+
         it("P2 permission_lowering", function()
             for _, level in ipairs({ "none", "summary" }) do
                 policy._agent = function() return {} end
