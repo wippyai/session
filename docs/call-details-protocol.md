@@ -46,8 +46,9 @@ There is no corresponding facade setting.
 
 For either visibility switch, boolean `true` and the environment string
 `"true"` read as `full`. Boolean `false` and `"false"` read as `none`.
-An absent, empty or invalid visibility value reads as `none`; invalid
-values log a warning. Values are case sensitive. Unset tool visibility
+An absent visibility value uses `none` without a warning. An empty or invalid
+visibility value uses `none` and logs one WARN for that setting when parsed.
+Values are case sensitive; do not trim or lowercase them. Unset tool visibility
 means `none` for arguments, result, error and timing, including decided
 approval rows. Pending approval previews have the exception in section 6.
 
@@ -72,7 +73,9 @@ Add `{entry: wippy.session.env:<name>, path: ".storage"}` to the existing
 ```
 
 The registration instructions define the required setup, not its implementation status.
-Invalid stream mode uses `after_step` with a warning. An invalid viewer-check
+An absent stream mode uses `live` without a warning. An empty or invalid stream
+mode, including a boolean, uses `after_step` and logs one WARN for that setting
+when parsed. Do not log again for each chunk or row. An invalid viewer-check
 value enables the check with a warning, so it cannot silently disable it.
 
 ## 2. Parts, levels and availability
@@ -209,6 +212,7 @@ All detail responses, including session reads and capabilities, have
 | Field | Type and meaning | Phase |
 | --- | --- | --- |
 | `message_id`, `session_id` | Existing row and session identifiers | Existing |
+| `response_id` | Assistant model step ID for matching thinking chunks to history; null on legacy rows without a saved ID | P2, assistant only |
 | `type` | Existing `function`, `delegation` or `assistant` | Existing |
 | `date` | Existing stored RFC 3339 timestamp | Existing |
 | `data` | Call arguments as masked JSON text at full, otherwise JSON null. Assistant visible answer text is unchanged. | Existing, filtered P1 |
@@ -467,15 +471,18 @@ Keep the existing `{success: true, capabilities: {...}}` envelope and
 | `details_limits.summary_chars` | `80`, summary target rather than a full-value cap | P1 |
 | `session_show_thinking` | Normalized app level | P2 |
 | `session_thinking_stream` | Configured `live` or `after_step` | P2 |
-| `thinking_stream` | Boolean, true only when live text streaming is enabled by the app and not disabled by viewer checking | P2 |
+| `thinking_stream` | Boolean, true only when `session_show_thinking` is `full`, `session_thinking_stream` is `live`, and viewer checking is off | P2 |
 | `details_viewer_check` | Boolean | P3 |
 
 Existing `message_receipt`, `steering` and `tool_approval` remain integer
 version capabilities. Other existing keys, such as `attention`, keep their
 own contract. Fixtures focus on the fields relevant here. A P1 server omits
-P2 and P3 fields; clients treat missing thinking visibility as none and
-missing `thinking_stream` as false. Even when `thinking_stream` is true,
-the effective session thinking level must be full before text can stream.
+P2 and P3 fields. Missing `call_details: 1` or `session_show_thinking` means
+thinking is off. Missing `thinking_stream` means false; a missing
+`session_thinking_stream` never authorizes live text. Even when
+`thinking_stream` is true, the effective level for the particular step must
+be full before text can stream. The capability cannot raise an agent limit,
+session limit or saved row level. Clients use REST when live text is disabled.
 
 The session-read response keeps `success`, `server_now` and `session`.
 Existing `session_id`, `user_id`, `title`, `kind` and `status`
@@ -486,7 +493,7 @@ nothing waits; `tool_approval` has `active`, `revision` and `grants`.
 | Session field | Meaning | Phase |
 | --- | --- | --- |
 | `session.details.arguments/result/error/timing` | Effective default tool levels for this reader and current session agent | P1 |
-| `session.details.thinking` | Effective thinking level for this reader | P2 |
+| `session.details.thinking` | `none`, `summary` or `full`, after current app, agent and session limits and any viewer denial | P2 |
 | `session.details_revision` | Revision for this projection | P1 |
 | Response `details_revision` | Same revision, including for optional projected latest_message | P1 |
 
@@ -497,54 +504,273 @@ a count; private rows must not be disclosed through either.
 
 ## 9. Thinking (phase 2)
 
-wippy/llm normalizes readable thinking as internal `metadata.thinking`
-(text) and `metadata.thinking_kind` (one of `summary`, `text`,
-`progress`, `withheld`, `none`). These fields are P2 provider-to-Session
-fields, not REST metadata. `summary` means a provider summary, `text`
-means reasoning text, and `progress` means progress notes. A display level
-of full does not turn a provider summary into original reasoning.
+Phase 2 behavior below is the implementation target. The base head
+`5ed0d84` still drops thinking, omits assistant reasoning from projection,
+and has only the four tool parts in `src/details/policy.lua:PARTS`.
+P2 must add thinking policy, assistant stamps and projection together;
+passing a provider field through the current allow list is insufficient.
 
-Assistant metadata keeps P2 `reasoning: {duration_ms, kind}`, with no
-content. Duration is a nonnegative integer or null if not measured; kind
-uses the normalized values above. The label and timer may remain visible
-when text is hidden. Unknown capture uses `kind: none`; provider omission
-or redaction uses `kind: withheld`.
-At thinking full, `details.thinking.text` contains full masked text and
-`preview` contains the bounded view. At summary it contains only the
-server-built `Thought for <seconds> s` summary. If duration is missing,
-use `Reasoning summary`, `Model reasoning. It may be wrong.` or
-`Progress notes` for readable
-kinds. Withheld and not-captured availability have no text or preview.
+### 9.1 Capture and REST
 
-The existing P2 stream chunk is `{type: "thinking", text: "..."}`.
-Text chunks require effective full and `live` mode. Start and finish
-markers are `{type: "thinking", state: "started"}` and
-`{type: "thinking", state: "finished"}`. The fields `type`, `text`
-and `state` in this chunk shape are P2; markers contain no `text`.
-They use the existing stream reply target and topic for step association.
-Each step has its own thinking box. Markers permit the timer when text is
-hidden. A feature-off Host can omit the box.
+wippy/llm supplies internal `metadata.thinking` (readable text) and
+`metadata.thinking_kind`. Session stores the masked display text in
+`metadata.thinking`, the normalized kind in `metadata.thinking_kind`, the
+content-free `metadata.reasoning = {duration_ms, kind}`, the step's internal
+`metadata.response_id`, and the assistant stamp from section 3. Project the
+saved step ID only as top-level `response_id`, never through metadata. Use
+null when a legacy row has no saved ID. Original signed blocks and opaque
+replay metadata remain internal and unchanged (D9). Masking the display capture must not
+rewrite those replay blocks. The display copy is masked so reload cannot
+restore a sensitive value.
 
-Live chunks cannot safely mask a secret split across chunks.
-`session_thinking_stream: after_step` enables `drop_thinking` at the
-source, sends only markers while the step runs, and delivers the complete
-masked text at the end through an assistant history projection.
-Before delivery, replace every exact copy of a sensitive string value from
-the session's tool arguments or results when that string has at least four
-characters. Use `[hidden: sensitive]` in the thinking text. The string must
-come from a field marked sensitive; there is no automatic secret detector.
-Rewritten, split or paraphrased values are not covered. Thinking has no
-schema, so its `masked_paths` is empty even when text replacements occurred.
-Clients refresh history after the step; no new final-text event is required.
-The viewer check forces this mode and keeps final text in checked REST.
+| `kind` | Meaning |
+| --- | --- |
+| `summary` | A provider's reasoning summary, including OpenAI Responses and Gemini thought summaries. |
+| `text` | Readable reasoning that the provider identifies as text rather than a summary. |
+| `progress` | Provider progress notes, including readable Claude `updates` blocks. |
+| `withheld` | Known provider omission, redaction or encryption with no readable text. |
+| `none` | No readable thinking or known withholding was captured. |
 
-P2 wippy/llm `thinking_display` is optional and unset by default, preserving
-provider defaults. The spec proposes `summarized`, `omitted` and
-`updates`; provider mappings and beta-header support must be verified
-against official provider APIs before implementation. This contract does
-not assert the unverified mappings. The non-streaming Google mapper must
-exclude `thought: true` parts from visible answer text before enabling
-thought capture. Signed provider blocks may remain in internal replay (D9).
+Use the provider's actual output, not the requested display mode, to decide
+capture. A request accepted with `summarized` does not prove that text exists.
+For mixed readable kinds in one step, use `text` if any text exists, otherwise
+`summary` if any summary exists, otherwise `progress`. Readable output takes
+precedence over opaque blocks in the same step. Missing or invalid kind with
+nonempty readable text normalizes to `text`; without readable text it becomes
+`withheld` only with evidence of withholding, otherwise `none`. An empty
+thinking string alone is not evidence of withholding. These rules avoid
+labelling unknown capture as a provider decision.
+
+Every projected assistant row has `metadata.reasoning` with exactly
+`duration_ms` and `kind`. The duration is a nonnegative integer or explicit
+null when unmeasured, using section 9.2. Legacy rows without timing evidence use
+`{duration_ms: null, kind: "none"}`. No text, signature, error or nested
+provider field is allowed in `reasoning`. Extend the fresh assistant
+metadata object in `src/details/projection.lua`; never copy stored metadata.
+
+The thinking descriptor has the section 5.1 keys `level`, `availability`,
+`summary`, `preview`, `has_full` and `masked_paths`. Only a full, available
+descriptor adds `text`. Full readable thinking occurs only in
+`details.thinking.text`, never `metadata.thinking`, `data` or another alias.
+The assistant's `data` remains its visible answer.
+
+| Capture | Effective level | Availability | Content |
+| --- | --- | --- | --- |
+| Nonempty readable text | `full` | `available` | Full masked `text`, bounded preview, label in `summary`, `has_full: true`. |
+| Nonempty readable text | `summary` | `available` | Label in `summary`, null preview, no `text`, `has_full: false`. |
+| Nonempty readable text | `none` | `restricted` | Null summary and preview, no `text`, `has_full: false`. |
+| Known withholding without readable text | Any | `provider_withheld` | Null summary and preview, no `text`, `has_full: false`. |
+| No capture, including legacy rows | Any | `not_captured` | Null summary and preview, no `text`, `has_full: false`. |
+
+`masked_paths` is always `[]` for thinking because text has no schema paths.
+Thinking history rows are terminal; `pending` is not used for them. Running
+thinking uses stream markers instead of a provisional stored row.
+Withheld and missing capture retain their availability even at level none,
+as required by section 2. Content-free `reasoning` may remain at every level.
+
+For available thinking at summary/full, `summary` is
+`Thought for <seconds> s` when duration exists. Format seconds as in section
+5.3. Without duration, use `Reasoning summary` for kind summary,
+`Model reasoning. It may be wrong.` for text, or `Progress notes` for progress.
+A permission level of full does not change a provider summary into original
+reasoning. The preview uses section 5.2; full `text` has no truncation.
+
+Use the lowest saved and current thinking levels from section 3. The session
+ceiling is `session.details.thinking` (section 8); each row can be lower.
+History envelopes, rows and session reads use the same `details_revision`.
+Thinking chunks carry the revision used to filter them. Recheck current
+limits before sending a chunk, and discard queued content on a newer
+revision. `thinking_stream: true` never raises a row or step below full.
+Revision changes invalidate content by section 7, not by changing a kind.
+
+### 9.2 Stream ownership, identity and timing
+
+Session's stream filter, `src/details/stream.lua`, creates the `started` and
+`finished` thinking markers. wippy/llm supplies thinking chunks with
+`content`; it does not create Session markers. Session keeps `content` on
+the wire to match the existing llm shape and avoid a second delta field.
+`text` is reserved for the complete REST display value. The filter drops
+every `tool_call` chunk unconditionally, including after P2 is enabled.
+
+Each thinking chunk uses the existing stream reply target and topic
+`session:<session_id>:message:<response_id>`. All thinking chunks also carry
+`session_id`, `response_id` and `details_revision`. `response_id` is the
+model step ID from `response_started`, not its source user `message_id` or
+a tool call ID. The writer generates a separate assistant `message_id`.
+Match history to the live box with the projected row's `response_id`.
+The explicit mapping avoids guessing from row order. Do not invent a stored
+row ID for a step that is not persisted.
+
+| Chunk | Required fields in addition to the three identity/revision fields |
+| --- | --- |
+| Start | `type: "thinking"`, `state: "started"` |
+| Text delta | `type: "thinking"`, `content: <nonempty string>` |
+| Finish | `type: "thinking"`, `state: "finished"`, `duration_ms: <integer or null>`, `outcome: "completed"`, `"stopped"` or `"error"` |
+
+Markers never contain `content` or `text`. Text deltas never contain `state`.
+Construct each chunk afresh; provider fields, signatures and errors cannot
+be copied through. `outcome` here describes the model step, independently
+of tool outcomes in section 5.3.
+
+For a step with an observed thinking chunk, including an empty chunk that
+signals omitted reasoning, send exactly one start before any thinking text
+and exactly one finish at the thinking end event below. Drain queued
+thinking before the finish. Multiple provider blocks belong to
+the same step and never add marker pairs. Flush the held `response_started`
+before the start marker. A step without thinking evidence sends no markers.
+The app switch at none suppresses all thinking chunks. When the app switch
+is on, lower agent/session levels still permit content-free markers.
+
+Measure `duration_ms` on the Session's monotonic clock from receipt of the
+first thinking chunk to the thinking end event, rounded down to whole
+milliseconds. The thinking end event is the first of: the first answer
+content chunk or `tool_call` chunk of the same step received after the first
+thinking chunk, or filter closure after `agent.step` settles. llm supplies no
+thinking-finished boundary, and the first non-thinking output is the point
+where the Host closes the view ("The view closes when the answer starts",
+spec 7.1). The interval therefore excludes answer generation, earlier request
+waiting, and later tool execution or approval waits. It is an observed
+window, not provider CPU or billed thinking time. Store the same measurement
+in `metadata.reasoning` when an assistant row is stored. A thinking chunk of
+the same step that arrives after the finish is added to the stored capture
+and, in live mode, sent as a text delta; it sends no second marker pair and
+does not change `duration_ms`. A metadata-only/non-streaming capture has no
+measured interval and uses null; do not fabricate markers or a zero-duration
+interval from a completed response.
+
+Live text requires all of: app `thinking_stream: true`, effective step level
+full and effective mode live. In after_step mode or below full, the filter
+still consumes thinking internally but forwards only markers. Do not drop
+the internal llm input before the filter: doing so loses timing evidence.
+The finish marker arrives when the answer or the first tool call starts, so
+the Host closes the visual thinking view and stops its live timer on that
+marker.
+
+On Stop while thinking, close the pair with `outcome: stopped` before the
+existing turn termination or invalidation. On provider failure or a caught
+step exception, close it with `outcome: error` before the sanitized model
+error/turn termination. Discard partial display capture on both paths;
+after_step sends no text, and no partial thinking is stored for reload.
+Any live text already delivered cannot be recalled; the Host follows the
+existing invalidation and history refresh. A row retained for other output
+has `not_captured` thinking and kind none, with an observed duration if one
+was measured. No observed start means no synthetic finish. A lost connection
+is not a provider failure; delivery is best effort, and reconnect uses REST.
+Process death cannot guarantee a finish marker.
+
+### 9.3 Masking and final delivery
+
+With `session_thinking_stream: after_step`, only markers reach clients while
+the model step runs. Concatenate all provider thinking chunks in order with
+no inserted separator before masking. Use the complete llm metadata capture
+when available; do not append it to the streamed copy and duplicate text.
+
+For a successful stored step, replace every exact occurrence of every
+sensitive string of at least four Unicode code points with
+`[hidden: sensitive]` before storing the display capture or sending it.
+Use values from tool arguments and results anywhere in the session,
+including earlier turns and private tools. Sources are the saved and current
+marks in section 4, including `writeOnly` input properties. A marked object
+or array contributes its string descendants. Non-string values and strings
+shorter than four characters do not enter this text replacement set.
+Remember previously marked values even after a mark is removed. Reapply
+current session masks on every history projection, including latest_message,
+so values discovered in later turns also mask earlier captured thinking.
+
+Match case-sensitively with no normalization, decoding or word-boundary
+requirement. At each position in the original text replace the longest
+matching sensitive string, then continue after it. Never match against an
+inserted placeholder. The rule masks repeated copies and transport splits
+across chunks. It does not catch a value the model rewrites, inserts spaces
+into, splits in the generated text, or paraphrases. There is no automatic
+secret detector. `thinking_after_step_split.json` fixes the transport-split
+case and the earlier-turn input value.
+
+Both stream modes use the complete masked display capture for stored REST
+thinking. Live deltas remain unmasked and can reveal split values before
+the step completes; use after_step when that is unacceptable. Full provider
+replay data remains internal under section 9.1.
+
+Final text is delivered through the existing assistant history projection,
+not a new text event. Finish does not contain final text or a descriptor,
+and does not promise that persistence has completed. The Host refreshes on
+the following existing content, function-call or terminal turn notification;
+successful row persistence must be visible before that notification.
+No text is sent at summary/none. The viewer check forces after_step and checked REST as in
+section 10; its content restrictions remain unchanged.
+
+### 9.4 Thinking-only storage limit
+
+At base head `5ed0d84`, `src/process/message_handlers.lua:2168-2171` calls
+`writer:add_response` only for visible answer text, tool calls, a behavior
+round or terminal artifact presentation. Thinking metadata alone does not
+qualify. The Stop path at lines 1976-2002 likewise requires answer text.
+P2 retains this storage rule to avoid changing empty-step persistence.
+A normal step with only thinking and no answer, calls, behavior round or
+terminal presentation has no assistant row, stamp or reasoning record.
+It uses the existing invalidation path. Live thinking can have appeared,
+but it cannot be restored after reload. After_step delivers markers and
+no final text for that step. `thinking_only_step.json` fixes this limit.
+An assistant row already justified by a tool call can still have empty data
+and stored thinking; the limit is not a ban on all empty assistant data.
+
+### 9.5 Provider display requests (spike d)
+
+`thinking_display` is optional and unset by default. It controls requested
+provider output, not Session permission. The following mappings were
+checked against official documentation on 2026-12-07. They apply only to
+routes/models that support the relevant thinking configuration; preserve
+the existing effort/budget configuration.
+
+| Provider/API | `summarized` | `omitted` | `updates` |
+| --- | --- | --- | --- |
+| Claude, Anthropic Messages | `thinking.display: "summarized"` | `thinking.display: "omitted"` | `thinking.display: "updates"`, with `anthropic-beta: thinking-display-updates-2026-08-18` |
+| Bedrock Claude, Converse/ConverseStream used by this mapper | `additionalModelRequestFields.thinking.display: "summarized"` | Same path, `"omitted"` | Same path, `"updates"`; add `"thinking-display-updates-2026-08-18"` to `additionalModelRequestFields.anthropic_beta` |
+| OpenAI Responses | `reasoning.summary: "auto"` | Omit `reasoning.summary`, retaining any effort | No native updates mode; map to summarized and log one WARN |
+| Generic OpenAI-compatible Chat Completions | No portable display parameter; ignore with one WARN | No portable display parameter; ignore with one WARN | No portable display parameter; ignore with one WARN |
+| Google Gemini generateContent/streamGenerateContent | `generationConfig.thinkingConfig.includeThoughts: true` | Same path, `false` | No native updates mode; map to summarized and log one WARN |
+
+For Claude, `display` belongs inside an enabled/adaptive thinking object;
+disabled/between_tools configurations reject it. Unset preserves the model's
+default, which is not uniformly summarized on pre-5 models (Opus 4.7 and
+4.8 also default to omitted). `updates` exposes progress notes while hiding
+reasoning. See [Claude thinking](https://platform.claude.com/docs/en/build-with-claude/thinking)
+and [beta transport](https://platform.claude.com/docs/en/api/beta-headers).
+
+The local Bedrock mapper uses Converse, so its wrapper above is required.
+InvokeModel instead uses body `thinking.display` and body `anthropic_beta`,
+not the Anthropic HTTP header. Merge beta names with existing names rather
+than replacing them. Summarized/omitted need no beta. Acceptance does not
+guarantee readable output. See [Bedrock thinking](https://docs.aws.amazon.com/bedrock/latest/userguide/claude-messages-adaptive-thinking.html).
+
+OpenAI returns summaries only when requested, with model-dependent support;
+auto chooses the supported summary detail. There is no native updates or
+omitted display enum in this mapping. See [OpenAI reasoning](https://developers.openai.com/api/docs/guides/reasoning).
+Gemini's flag requests thought summaries when available, not raw reasoning.
+See [Google ThinkingConfig](https://ai.google.dev/api/generate-content#ThinkingConfig)
+and [thought summaries](https://firebase.google.com/docs/ai-logic/thinking).
+
+OpenAI compatibility alone does not establish a display API. For example,
+[OpenRouter](https://openrouter.ai/docs/guides/best-practices/reasoning-tokens)
+supports `reasoning.exclude: true` on Chat Completions, while
+[DeepSeek](https://api-docs.deepseek.com/guides/thinking_mode/) documents
+`thinking.type: enabled/disabled` to control thinking computation. Neither
+is a portable summary/progress display switch. P2's generic mapper ignores
+all three display requests with one WARN; endpoint-specific mappings require
+an explicit adapter contract. Preserve any reasoning the endpoint returns
+and normalize its kind from the actual output.
+
+The local mapper paths match the brief under framework `src/llm/src/`:
+`claude/mapper.lua:833-847`, `bedrock/mapper.lua:576-592`,
+`openai/mapper.lua:349-355`, `openai_compat/mapper.lua:552-565` and
+`google/mapper.lua:10-14`. Google currently declares thinking none, and
+`google/mapper.lua:410-412` appends thought text to the answer without a
+thought check. Before enabling Google capture, both response paths must
+separate `thought: true` parts from the visible answer and the route must
+declare the supported thinking capability. Session filtering cannot repair
+thinking already concatenated into answer text.
+
+### 9.6 Client display
 
 Render thinking as text and exclude details and thinking from conversation
 copy, UI-built prompts, edited messages, exports and Attention capture.
@@ -663,3 +889,30 @@ Parsing validates JSON syntax. Contract review must also compare field
 placement, content thresholds, preview size, masked copies and the phase
 rules above. The fixtures describe expected projections and do not imply
 that runtime implementation or integration tests have run.
+
+Phase 2 fixtures are listed below. `thinking_after_step_split.json` and
+`thinking_only_step.json` are scenario fixtures: `setup`, `input` and
+`expected` are test-only objects, not Session payloads. All other thinking
+fixtures are complete stream chunks or individual projected assistant rows.
+`thinking_capabilities.json` and `thinking_session_read.json` are REST
+envelopes, following section 8.
+
+| Fixture | Contract case |
+| --- | --- |
+| `assistant_thinking_full.json` | Full readable provider summary and content-free reasoning. |
+| `assistant_thinking_summary.json` | Summary permission exposes only the label and duration. |
+| `assistant_thinking_none.json` | None permission restricts captured text. |
+| `assistant_thinking_not_captured.json` | Missing capture retains its availability at full. |
+| `assistant_thinking_provider_withheld.json` | Known provider withholding has no text. |
+| `assistant_thinking_after_step_masked.json` | Full display capture masks an exact sensitive value. |
+| `thinking_started.json`, `thinking_text.json`, `thinking_finished.json` | One step's markers and live content with the same identity and revision. |
+| `thinking_finished_stopped.json`, `thinking_finished_error.json` | An observed thinking interval closes without partial final text. |
+| `thinking_after_step_split.json` | An earlier-turn sensitive value split across chunks is masked after concatenation. |
+| `thinking_only_step.json` | Thinking alone creates no stored or history row. |
+| `thinking_capabilities.json`, `thinking_session_read.json` | App live capability with a lower effective session ceiling. |
+
+The existing `test/details/protocol_test.lua` loads P1 fixtures through
+`test/details/_index.yaml`; it does not read this list or the P2 fixtures.
+It requires Wippy modules and a test database. There is no separate offline
+fixture/doc test in this checkout. JSON parsing and contract inspection can
+run without Wippy; P2 implementation tests remain required before release.

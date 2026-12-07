@@ -1,0 +1,62 @@
+{
+  "_case": "after_step joins transport chunks before masking every exact sensitive value, including previous turns and removed marks",
+  "setup": {
+    "session_id": "019ad0ab-0000-7000-8000-000000000001",
+    "response_id": "019ad0ab-0000-7000-8000-000000000100",
+    "details_revision": 4,
+    "app_level": "full",
+    "session_thinking_stream": "after_step",
+    "earlier_turn": {
+      "arguments": {"api_key": "SECRET-ARGUMENT"},
+      "saved_argument_masks": ["/api_key"],
+      "current_argument_masks": [],
+      "result": {"access_token": "SECRET-RESULT"},
+      "saved_result_masks": ["/access_token"],
+      "current_result_masks": ["/access_token"]
+    }
+  },
+  "input": {
+    "thinking_chunks": [
+      {"type": "thinking", "content": "Use SECRET-"},
+      {"type": "thinking", "content": "ARGUMENT and SECRET-RESULT, then SECRET-ARGUMENT again."}
+    ],
+    "answer": "The invoice is paid.",
+    "thinking_kind": "text",
+    "first_thinking_monotonic_ms": 1000,
+    "filter_closed_monotonic_ms": 13000
+  },
+  "expected": {
+    "thinking_chunks": [
+      {
+        "type": "thinking",
+        "session_id": "019ad0ab-0000-7000-8000-000000000001",
+        "response_id": "019ad0ab-0000-7000-8000-000000000100",
+        "details_revision": 4,
+        "state": "started"
+      },
+      {
+        "type": "thinking",
+        "session_id": "019ad0ab-0000-7000-8000-000000000001",
+        "response_id": "019ad0ab-0000-7000-8000-000000000100",
+        "details_revision": 4,
+        "state": "finished",
+        "duration_ms": 12000,
+        "outcome": "completed"
+      }
+    ],
+    "stored_display_thinking": "Use [hidden: sensitive] and [hidden: sensitive], then [hidden: sensitive] again.",
+    "history_thinking": {
+      "level": "full",
+      "availability": "available",
+      "summary": "Thought for 12 s",
+      "preview": {
+        "value": "Use [hidden: sensitive] and [hidden: sensitive], then [hidden: sensitive] again.",
+        "cut": [],
+        "numbers": []
+      },
+      "has_full": true,
+      "masked_paths": [],
+      "text": "Use [hidden: sensitive] and [hidden: sensitive], then [hidden: sensitive] again."
+    }
+  }
+}

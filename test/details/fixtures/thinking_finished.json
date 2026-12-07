@@ -1,6 +1,11 @@
 {
-  "_case": "phase 2 finished marker without content",
+  "_case": "phase 2 Session filter closes the model step 12000 ms after the first thinking chunk; no content",
   "type": "thinking",
-  "state": "finished"
+  "session_id": "019ad0ab-0000-7000-8000-000000000001",
+  "response_id": "019ad0ab-0000-7000-8000-000000000100",
+  "details_revision": 4,
+  "state": "finished",
+  "duration_ms": 12000,
+  "outcome": "completed"
 }
 

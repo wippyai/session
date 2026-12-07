@@ -1,6 +1,9 @@
 {
   "_case": "phase 2 live full thinking chunk",
   "type": "thinking",
-  "text": "I will compare the invoice status with the payment record."
+  "session_id": "019ad0ab-0000-7000-8000-000000000001",
+  "response_id": "019ad0ab-0000-7000-8000-000000000100",
+  "details_revision": 4,
+  "content": "I will compare the invoice status with the payment record."
 }
 
