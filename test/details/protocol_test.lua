@@ -1307,6 +1307,20 @@ local function define_tests()
             test.is_true(#built.cut > 0)
         end)
 
+        it("U72-52 cuts data below the depth limit and records its JSON Pointer", function()
+            local deep = { a = { b = { c = { d = { e = { f = { g = "DEPTH_SENTINEL_52" } } } } } } }
+            local built = preview.build(deep)
+            test.eq(#built.cut, 1)
+            test.eq(built.cut[1], "/a/b/c/d/e/f")
+            local kept = built.arguments.a.b.c.d.e
+            test.eq(type(kept.f), "string")
+            test.eq(kept.f:sub(1, 6), "[cut, ")
+            test.is_nil((json.encode(built.arguments):find("DEPTH_SENTINEL_52", 1, true)))
+            local shallow = preview.build({ a = { b = { c = { d = { e = { f = "kept" } } } } } })
+            test.eq(#shallow.cut, 0)
+            test.eq(shallow.arguments.a.b.c.d.e.f, "kept")
+        end)
+
         it("FR-007 filters private calls and marked steps at the history HTTP boundary and disables caching", function()
             local old_http, old_security, old_sessions, old_messages =
                 session_messages._http, session_messages._security, session_messages._session_repo, session_messages._message_repo
