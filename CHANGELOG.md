@@ -2,22 +2,33 @@
 
 ## Unreleased
 
+### Bug Fixes
+
+* Preserve manual session names during automatic title generation. Running sessions publish both title paths through the existing owner using the stored title; renaming a stopped session persists without starting it.
+* Keep the originating user-request text in prompts after a mid-turn checkpoint, alongside the summary and newest tool results. Preserve user authority, avoid reloading summarized attachments, and keep later user turns distinct from the checkpointed request. Bound restored excerpts to 6000 UTF-8 bytes while retaining both ends, and place the original task before retained steering even when its anchor is unavailable. The resume note preserves later corrections and completed progress.
+* When this fix and Agent's background-memory recall clarification are published and installed, affected users can remove their local checkpoint-task and memory-label patches. These changes are not included in Session 0.6.8.
+* PostgreSQL also requires the Runtime SQL timestamp-precision fix ([runtime #983](https://github.com/wippyai/runtime/pull/983)) so checkpoint cursors retain fractional seconds.
+
+## [0.8.0](https://github.com/wippyai/session/compare/v0.7.4...v0.8.0) (2026-12-07)
+
+All changes come from [#130](https://github.com/wippyai/session/issues/130) ([6e29032](https://github.com/wippyai/session/commit/6e29032d7d8e63e0ec64078d9f18118e9f279262)). It needs Web Host 1.0.74 and, with tool approval active, `wippy/agent` 0.5.17.
+
+### ⚠ BREAKING CHANGES
+
+* A tool `_control` trait overlay or an agent switch that removes the approval trait turns native approval off until the trait returns. The stricter stored requirement applies again when the trait returns.
+* Raw tool details are hidden from clients by default. Configure `session_show_tool_details` to permit summaries or full details. Agent, tool and session settings can lower that limit.
+* Upgrade: The chat UI shows nothing new or less for apps that do not use the new features. An app that displays stored tool values outside the chat, for example an admin message view that prints REST history `data` or `metadata.result`, sets `session_show_tool_details: full` to keep seeing those values. Private tools and fields marked sensitive stay hidden.
+* `require: all` permits unmarked private tools to run invisibly. Use `all_strict` to forbid them. Private tools that need native approval are hidden before dispatch. A repeated blocked call ends the turn with a generic message.
+* Attention is enabled only when the app sets `attention.enabled: true`. Missing configuration, `{}`, and truthy non-booleans count as off. Actions and capture also require their nested `agentActions.enabled` and `visualCapture.enabled` flags to be strictly true.
+* Attention needs the Host availability declaration from Web Host 1.0.74. Hosts 1.0.72 and 1.0.73 lose Attention and do not display the new informational notice. Their child relay cannot enforce the declaration boundary; Host 1.0.74 closes that route. Deploy Host first, Session second, and the agent module with the new marks last.
+* The Host keeps a waiting UI action and its deadline while the chat is hidden. It shows the same action when the chat returns. New turns from a hidden chat have no UI actions or capture.
+
 ### Features
 
 * Add `approval: tool_asks_user` for tools that ask for consent in their own UI. It works on public and private tools under every requirement mode, with no native card or Approve all grant. Generic tools require a mounted approval surface on the turn's own connection. Attention tools require their declared UI group to be available.
 * Add Attention availability declarations and the relay-only `attention_availability` command. Turns filter unavailable tool groups, receive a temporary model note, and store one informational notice per availability change. Configuration losses and disconnects settle affected pending calls as unavailable.
 * Add the `call_details: 1` capability. Arguments, results, errors and timing have `none`, `summary` and `full` levels, sensitive-field masks and policy revisions. Stored and current limits both apply.
 * Scan private tool approval settings at node start. Configuration diagnostics share a rate limit and report suppressed lines.
-
-### Breaking changes
-
-* BREAKING: A tool `_control` trait overlay or an agent switch that removes the approval trait turns native approval off until the trait returns. The stricter stored requirement applies again when the trait returns.
-* BREAKING: Raw tool details are hidden from clients by default. Configure `session_show_tool_details` to permit summaries or full details. Agent, tool and session settings can lower that limit.
-* Upgrade: The chat UI shows nothing new or less for apps that do not use the new features. An app that displays stored tool values outside the chat, for example an admin message view that prints REST history `data` or `metadata.result`, sets `session_show_tool_details: full` to keep seeing those values. Private tools and fields marked sensitive stay hidden.
-* BREAKING: `require: all` permits unmarked private tools to run invisibly. Use `all_strict` to forbid them. Private tools that need native approval are hidden before dispatch. A repeated blocked call ends the turn with a generic message.
-* BREAKING: Attention is enabled only when the app sets `attention.enabled: true`. Missing configuration, `{}`, and truthy non-booleans count as off. Actions and capture also require their nested `agentActions.enabled` and `visualCapture.enabled` flags to be strictly true.
-* BREAKING: Attention needs the Host availability declaration from Web Host 1.0.74. Hosts 1.0.72 and 1.0.73 lose Attention and do not display the new informational notice. Their child relay cannot enforce the declaration boundary; Host 1.0.74 closes that route. Deploy Host first, Session second, and the agent module with the new marks last.
-* BREAKING: The Host keeps a waiting UI action and its deadline while the chat is hidden. It shows the same action when the chat returns. New turns from a hidden chat have no UI actions or capture.
 
 ### Bug Fixes
 
@@ -43,12 +54,12 @@
 * Recheck tool UI availability at executor launch. A generic `tool_asks_user` call whose originating surface was withdrawn settles as unavailable, while unrelated calls continue.
 * Keep queued authenticated Attention intents across the quick-reopen wait. Bind them to the confirmed replacement process and use the originating connection's latest declaration and disconnect state at activation.
 * Keep the Session's instruction to the model out of client errors and results for a call that did not run for an approval reason (`not_approved`, or Stop while its card waited), in live events and history. Clients word the note from the approval state.
-* Preserve manual session names during automatic title generation. Running sessions publish both title paths through the existing owner using the stored title; renaming a stopped session persists without starting it.
-* Keep the originating user-request text in prompts after a mid-turn checkpoint, alongside the summary and newest tool results. Preserve user authority, avoid reloading summarized attachments, and keep later user turns distinct from the checkpointed request. Bound restored excerpts to 6000 UTF-8 bytes while retaining both ends, and place the original task before retained steering even when its anchor is unavailable. The resume note preserves later corrections and completed progress.
-* When this fix and Agent's background-memory recall clarification are published and installed, affected users can remove their local checkpoint-task and memory-label patches. These changes are not included in Session 0.6.8.
-* PostgreSQL also requires the Runtime SQL timestamp-precision fix ([runtime #983](https://github.com/wippyai/runtime/pull/983)) so checkpoint cursors retain fractional seconds.
 * A Host answer to a UI action that has already ended (a repeat, or an answer after the action expired) is now logged as `UI action result ignored: the action already ended`. Before, it was logged as `UI action result accepted` with the Host's status, although the waiting tool kept the earlier result.
 * Opening a session right after the relay replaced the user hub (for example a new sign-in within 10 seconds of closing the session's last tab) no longer fails the first message with "Failed to create session: name already registered". The start waits until the old hub's plugin releases the session, at most 20 seconds, and then starts it.
+
+### Rollback
+
+* Lock `wippy/agent` to 0.5.16 first, then `wippy/session` to 0.7.4. The stored call-detail stamps are extra metadata that 0.7.4 ignores. The rollback also removes the leak fixes, the private tool rules and the `all_strict` refusal.
 
 ## [0.7.4](https://github.com/wippyai/session/compare/v0.7.3...v0.7.4) (2026-11-30)
 
