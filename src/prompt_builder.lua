@@ -452,6 +452,7 @@ function prompt_builder.build(messages, contexts, session_meta, options, checkpo
 
     local function add_message(msg, render_steering)
         local metadata: table = msg.metadata or {}
+        if metadata.system_action == consts.SYSTEM_ACTIONS.ATTENTION_AVAILABILITY then return end
 
         local input = metadata.input
         if not render_steering and msg.type == consts.MSG_TYPE.USER and type(input) == "table" then
@@ -604,6 +605,15 @@ function prompt_builder.build(messages, contexts, session_meta, options, checkpo
                             })
                         else
                             local result_content = metadata.result
+                            if metadata.status == consts.FUNC_STATUS.ERROR and type(metadata.model_error_text) == "string" then
+                                result_content = metadata.model_error_text
+                            end
+                            -- Public detail readers preserve explicit nulls for
+                            -- masking. Providers keep Session 0.7.4 semantics.
+                            if result_content == json.null or type(result_content) == "table" then
+                                local encoded = json.encode(result_content)
+                                result_content = json.decode(encoded)
+                            end
                             if type(result_content) == "table" then
                                 result_content = json.encode(result_content)
                             elseif result_content == nil then

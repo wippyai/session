@@ -36,6 +36,96 @@ Clients may copy the JSON files as test data.
 With `approve_all: off`, Approve all is offered only for a tool whose author
 set `approval.approve_all: true` (scope `tool`).
 
+### Private tools and requirement modes
+
+Approval is active only when `tool_approval_enforcement` is `enforce` and
+the current agent has the tool approval trait. The stored requirement keeps
+the stricter value in the order `marked` (default), `all`, `all_strict`.
+
+With approval active:
+
+| Agent `require` | Public, no mark | Public, approval required | Private, no mark | Private, approval required | Public or private, `tool_asks_user` | Delegation |
+| --- | --- | --- | --- | --- | --- | --- |
+| `marked` | Runs | Asks | Runs invisibly | Configuration error | Runs; its own UI asks | Runs |
+| `all` | Asks | Asks | Runs invisibly | Configuration error | Runs; its own UI asks | Asks |
+| `all_strict` | Asks | Asks | Configuration error | Configuration error | Runs; its own UI asks | Asks |
+
+`meta.approval: tool_asks_user` is an exact short string. It means the tool's
+own UI asks for consent. It is not `required` and has no native card, grant,
+deadline, or approval activity. It never enters Approve all lists, covered
+calls, counts, or grants. The mark works on public and private tools under
+every requirement mode. Private content stays hidden.
+
+Object forms such as `{tool_asks_user: true}` and `{type: tool_asks_user}` are
+malformed. They become `required` with a warning and receive no exemption.
+
+Offering and dispatch still require a usable UI, even when approval is
+inactive. Attention uses the turn's group snapshot. Other `tool_asks_user`
+tools need a mounted approval surface on the turn's own connection. A hidden
+but mounted chat qualifies. Another connection and the no-surface grace period
+do not. An unavailable stale call does not run or create a card.
+See [Attention availability protocol](attention-availability-protocol.md) for
+the declaration, snapshot, note, notice, and forced-loss rules.
+
+When approval is inactive, calls run without native approval, including a
+private tool marked as required. Bind and startup still log conflicting settings.
+Attention availability and the `tool_asks_user` UI condition still apply.
+Required includes malformed approval values that `tool_meta.read` treats as required.
+Privacy means registry `private == true`, stored row type `private_function`,
+or validated or loaded schema metadata with `private == true`. Delegation is public.
+
+A private tool has no card, grant, history row, live event or name in a list.
+Approve all lists, covered calls and counts include only public tools that
+can ask. Legacy private or malformed disclosures are rejected with a WARN log.
+
+Every bind checks the effective tools, including overlays and runtime additions.
+It removes conflicting tools from the session-local model tool list while
+approval is active. Dispatch blocks stale calls before grant matching or any
+approval activity. The stored call has `status: error`, `outcome: not_approved`,
+and the model receives:
+
+```json
+{"executed": false, "reason": "private_approval_config_invalid", "instruction": "This tool cannot run here. Do not call it again. Continue with the other tools."}
+```
+
+The tool stays blocked for the rest of the turn, even with changed arguments.
+A second attempt ends the turn after the other calls in that step settle.
+The user sees only `I could not complete this request.`
+
+A node-level service (private_tools_scan) scans the registered tools once per
+node start, not once per session. A conflict never fails the start. A scan that
+cannot read the registry logs a warning with `reason: registry_unreadable`, not
+the registry's error text, and a scan that sees no tools logs a warning; neither
+reports a clean scan. ERROR logs use these exact messages:
+
+> Private tool needs approval, so it will not run. A private tool cannot show an approval card. Fix one of: remove its approval requirement (and use require: marked or all on the agent), or remove private: true and hide its content with display levels.
+
+For an unmarked private tool under `all_strict`:
+
+> Private tool is not allowed under require: all_strict, so it will not run. A private tool cannot show an approval card. Fix one of: use require: all (private tools then run without approval), or remove private: true and hide its content with display levels.
+
+Under `all`, bind logs this INFO message when private tools can run:
+
+> require: all lets these private tools run without approval: <tool ids>. Use require: all_strict to forbid private tools in this agent.
+
+Fields are `phase`, `reason`, `agent_id`, `tool_id`, `session_id`, `call_id`,
+`require`, `enforcement` and `suppressed`. Unknown values are null. Phases are
+`startup`, `bind`, `dispatch` and `recovery`. Logs never contain arguments,
+previews, results, digests or raw exceptions. The first event is immediate.
+Each tool, agent, reason and phase then logs at most once per 60 seconds,
+with a process cap of 100 events per minute. Limits do not change enforcement.
+
+Upgrade from 0.7.4: `all` previously asked for private tools with a card.
+It now runs unmarked private tools invisibly. Use `all_strict` to forbid
+private tools. `all_strict` needs this Session. Session 0.7.4 rejects it with
+`tool_approval_config_invalid` before the model call.
+
+Recovery closes pending private requests from 0.7.x as `interrupted`, with
+disposition `not_run` and call outcome `not_approved`. It clears and recomputes
+activity. Calls that may have run keep outcome `unknown` and are never replayed.
+Recovery never publishes private records. Public approval sends are marked
+published only after delivery succeeds. Failed sends log WARN and retry.
+
 ## 2. Capability
 
 `GET /api/v1/sessions/capabilities` keeps its existing envelope and adds one
@@ -101,8 +191,8 @@ Fixtures: `tool_approval_surface_declare.json`,
 
 Topic: the existing per-call topic `session:<session_id>:message:<call_id>`.
 The Session publishes one event per approval request when the request is
-created, and one more each time its committed state changes. Calls of every
-row type get it: `function`, `private_function` and `delegation`.
+created, and one more each time its committed state changes. Public
+`function` and `delegation` calls can get it. Private calls never do.
 
 ```json
 {
@@ -126,7 +216,7 @@ Top-level fields:
 | `message_id` | string | The stored call row ID. Key the card by this ID, not by `call_id`. |
 | `call_id` | string | The provider call ID (also the topic segment). |
 | `function_name` | string | The tool name the model used. |
-| `row_type` | string | `function`, `private_function` or `delegation`. |
+| `row_type` | string | `function` or `delegation`. |
 | `server_now` | string | Server time (RFC 3339, UTC) when the event was built. |
 | `approval` | object | The committed approval record (below). |
 
@@ -234,7 +324,7 @@ states, not events: the release publishes the approved record again with
 `disposition: "dispatched"`, so a client sees two `approved` events for a
 released call. A public call that
 a grant allows has no pending event; its `function_call` carries
-`decided_via: "grant"`. Approved private and delegation calls get no
+`decided_via: "grant"`. Approved delegation calls get no
 `function_call` or `function_success`. When a grant allows one of them, the
 Session publishes exactly one `tool_approval` event with state `approved` and
 `decided_via: "grant"` as the audit record, once the call's disposition is
@@ -406,7 +496,8 @@ Fixtures: `command_response_decision.json`, `command_response_revoke.json`,
 ## 8. Tool events
 
 A call that did not run gets the existing `function_error` event on its
-per-call topic, also for private and delegation calls. Old clients show it as
+per-call topic, also for approved delegation records. Private calls never
+publish this event. Old clients show public failures as
 an error chip.
 
 ```json
@@ -416,7 +507,6 @@ an error chip.
   "message_id": "...",
   "call_id": "call_abc",
   "function_name": "delete_customer",
-  "error": "Not run: you denied this call.",
   "outcome": "not_approved",
   "approval": { "approval_id": "0199...", "state": "denied", "then": "continue", "reason": "Use the staging customer instead.", "disposition": "not_run" }
 }
@@ -425,13 +515,19 @@ an error chip.
 `outcome` is `not_approved` for every not-run approval outcome, and `cancelled`
 when Stop ended the call.
 
+A call that did not run for an approval reason (`not_approved`, or `cancelled`
+when Stop ended it while its card waited) carries no error value or result to
+clients in live events or history, at any detail level. Its `details.error` availability is
+`not_captured`, with null summary and preview, `has_full: false`, and no
+masked paths. History `metadata.result` is null, and live events omit `error`.
+Clients word the note from the approval state. The stored instruction remains
+available only to the model.
+
 When a call with an approval record does not run, the Session publishes its
 `tool_approval` state event before the `function_error`. `function_error`
 carries no `row_type`, so a client learns from the earlier event that a
-private or delegation row is not a public tool call. A private or delegation
-call without an approval record (one that needed no approval in a batch that
-did not run) gets no `function_error`: without approval, private and
-delegation calls get no function events.
+delegation row describes a handoff. A delegation call without an approval
+record gets no `function_error`. Private calls never get function events.
 
 `function_call` keeps its meaning "execution starts" and gains an `approval`
 object that old clients ignore:

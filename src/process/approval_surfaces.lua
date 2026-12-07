@@ -97,9 +97,13 @@ function tracker:live(session_id: any): number
 end
 
 -- The payload of the dedicated topic to the Session process:
--- { session_id, live, revision }. Connection IDs stay in the plugin.
+-- { session_id, live, revision, connections }. The connection set stays on
+-- the private plugin-to-Session path for the tool_asks_user dispatch check.
 function tracker:snapshot(session_id: string): any
-    return { session_id = session_id, live = self:live(session_id), revision = self.revisions[session_id] or 0 }
+    local connections = {}
+    for conn_pid in pairs(self.sessions[session_id] or {}) do connections[conn_pid] = true end
+    return { session_id = session_id, live = self:live(session_id), revision = self.revisions[session_id] or 0,
+        connections = connections }
 end
 
 return approval_surfaces

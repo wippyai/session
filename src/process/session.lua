@@ -21,6 +21,7 @@ local approval_gate = require("approval_gate")
 local approval_commands = require("approval_commands")
 local activation = require("activation")
 local approval_projection = require("approval_projection")
+local limited_log = require("limited_log")
 
 type SessionArgs = {
     session_id: string,
@@ -54,9 +55,20 @@ local context_attachments = require('context_attachments')
 local time = require('time')
 local hash = require('hash')
 local attention_control_runtime = require('attention_control_runtime')
+local attention_availability = require('attention_availability')
 local ATTENTION_CONTROL_REQUEST_TOPIC = 'session_attention_context_request'
 local ATTENTION_CONTROL_RESULT_PREFIX = 'session_attention_context_result:'
 local ATTENTION_CONTROL_RESULT_SCHEMA = 'wippy.attention.session-control.v1'
+
+local function send_attention_control_result(sender, reply_topic, response)
+    local sent = process.send(sender, reply_topic, response)
+    if not sent then
+        logger:warn("Attention terminal result delivery failed", { session_id = response.session_id, call_id = response.request_id })
+        sent = process.send(sender, reply_topic, response)
+        if not sent then process.terminate(sender) end
+    end
+    return sent
+end
 
 local function clone(value)
     if type(value) ~= "table" then return value end
@@ -80,13 +92,12 @@ end
 local function close_approvals_for_finish(context: any)
     local turn_id = approval_turn(context)
     if not turn_id or not (context.turn_state and context.turn_state.active) then return end
-    local _, err = approval_repo.transact(context.session_id, function(dbtx)
-        return approval_repo.fence_turn(dbtx, context.session_id, turn_id, "finish")
-    end)
-    if err then
-        logger:warn("tool approval finish closure was not stored",
-            { session_id = context.session_id, error = tostring(err) })
-    end
+    limited_log.operation(logger, "tool approval finish closure was not stored",
+        "finish", "finish_closure_not_stored", context, "storage", function()
+            return approval_repo.transact(context.session_id, function(dbtx)
+                return approval_repo.fence_turn(dbtx, context.session_id, turn_id, "finish")
+            end)
+        end)
 end
 
 -- A finish taken back before the session started to finish: the finish fence
@@ -96,13 +107,12 @@ local function cancel_approvals_finish(context: any)
     context.approval_wake:cancel_finish()
     local turn_id = approval_turn(context)
     if not turn_id then return end
-    local _, err = approval_repo.transact(context.session_id, function(dbtx)
-        return approval_repo.clear_turn_fence(dbtx, context.session_id, turn_id, "finish")
-    end)
-    if err then
-        logger:warn("tool approval finish fence was not cleared",
-            { session_id = context.session_id, error = tostring(err) })
-    end
+    limited_log.operation(logger, "tool approval finish fence was not cleared",
+        "finish", "finish_fence_not_cleared", context, "storage", function()
+            return approval_repo.transact(context.session_id, function(dbtx)
+                return approval_repo.clear_turn_fence(dbtx, context.session_id, turn_id, "finish")
+            end)
+        end)
 end
 
 local function commit_stop(context: any, session_upstream: any, request_id: string?): (boolean?, string?)
@@ -390,14 +400,13 @@ local function accept_surfaces(ctx: any, sender: any, payload: any): boolean
     if not live or live < 0 or live % 1 ~= 0 or not revision then return false end
     local current = ctx.approval_surfaces
     if type(current) == "table" and revision <= (tonumber(current.revision) or 0) then return false end
-    ctx.approval_surfaces = { live = live, revision = revision }
+    ctx.approval_surfaces = { live = live, revision = revision, connections = payload.connections }
     ctx.approval_wake:notify(wake.KIND.SURFACES)
     if live > 0 then
-        local _, note_err = activation.note_declared(ctx)
-        if note_err then
-            logger:warn("approval surface history was not stored",
-                { session_id = ctx.session_id, error = tostring(note_err) })
-        end
+        limited_log.operation(logger, "approval surface history was not stored",
+            "activation", "surface_history_not_stored", ctx, "storage", function()
+                return activation.note_declared(ctx)
+            end)
     end
     return true
 end
@@ -751,7 +760,7 @@ local function run(args: SessionArgs)
         if context.config.agent_id and context.config.agent_id ~= "" then
             local agent, load_err = agent_ctx:load_agent(context.config.agent_id, { model = context.config.model })
             if not agent then return nil, load_err end
-            context.current_agent = agent
+            context.current_agent = activation.bind(context, agent)
         end
         return context.current_agent
     end
@@ -795,7 +804,21 @@ local function run(args: SessionArgs)
     end
 
     local attention_turn: any = attention_turn_runtime.new(context)
-    context.activate_attention_turn = function(op) return attention_turn:activate(op) end
+    context.activate_attention_turn = function(op)
+        attention_control:invalidate()
+        context.attention_pending_runtime = nil
+        context.attention_activation_losses = {}
+        local runtime = attention_turn:activate(op)
+        if runtime then
+            for _, update in ipairs(context.attention_activation_losses) do
+                attention_availability.reduce(runtime.attention_snapshot, update.conn_pid, update.groups, update.revision)
+            end
+        end
+        context.attention_activation_losses = nil
+        context.attention_pending_runtime = runtime
+        attention_control:set_connection(runtime and runtime.attention_snapshot and runtime.attention_snapshot.conn_pid)
+        return runtime
+    end
     context.prepare_attention_prompt = function(options) return attention_history.build(context, options) end
 
     local current_attention_context = session_data.attention_context or { revision = 0 }
@@ -809,7 +832,7 @@ local function run(args: SessionArgs)
         session_upstream:update_session({ attention_context = attention_context })
         return true
     end
-    local function update_attention_context(enabled: any, expected_revision: any, updated_by: string)
+    local function update_attention_context(enabled: any, expected_revision: any, updated_by: string, can_commit: any?, committed: any?)
         if enabled and not context_attachments.supports('wippy.attention', 4) then
             return nil, 'ATTENTION_CONTEXT_CAPABILITY_UNAVAILABLE'
         end
@@ -817,10 +840,12 @@ local function run(args: SessionArgs)
             args.session_id,
             enabled,
             expected_revision,
-            updated_by
+            updated_by, nil, can_commit, committed
         )
     end
-    context.set_attention_context = function(enabled, expected_revision, agent_id)
+    context.set_attention_context = function(enabled, expected_revision, agent_id, can_commit, committed)
+        local snapshot = attention_availability.snapshot(context)
+        if not snapshot.groups.context_control.available then return nil, "ATTENTION_CONTEXT_UNAVAILABLE" end
         if type(agent_id) ~= "string" or agent_id == "" then
             return nil, "ATTENTION_CONTEXT_AGENT_REQUIRED"
         end
@@ -830,7 +855,7 @@ local function run(args: SessionArgs)
         local state, update_err, current = update_attention_context(
             enabled,
             expected_revision,
-            "agent:" .. agent_id
+            "agent:" .. agent_id, can_commit, committed
         )
         if state then
             emit_attention_context(state)
@@ -1047,12 +1072,16 @@ local function run(args: SessionArgs)
         bus_done:case_receive(),
         policy_requests:case_receive()
     }
+    local pending_attention_controls = {}
     while not session_state.stopping do
         local result = channel.select(ingress_cases)
 
         if not result.ok then
             break
         end
+
+        -- Recovery sends that failed stay queued until an ingress wake retries them.
+        if session_upstream.approval_recovery_pending then approval_recovery.publish(session_upstream, {}, nil) end
 
         if result.channel == policy_requests then
             local request: any = (result.value :: any)
@@ -1119,19 +1148,59 @@ local function run(args: SessionArgs)
                 end
             elseif topic == 'session_attention_activated' then
                 attention_turn:activated(msg:from(), msg:payload():data())
+            elseif topic == "attention_availability" then
+                local update = msg:payload():data()
+                if msg:from() == args.parent_pid and type(update) == "table" and update.session_id == args.session_id then
+                    attention_availability.update(context, update)
+                    for _, pending in pairs(pending_attention_controls) do
+                        local state = pending.snapshot.groups.context_control
+                        if not state.available and not pending.terminal and not pending.committed then
+                            pending.terminal = true
+                            send_attention_control_result(pending.sender, pending.reply_topic, {
+                                schema = ATTENTION_CONTROL_RESULT_SCHEMA, request_id = pending.request_id,
+                                session_id = args.session_id, error = "ATTENTION_CONTEXT_UNAVAILABLE", reason = "unavailable",
+                                forced_reason = state.reason,
+                            })
+                        end
+                    end
+                end
             elseif topic == ATTENTION_CONTROL_REQUEST_TOPIC then
                 local request = msg:payload():data() or {}
                 if type(request.request_id) == 'string' and request.request_id ~= '' then
                     local digest = hash.sha256(request.request_id)
                     local reply_topic = digest and ATTENTION_CONTROL_RESULT_PREFIX .. digest or ''
-                    local response = attention_control:handle(request, tostring(msg:from()), {
-                        schema = ATTENTION_CONTROL_RESULT_SCHEMA,
-                        session_id = args.session_id,
-                        agent_id = context.config.agent_id,
-                        reply_topic = reply_topic,
-                    }, context.set_attention_context)
-                    if reply_topic ~= '' then
-                        process.send(msg:from(), reply_topic, response)
+                    local sender = msg:from()
+                    local key = tostring(sender) .. ":" .. request.request_id
+                    if not pending_attention_controls[key] then
+                        local snapshot = attention_availability.snapshot(context)
+                        local pending = { sender = sender, reply_topic = reply_topic, request_id = request.request_id,
+                            snapshot = snapshot }
+                        pending_attention_controls[key] = pending
+                        run_in_background(function()
+                            local state = snapshot.groups.context_control
+                            local response
+                            if not state.available then
+                                response = { schema = ATTENTION_CONTROL_RESULT_SCHEMA, request_id = request.request_id,
+                                    session_id = args.session_id, error = "ATTENTION_CONTEXT_UNAVAILABLE", reason = "unavailable",
+                                    forced_reason = attention_availability.FORCED[state.reason] and state.reason or nil }
+                            else
+                                response = attention_control:handle(request, tostring(sender), {
+                                    schema = ATTENTION_CONTROL_RESULT_SCHEMA,
+                                    session_id = args.session_id,
+                                    agent_id = context.config.agent_id,
+                                    reply_topic = reply_topic,
+                                }, function(enabled, revision, agent_id)
+                                    return context.set_attention_context(enabled, revision, agent_id,
+                                        function() return not pending.terminal and snapshot.groups.context_control.available end,
+                                        function() pending.committed = true end)
+                                end)
+                            end
+                            if reply_topic ~= '' and not pending.terminal then
+                                pending.terminal = true
+                                send_attention_control_result(sender, reply_topic, response)
+                            end
+                            pending_attention_controls[key] = nil
+                        end)
                     end
                 end
             elseif topic == consts.TOPICS.ATTENTION_CONTEXT_UPDATED then
@@ -1177,7 +1246,6 @@ local function run(args: SessionArgs)
                 if not attention_handled and type(payload_data) == 'table'
                     and (topic == consts.TOPICS.MESSAGE or topic == consts.TOPICS.COMMAND) then
                     if payload_data.conn_pid then
-                        attention_control:set_connection(payload_data.conn_pid)
                         session_upstream.conn_pid = payload_data.conn_pid
                     end
                     -- Tool approval decisions and revocations are answered

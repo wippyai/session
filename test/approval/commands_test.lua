@@ -13,6 +13,7 @@ local activation = require("activation")
 local tool_meta = require("tool_meta")
 local wait_for_boot = require("wait_for_boot")
 local fx = require("gate_fixtures")
+local limited_log = require("limited_log")
 
 -- The tool approval commands of the session inbox: decisions and grant
 -- revocations through approval_commands.handle, as the session inbox calls
@@ -97,6 +98,128 @@ local function define_tests()
             local ctx = new_ctx({ live = 1 })
             test.is_false(approval_commands.handle(ctx, fx.PLUGIN_PID, { command = "stop", request_id = "r" }))
             test.is_false(approval_commands.handle(ctx, fx.PLUGIN_PID, { command = "tool_approval_surface" }))
+        end)
+
+        it("filters legacy decision and revocation receipts on every replay without applying them again", function()
+            local ctx, captured = new_ctx({ live = 1 })
+            local saved_lookup, saved_get, saved_grant = approval_repo.lookup_receipt, approval_repo.get, approval_repo.get_grant
+            local saved_decide, saved_revoke, saved_registry = approval_repo.decide, approval_repo.revoke_grant, tool_meta._registry_get
+            local calls = 0
+            local ok, failure = pcall(function()
+                approval_repo.decide = function() calls = calls + 1; error("replayed decision ran") end
+                approval_repo.revoke_grant = function() calls = calls + 1; error("replayed revocation ran") end
+                for _, case in ipairs({ "legacy_private", "became_private", "revocation", "public", "approval_read_failed", "grant_read_failed" }) do
+                    local receipt_approval = { approval_id = "approval-receipt", call_id = "private-call", revision = 2,
+                        requested_at = "PRIVATE-REQUEST-TIME", expires_at = "PRIVATE-EXPIRY", decided_at = "PRIVATE-DECISION-TIME" }
+                    local receipt_grant = { grant_id = "grant-receipt", registry_id = MARKED, title = "PRIVATE-TITLE", revision = 2 }
+                    local stored = { approval = receipt_approval, approvals = { receipt_approval }, grant = receipt_grant }
+                    local record = { approval_id = "approval-receipt", session_id = ctx.session_id, registry_id = MARKED,
+                        row_type = case == "legacy_private" and "private_function" or "function", revision = 9 }
+                    local grant = { grant_id = "grant-receipt", session_id = ctx.session_id, registry_id = MARKED,
+                        source_approval_id = "approval-receipt",
+                        scope = "tool", revision = 9 }
+                    local private_now = case ~= "public" and case ~= "legacy_private"
+                    tool_meta._registry_get = function(id)
+                        return { id = id, meta = { private = private_now } }
+                    end
+                    approval_repo.lookup_receipt = function() return stored end
+                    approval_repo.get = function()
+                        if case == "approval_read_failed" then return nil, "read failed" end
+                        return record
+                    end
+                    approval_repo.get_grant = function()
+                        if case == "grant_read_failed" then return nil, "read failed" end
+                        return grant
+                    end
+                    if case == "revocation" then stored = { grant = receipt_grant } end
+                    local data = case == "revocation" and revocation(grant) or decision(record, { decision = "approve" })
+                    if case == "became_private" then
+                        private_now = false
+                        local public = send(ctx, captured, data, { request_id = "privacy-change" })
+                        test.not_nil(public.details.approval)
+                        test.not_nil(public.details.grant)
+                        private_now = true
+                    end
+                    local reply = send(ctx, captured, data, { request_id = "privacy-change" })
+                    if case == "approval_read_failed" or case == "grant_read_failed" then
+                        test.eq(reply.code, consts.ERROR_CODES.STORAGE_ERROR, case)
+                        test.is_nil(reply.details)
+                    elseif case == "public" then
+                        test.is_true(reply.success)
+                        test.eq(reply.details.approval.revision, 2, "keep the stored response, not revision 9")
+                        test.eq(reply.details.approval.decided_at, receipt_approval.decided_at)
+                        test.eq(reply.details.grant.title, receipt_grant.title)
+                        test.eq(reply.details.grant.revision, 2)
+                    else
+                        test.is_true(reply.success, case)
+                        test.is_nil(reply.details.approval, case)
+                        test.is_nil(reply.details.grant, case)
+                        test.eq(#(reply.details.approvals or {}), 0, case)
+                        local encoded = json.encode(reply)
+                        for _, secret in ipairs({ "PRIVATE-", "private-call", "approval-receipt", "grant-receipt", MARKED }) do
+                            test.is_nil((encoded:find(secret, 1, true)), case .. ": " .. secret)
+                        end
+                    end
+                    test.eq(stored.grant.title, "PRIVATE-TITLE", "the stored receipt is unchanged")
+                end
+                test.eq(calls, 0)
+            end)
+            approval_repo.lookup_receipt, approval_repo.get, approval_repo.get_grant = saved_lookup, saved_get, saved_grant
+            approval_repo.decide, approval_repo.revoke_grant, tool_meta._registry_get = saved_decide, saved_revoke, saved_registry
+            if not ok then error(failure) end
+        end)
+
+        it("omits private records from not-pending and expired refusals", function()
+            local ctx, captured = new_ctx({ live = 1 })
+            local saved_get = approval_repo.get
+            local ok, failure = pcall(function()
+                for _, state in ipairs({ "approved", "pending" }) do
+                    approval_repo.get = function()
+                        return { session_id = ctx.session_id, row_type = "private_function", registry_id = MARKED,
+                            approval_id = "PRIVATE-ID", state = state, expires_at = "2000-01-01T00:00:00Z",
+                            requested_at = "PRIVATE-TIME", decided_at = "PRIVATE-TIME" }
+                    end
+                    local reply = send(ctx, captured, { command = "tool_approval", approval_id = "PRIVATE-ID", decision = "approve" })
+                    test.eq(reply.code, state == "pending" and "approval_expired" or "approval_not_pending")
+                    test.is_nil(reply.details.approval)
+                    test.is_nil((json.encode(reply):find("PRIVATE-", 1, true)))
+                end
+            end)
+            approval_repo.get = saved_get
+            if not ok then error(failure) end
+        end)
+
+        it("FR-015 command storage diagnostics exclude returned and raised private errors", function()
+            local ctx, captured = new_ctx({ live = 1 })
+            local transact, emit = approval_repo.transact, limited_log.emit
+            local lines = {}
+            local sink = { warn = function(_, message, fields) lines[#lines + 1] = { message, fields } end }
+            local secret = "SENTINEL-ARG SENTINEL-RESULT SENTINEL-USER"
+            local ok, failure = pcall(function()
+                limited_log.emit = function(_, ...) return emit(sink, ...) end
+                for _, raised in ipairs({ false, true }) do
+                    limited_log.reset()
+                    approval_repo.transact = function()
+                        if raised then error(secret, 0) end
+                        return nil, secret
+                    end
+                    local handled, err = pcall(send, ctx, captured,
+                        { command = "tool_approval_grant_revoke", grant_id = "grant", expected_revision = 1 })
+                    test.eq(handled, not raised)
+                    if raised then test.eq(err, secret)
+                    else test.eq(err.code, consts.ERROR_CODES.STORAGE_ERROR) end
+                    local logged = lines[#lines]
+                    test.eq(logged[2].reason, "command_not_stored")
+                    test.eq(logged[2].error_class, "storage")
+                    for _, sentinel in ipairs({ "SENTINEL-ARG", "SENTINEL-RESULT", "SENTINEL-USER" }) do
+                        test.is_nil((json.encode(logged):find(sentinel, 1, true)))
+                    end
+                end
+                test.eq(#lines, 2)
+            end)
+            approval_repo.transact, limited_log.emit = transact, emit
+            limited_log.reset()
+            if not ok then error(failure) end
         end)
 
         it("commits exactly one of two decisions; the other gets approval_not_pending with the committed approval", function()

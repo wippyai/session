@@ -216,6 +216,7 @@ function freeze.call(validated: any, env: any): (any, any)
         identity = { registry_id = registry_id, fingerprint = grant_fingerprint, target_agent_id = target }
     end
 
+    if tool_meta.private(row_type, registry_id, validated.meta) then row_type = consts.MSG_TYPE.PRIVATE_FUNCTION end
     local frozen = {
         call_id = validated.call_id,
         row_type = row_type,

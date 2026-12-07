@@ -35,6 +35,7 @@ local consts = {
         ON_SESSION_END_FUNC_ID = "wippy.session.env:on_session_end_func_id",
         UI_ACTION_TTL_SECONDS = "wippy.session.env:ui_action_ttl_seconds",
         TOOL_APPROVAL_ENFORCEMENT = "wippy.session.env:tool_approval_enforcement",
+        SESSION_SHOW_TOOL_DETAILS = "wippy.session.env:session_show_tool_details",
         ENCRYPTION_KEY = "ENCRYPTION_KEY"
     },
 
@@ -72,6 +73,9 @@ local consts = {
         RESUME = "resume",
         -- Internal: the grace period after SHUTDOWN ended with no client back.
         SHUTDOWN_DEADLINE = "shutdown_deadline",
+        -- Internal: a start that waits for the process holding the session's
+        -- name ran out of time (SESSION_HANDOVER).
+        SESSION_HANDOVER_DEADLINE = "session_handover_deadline",
         -- Server-side: start a stopped session so it admits a pending form answer.
         WAKE = "wake",
         -- Internal: start sessions that still hold unadmitted form answers.
@@ -276,6 +280,7 @@ local consts = {
         TURN_LIMIT = "turn_limit",
         TURN_FAILED = "turn_failed",
         TURN_CONTEXT = "turn_context",
+        ATTENTION_AVAILABILITY = "attention_availability",
         LIFECYCLE_NOTE = "lifecycle_note"
     },
 
@@ -308,6 +313,10 @@ local consts = {
         CANCEL = "5s",
         SESSION_INACTIVITY = "1800s",
         SHUTDOWN_GRACE = "10s",
+        -- How long a start waits for another process to release the session's
+        -- name: the shutdown grace of a replaced plugin plus time for its turn
+        -- to stop. Below the 30 s a Host waits for a request's response.
+        SESSION_HANDOVER = "20s",
         UI_ACTION_SWEEP = "250ms"
     },
 
@@ -373,6 +382,20 @@ local consts = {
 -- gate off for every session, a documented security downgrade for rollback.
 -- Any other value, including a missing or misspelt one, reads as "enforce",
 -- so a typo never turns enforcement off.
+function consts.normalize_tool_details(value: any, ctx: any?, tool_id: any?): string
+    if value == true or value == "true" then return "full" end
+    if value == false or value == "false" or value == nil or value == "" then return "none" end
+    if value == "none" or value == "summary" or value == "full" then return value end
+    require("limited_log").emit(require("logger"):named("session.details"), "warn",
+        "invalid session_show_tool_details; using none", "call_details", "invalid_switch", ctx, tool_id)
+    return "none"
+end
+
+function consts.session_show_tool_details(ctx: any?, tool_id: any?): string
+    local value = env.get(consts.ENV_IDS.SESSION_SHOW_TOOL_DETAILS)
+    return consts.normalize_tool_details(value, ctx, tool_id)
+end
+
 function consts.tool_approval_enforcement(): string
     local value, _ = env.get(consts.ENV_IDS.TOOL_APPROVAL_ENFORCEMENT)
     if value == "off" then return "off" end

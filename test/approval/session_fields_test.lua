@@ -22,6 +22,8 @@ local get_capabilities = require("get_capabilities")
 local artifact_access = require("artifact_access")
 local wait_for_boot = require("wait_for_boot")
 local fx = require("gate_fixtures")
+local limited_log = require("limited_log")
+local session = require("session")
 
 -- The session fields of tool approval (protocol sections 9, 10 and 12) and
 -- the S10 event rules: the REST session read and list, the open
@@ -96,6 +98,73 @@ local function define_tests()
         after_each(function() approval_gate._wait = saved.wait end)
         after_all(function() fx.cleanup() end)
 
+        it("FR-015 projection fence and activation diagnostics exclude returned and raised private errors", function()
+            local ctx = new_ctx({ live = 1 })
+            ctx.parent_pid = "parent"
+            local transact, note, field, emit = approval_repo.transact, activation.note_declared,
+                approval_projection.session_field, limited_log.emit
+            local update = ctx.upstream.update_session
+            local secret = "SENTINEL-ARG SENTINEL-RESULT SENTINEL-USER"
+            local lines = {}
+            local sink = { warn = function(_, message, fields) lines[#lines + 1] = { message, fields } end }
+            local ok, failure = pcall(function()
+                limited_log.emit = function(_, ...) return emit(sink, ...) end
+                for _, raised in ipairs({ false, true }) do
+                    local function failed()
+                        if raised then error(secret, 0) end
+                        return nil, secret
+                    end
+                    for _, site in ipairs({
+                        { reason = "finish_closure_not_stored", run = function()
+                            approval_repo.transact = failed
+                            return session._close_approvals_for_finish(ctx)
+                        end },
+                        { reason = "finish_fence_not_cleared", run = function()
+                            approval_repo.transact = failed
+                            return session._cancel_approvals_finish(ctx)
+                        end },
+                        { reason = "surface_history_not_stored", run = function()
+                            activation.note_declared = failed
+                            ctx.approval_surfaces = nil
+                            return session.accept_surfaces(ctx, "parent", { session_id = ctx.session_id, live = 1, revision = 1 })
+                        end },
+                        { reason = "session_field_read_failed", run = function()
+                            approval_projection.session_field = failed
+                            return approval_projection.publish(ctx)
+                        end },
+                        { reason = "session_field_delivery_failed", class = "delivery", run = function()
+                            approval_projection.session_field = function() return { revision = 1 } end
+                            ctx.upstream.update_session = failed
+                            return approval_projection.publish(ctx)
+                        end },
+                    }) do
+                        limited_log.reset()
+                        local before = #lines
+                        local completed, value, err = pcall(site.run)
+                        test.eq(completed, not raised, site.reason)
+                        if raised then test.eq(value, secret)
+                        elseif site.reason:find("session_field", 1, true) then
+                            test.eq(err, "Failed to publish the tool approval session field: " .. secret)
+                        end
+                        test.eq(#lines, before + 1, site.reason)
+                        local logged = lines[#lines]
+                        test.eq(logged[2].reason, site.reason)
+                        test.eq(logged[2].error_class, site.class or "storage")
+                        for _, sentinel in ipairs({ "SENTINEL-ARG", "SENTINEL-RESULT", "SENTINEL-USER" }) do
+                            test.is_nil((json.encode(logged):find(sentinel, 1, true)))
+                        end
+                        approval_repo.transact, activation.note_declared = transact, note
+                        approval_projection.session_field, ctx.upstream.update_session = field, update
+                    end
+                end
+            end)
+            approval_repo.transact, activation.note_declared = transact, note
+            approval_projection.session_field, ctx.upstream.update_session = field, update
+            limited_log.emit = emit
+            limited_log.reset()
+            if not ok then error(failure) end
+        end)
+
         it("REST read and list: tool_approval with grants, and activity null with its revision when nothing waits", function()
             -- AC 37, protocol section 10.
             local ctx, grant, handle = protected_session()
@@ -142,6 +211,62 @@ local function define_tests()
             test.eq(#plain.tool_approval.grants, 0)
             test.eq(plain.activity, json.null)
             test.eq(plain.activity_revision, 0)
+        end)
+
+        it("FR-007 excludes legacy private grants from every client grant output", function()
+            local ctx, captured = new_ctx({ live = 1, policy = { approve_all = "session" } })
+            assert(approval_repo.update_tool_approval(ctx.session_id, function() return ctx.config.tool_approval end))
+            local private_grant = fx.create_tool_grant(ctx, PRIVATE)
+            local public_grant = fx.create_tool_grant(ctx, fx.GRANTED)
+            local session_grant = assert(approval_repo.transact(ctx.session_id, function(dbtx)
+                return approval_repo.create_grant(dbtx, { grant_id = uuid.v7(), session_id = ctx.session_id,
+                    owner_id = ctx.user_id, epoch = ctx.session_id, scope = "session", created_by = ctx.user_id,
+                    manifest = {
+                        { registry_id = PRIVATE, fingerprint = private_grant.fingerprint },
+                        { registry_id = fx.GRANTED, fingerprint = public_grant.fingerprint },
+                    } })
+            end))
+            -- Stored legacy grants must remain present while client projections hide them.
+            local stored = assert(approval_repo.list_grants(nil, ctx.session_id))
+            test.eq(#stored, 3)
+            test.eq(private_grant.registry_id, PRIVATE)
+            test.eq(session_grant.manifest[1].registry_id, PRIVATE)
+            test.is_nil(approval_projection.grant(private_grant))
+            test.is_nil(approval_projection.grant(session_grant))
+            local function visible(field, label)
+                test.eq(#field.grants, 1, label .. " retains only the public grant")
+                test.eq(field.grants[1].grant_id, public_grant.grant_id, label)
+                test.eq(field.grants[1].registry_id, fx.GRANTED, label)
+                test.eq(field.grants[1].title, "Send invoice email", label)
+            end
+            local fields = assert(approval_projection.session_field(ctx.session_id, ctx.config, ctx.user_id))
+            visible(fields, "Session grants list")
+            local announcement = assert(approval_projection.announcement(ctx.session_id, ctx.config, ctx.user_id))
+            visible(announcement.tool_approval, "open announcement")
+            assert(approval_projection.publish(ctx))
+            local updates = tool_approval_updates(captured)
+            test.eq(#updates, 1)
+            visible(updates[1], "live update")
+            local projected = assert(approval_projection.apply_rest({ session_id = ctx.session_id,
+                user_id = ctx.user_id, config = ctx.config }))
+            visible(projected.tool_approval, "REST projection")
+            local status, body = rest(get_session, { session_id = ctx.session_id })
+            test.eq(status, 200)
+            test.is_true(body.success)
+            visible(body.session.tool_approval, "GET session")
+            local list_status, list_body = rest(list_sessions, { limit = "100" })
+            test.eq(list_status, 200)
+            test.is_true(list_body.success)
+            visible(assert(session_of(list_body, ctx.session_id)).tool_approval, "GET sessions")
+            local private_title = assert(assert(registry.get(PRIVATE)).meta.title)
+            for label, payload in pairs({ grants = fields, announcement = announcement, live = captured,
+                projection = projected, session = body, sessions = list_body }) do
+                local encoded = json.encode(payload)
+                for _, sentinel in ipairs({ PRIVATE, private_title, private_grant.grant_id, session_grant.grant_id }) do
+                    test.is_nil((encoded:find(sentinel, 1, true)), label .. " excludes " .. sentinel)
+                end
+            end
+            test.eq(#assert(approval_repo.list_grants(nil, ctx.session_id)), 3, "reads do not delete legacy grants")
         end)
 
         it("publishes the tool_approval field live when the session becomes protected and when a grant changes", function()
@@ -245,12 +370,11 @@ local function define_tests()
             test.eq(published[1].grants[1].status, "suspended")
             test.eq(published[1].grants[1].suspension_reason, "agent_without_trait")
 
-            -- The gate's evaluation: an agent without the trait at the step.
-            -- The call then asks; the wait ends at once.
+            -- The gate suspends a grant the current mode no longer permits.
             approval_gate._wait = function() return { close_reason = "finish" } end
-            local gate_ctx, gate_captured = new_ctx({ live = 1, policy = { agent_opted_in = false } })
-            local gate_grant = fx.create_tool_grant(gate_ctx, fx.GRANTED)
-            local op = round(gate_ctx, { { id = "call-1", registry_id = fx.GRANTED, args = { invoice = 7 } } })
+            local gate_ctx, gate_captured = new_ctx({ live = 1, policy = { approve_all = "off" } })
+            local gate_grant = fx.create_tool_grant(gate_ctx, MARKED)
+            local op = round(gate_ctx, { { id = "call-1", registry_id = MARKED, args = { invoice = 7 } } })
             assert(message_handlers.process_tools(gate_ctx, op))
             published = tool_approval_updates(gate_captured)
             test.eq(#published, 1, "the evaluator's suspension is published")
@@ -434,7 +558,7 @@ local function define_tests()
             test.eq(captured.updates[settled_at].payload.row_type, "delegation")
         end)
 
-        it("publishes one approved tool_approval audit event for a grant-approved private or delegation call", function()
+        it("publishes a delegation grant audit and never a private grant audit", function()
             -- AC 38.
             local ctx, captured = new_ctx({ live = 1, policy = { require = "all", approve_all = "tool" } })
             fx.create_tool_grant(ctx, PRIVATE)
@@ -453,7 +577,9 @@ local function define_tests()
             })
             local _, err = message_handlers.process_tools(ctx, op)
             test.is_nil(err)
-            for _, call_id in ipairs({ "call-p", "call-d" }) do
+            for _, update in ipairs(captured.updates) do test.is_true(update.id ~= "call-p") end
+            test.is_true(op.caller.launches["call-p"])
+            for _, call_id in ipairs({ "call-d" }) do
                 local events_for = {}
                 for _, update in ipairs(updates_of(captured, approval_events.TOOL_APPROVAL)) do
                     if update.id == call_id then events_for[#events_for + 1] = update.payload end

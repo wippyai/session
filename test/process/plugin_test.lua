@@ -7,6 +7,7 @@ local agent_context = require("agent_context")
 local writer = require("writer")
 local uuid = require("uuid")
 local json = require("json")
+local hash = require("hash")
 local security = require("security")
 local consts = require("consts")
 local context_repo = require("context_repo")
@@ -19,6 +20,7 @@ local definition = require("definition")
 local state_service = require("state_service")
 local approval_repo = require("approval_repo")
 local fx = require("gate_fixtures")
+local ui_action_broker = require("ui_action_broker")
 
 local function plugin_message(topic, data, sender)
     return {
@@ -86,10 +88,13 @@ local function run_plugin_lifecycle(actor, session_id, hub_pid, messages, exit_r
         step = step + 1
         if step <= #inputs then
             local input = inputs[step]
+            if input.event then
+                return { ok = true, channel = events, value = input.event }
+            end
             table.insert(trace, { kind = "input", topic = input.topic })
             return { ok = true, channel = inbox,
                 value = plugin_message(input.topic,
-                    type(input.data) == "function" and input.data(sent) or input.data) }
+                    type(input.data) == "function" and input.data(sent) or input.data, input.sender) }
         end
         local event = { kind = options.cancel_plugin and process.event.CANCEL or process.event.EXIT,
             from = session_pid }
@@ -166,8 +171,16 @@ local function run_start_through_session(actor, session_id, registry, session_pi
             registry.owner = session_pid
             if options.on_register then options.on_register() end
             return true, nil
-        end
+        end,
+        -- The holder of the session's name, for a start that waits for it.
+        lookup = function(name)
+            if name == "session." .. session_id then return registry.owner end
+            return nil
+        end,
     })
+    mock("process.monitor", function() return true end)
+    mock("process.unmonitor", function() return true end)
+    local exit_delivered = false
     mock("process.inbox", function() return in_session and session_inbox or plugin_inbox end)
     mock("process.events", function() return in_session and session_events or plugin_events end)
     local bus_done_issued = false
@@ -213,6 +226,14 @@ local function run_start_through_session(actor, session_id, registry, session_pi
         if #plugin_pending > 0 then
             return { ok = true, channel = plugin_inbox, value = table.remove(plugin_pending, 1) }
         end
+        if exit_delivered and session_result and session_result.status == "refused" then
+            -- The refused start waits for the owner; with the owner still
+            -- running, the plugin's own deadline ends the wait.
+            return { ok = true, channel = plugin_inbox, value = plugin_message(
+                consts.PLUGIN_TOPICS.SESSION_HANDOVER_DEADLINE,
+                { session_id = session_id, generation = 1 }, process.pid()) }
+        end
+        exit_delivered = true
         return { ok = true, channel = plugin_events, value = {
             kind = process.event.EXIT, from = session_pid,
             result = session_result.status and { value = session_result }
@@ -227,6 +248,8 @@ local function run_start_through_session(actor, session_id, registry, session_pi
     restore_mock("channel.new")
     restore_mock("process.events")
     restore_mock("process.inbox")
+    restore_mock("process.unmonitor")
+    restore_mock("process.monitor")
     restore_mock("process.registry")
     restore_mock("process.send")
     restore_mock("process.with_context")
@@ -910,6 +933,7 @@ local function run_plugin_script(actor, hub_pid, script, opts)
             local pid = "script-pid-" .. tostring(#run.spawned + 1)
             table.insert(run.spawned, { session_id = init.session_id, pid = pid })
             pids[init.session_id] = pid
+            if opts.on_spawn then opts.on_spawn(init, pid) end
             if opts.confirm_starts then
                 table.insert(queue, 1, { topic = consts.TOPICS.SESSION_OPENED,
                     data = { session_id = init.session_id, from_pid = pid }, from = pid })
@@ -918,6 +942,7 @@ local function run_plugin_script(actor, hub_pid, script, opts)
         end }
     end)
     mock("process.send", function(pid, topic, payload)
+        test.not_nil(pid, "plugin must not send to a nil destination")
         table.insert(run.sent, { pid = pid, topic = topic, payload = payload })
         return true, nil
     end)
@@ -1091,6 +1116,367 @@ local function message_with_text(session_id, text)
 end
 
 local function define_tests()
+
+    describe("Waiting session lifecycle", function()
+        for _, scenario in ipairs({ "resume", "reopen", "answers" }) do
+            it("keeps a waiting start and handles queued input once after " .. scenario, function()
+                local actor = isolated_actor()
+                local sid, context_id = create_session_fixture(actor, "Waiting holder", consts.STATUS.IDLE)
+                local other, other_context = create_session_fixture(actor, "Other active session", consts.STATUS.IDLE)
+                local answer = scenario == "answers" and add_pending_answer(sid) or nil
+                local hub, conn = "waiting-hub", "waiting-client"
+                local script = {
+                    { topic = consts.PLUGIN_TOPICS.OPEN, from = hub,
+                        data = { session_id = sid, conn_pid = conn, request_id = "initial-open" } },
+                    { topic = consts.PLUGIN_TOPICS.OPEN, from = hub,
+                        data = { session_id = other, conn_pid = conn } },
+                    { event = { kind = process.event.EXIT, from = "script-pid-1", result = {
+                        value = { status = "refused", error = "name already registered" } } } },
+                }
+                if scenario == "resume" then
+                    script[#script + 1] = { topic = consts.PLUGIN_TOPICS.SHUTDOWN, data = {} }
+                    script[#script + 1] = { topic = consts.PLUGIN_TOPICS.SHUTDOWN_DEADLINE, data = { generation = 1 } }
+                    script[#script + 1] = { topic = consts.PLUGIN_TOPICS.RESUME, data = {} }
+                elseif scenario == "reopen" then
+                    script[#script + 1] = { topic = consts.PLUGIN_TOPICS.CLOSE,
+                        data = { session_id = sid, conn_pid = conn } }
+                    script[#script + 1] = { topic = consts.PLUGIN_TOPICS.OPEN, from = hub,
+                        data = { session_id = sid, conn_pid = conn, request_id = "reopen" } }
+                else
+                    script[#script + 1] = { topic = consts.PLUGIN_TOPICS.WAKE, data = { session_id = sid, message_id = answer } }
+                    script[#script + 1] = { topic = consts.PLUGIN_TOPICS.SCAN_ANSWERS, data = {} }
+                end
+                script[#script + 1] = { topic = consts.PLUGIN_TOPICS.MESSAGE, from = hub,
+                    data = { session_id = sid, conn_pid = conn, request_id = "queued-once", data = { text = "waiting" } } }
+                script[#script + 1] = { event = { kind = process.event.EXIT, from = "old-holder" } }
+                script[#script + 1] = { topic = consts.TOPICS.SESSION_OPENED, from = "script-pid-3",
+                    data = { session_id = sid, from_pid = "script-pid-3" } }
+                local admissions = 0
+                mock("process.registry", { register = function() return true end,
+                    lookup = function(name) if name == "session." .. sid then return "old-holder" end end })
+                local ok, run = pcall(run_plugin_script, actor, hub, script, { on_spawn = function(init, pid)
+                    if pid == "script-pid-3" and answer then
+                        -- Replacement startup admits persisted answers, as in
+                        -- the session startup path; no wake was forwarded.
+                        local admitted = assert(message_repo.admit_pending_answer(init.session_id, answer))
+                        if admitted.message_id == answer then admissions = admissions + 1 end
+                    end
+                end })
+                restore_mock("process.registry")
+                local pending = answer and assert(message_repo.list_pending_answers(sid)) or {}
+                cleanup_session_fixture(sid, context_id); cleanup_session_fixture(other, other_context)
+                test.is_true(ok, tostring(run))
+                test.eq(#run.spawned, 3)
+                local forwarded, opened, wakes = 0, 0, 0
+                for _, item in ipairs(run.sent) do
+                    if item.topic == consts.TOPICS.MESSAGE and item.payload.request_id == "queued-once" then
+                        forwarded = forwarded + 1; test.eq(item.pid, "script-pid-3")
+                    end
+                    if item.topic == consts.TOPICS.SESSION_OPENED and item.payload.session_id == sid then opened = opened + 1 end
+                    if item.topic == consts.TOPICS.FORM_ANSWER then wakes = wakes + 1 end
+                end
+                test.eq(forwarded, 1)
+                test.eq(opened, scenario == "reopen" and 2 or 1)
+                test.eq(wakes, 0)
+                if answer then test.eq(admissions, 1); test.eq(#pending, 0) end
+            end)
+        end
+    end)
+
+    describe("Quick reopen after the holder already exited", function()
+        for _, outcome in ipairs({ "absent", "not_found", "lookup_error", "deadline" }) do
+            it("handles a duplicate refusal with holder lookup " .. outcome, function()
+                local actor = security.actor()
+                local sid, context_id = create_session_fixture(actor, "Holder already gone")
+                local spawned, lookups = 0, 0
+                local _, not_found = process.registry.lookup("session." .. uuid.v7())
+                test.is_true(errors.is(not_found, errors.NOT_FOUND))
+                local inputs = {
+                    { topic = consts.PLUGIN_TOPICS.OPEN, data = { session_id = sid,
+                        conn_pid = "open-caller", request_id = "second-open" } },
+                    { topic = consts.PLUGIN_TOPICS.MESSAGE, data = { session_id = sid,
+                        conn_pid = "message-caller", request_id = "queued-message", data = { text = "waiting" } } },
+                    { topic = consts.PLUGIN_TOPICS.COMMAND, data = { session_id = sid,
+                        conn_pid = "command-caller", request_id = "queued-command", data = { command = "custom" } } },
+                    { event = { kind = process.event.EXIT, from = "refused", result = {
+                        value = { status = "refused", error = "name already registered" } } } },
+                }
+                if outcome == "deadline" then
+                    inputs[#inputs + 1] = { topic = consts.PLUGIN_TOPICS.SESSION_HANDOVER_DEADLINE,
+                        sender = process.pid(), data = { session_id = sid, generation = 1 } }
+                    inputs[#inputs + 1] = { event = { kind = process.event.EXIT, from = "replacement", result = {
+                        value = { status = "refused", error = "name already registered" } } } }
+                else
+                    inputs[#inputs + 1] = { topic = consts.TOPICS.SESSION_OPENED,
+                        data = { session_id = sid, from_pid = "replacement" } }
+                end
+                mock("process.registry", { register = function() return true end, lookup = function(name)
+                    if name ~= "session." .. sid then return nil end
+                    lookups = lookups + 1
+                    if outcome == "lookup_error" then return nil, "injected lookup failure" end
+                    return nil, outcome == "not_found" and not_found or nil
+                end })
+                local ok, run = pcall(run_plugin_lifecycle, actor, sid, "reopen-hub", inputs,
+                    { status = "shutdown", intentional_exit = true }, {
+                        session_pid = "replacement", confirm_start = false,
+                        open_data = { session_id = sid, conn_pid = "first-caller", request_id = "first-open" },
+                        pid_for = function() spawned = spawned + 1; return spawned == 1 and "refused" or "replacement" end,
+                    })
+                restore_mock("process.registry")
+                cleanup_session_fixture(sid, context_id)
+                test.is_true(ok, tostring(run))
+                test.is_nil(run.error)
+                test.eq(lookups, 1, "an expired handover does not look up or retry again")
+                test.eq(spawned, outcome == "lookup_error" and 1 or 2)
+                local counts = {}
+                for _, item in ipairs(run.sent) do
+                    local id = item.payload.request_id
+                    if id and (item.topic == consts.TOPICS.SESSION_OPENED or item.topic == consts.TOPICS.MESSAGE
+                        or item.topic == consts.TOPICS.COMMAND or item.topic == consts.TOPICS.ERROR) then
+                        counts[id] = (counts[id] or 0) + 1
+                        if outcome == "lookup_error" or outcome == "deadline" then
+                            test.eq(item.topic, consts.TOPICS.ERROR)
+                        elseif item.topic == consts.TOPICS.MESSAGE or item.topic == consts.TOPICS.COMMAND then
+                            test.eq(item.pid, "replacement")
+                        end
+                    end
+                    test.is_false(item.pid == "refused", "queued requests never go to the refused child")
+                end
+                for _, id in ipairs({ "first-open", "second-open", "queued-message", "queued-command" }) do
+                    test.eq(counts[id], 1, id .. " is handled exactly once")
+                end
+            end)
+        end
+
+        it("stops starting again after five refusals of a name with no holder", function()
+            local actor = security.actor()
+            local sid, context_id = create_session_fixture(actor, "Name stays taken")
+            local spawned, lookups = 0, 0
+            local inputs = {
+                { topic = consts.PLUGIN_TOPICS.OPEN, data = { session_id = sid,
+                    conn_pid = "open-caller", request_id = "second-open" } },
+                { topic = consts.PLUGIN_TOPICS.MESSAGE, data = { session_id = sid,
+                    conn_pid = "message-caller", request_id = "queued-message", data = { text = "waiting" } } },
+            }
+            -- The first child and five new starts are all refused, and the
+            -- registry never shows a holder.
+            for child = 1, 6 do
+                inputs[#inputs + 1] = { event = { kind = process.event.EXIT, from = "child-" .. child, result = {
+                    value = { status = "refused", error = "name already registered" } } } }
+            end
+            mock("process.registry", { register = function() return true end, lookup = function(name)
+                if name == "session." .. sid then lookups = lookups + 1 end
+                return nil
+            end })
+            local ok, run = pcall(run_plugin_lifecycle, actor, sid, "reopen-hub", inputs,
+                { status = "shutdown", intentional_exit = true }, {
+                    session_pid = "child-1", confirm_start = false,
+                    open_data = { session_id = sid, conn_pid = "first-caller", request_id = "first-open" },
+                    pid_for = function()
+                        spawned = spawned + 1
+                        -- Without the cap the plugin would start a seventh child
+                        -- and wait for it; fail at once instead of hanging.
+                        if spawned > 6 then error("a seventh session process was started") end
+                        return "child-" .. spawned
+                    end,
+                })
+            restore_mock("process.registry")
+            cleanup_session_fixture(sid, context_id)
+            test.is_true(ok, tostring(run))
+            test.is_nil(run.error)
+            test.eq(spawned, 6, "the first start and five new starts, then no more")
+            test.eq(lookups, 6)
+            local counts = {}
+            for _, item in ipairs(run.sent) do
+                local id = item.payload.request_id
+                if id and (item.topic == consts.TOPICS.SESSION_OPENED or item.topic == consts.TOPICS.MESSAGE
+                    or item.topic == consts.TOPICS.ERROR) then
+                    counts[id] = (counts[id] or 0) + 1
+                    test.eq(item.topic, consts.TOPICS.ERROR)
+                end
+            end
+            for _, id in ipairs({ "first-open", "second-open", "queued-message" }) do
+                test.eq(counts[id], 1, id .. " fails exactly once")
+            end
+        end)
+    end)
+
+    describe("Attention intents during quick reopen", function()
+        for _, delivery_fails in ipairs({ false, true }) do
+            it("settles a live read on config loss immediately and scopes settlement warnings to its connection " .. tostring(delivery_fails), function()
+                local actor = security.actor()
+                local sid, context_id = create_session_fixture(actor, "Attention forced loss")
+                local hub, conn = "attention-hub", "tab-A"
+                local saved_new, saved_logger = ui_action_broker.new, plugin._logger
+                local broker: any = nil
+                local action_id, warnings = nil, {}
+                local terminal_attempts = 0
+                ui_action_broker.new = function(deps)
+                    deps.now = function() return 1000 end
+                    broker = saved_new(deps)
+                    return broker
+                end
+                plugin._logger = { warn = function(_, message) warnings[#warnings + 1] = message end }
+                local function command(tab, revision, enabled)
+                    return { topic = consts.PLUGIN_TOPICS.COMMAND, sender = hub, data = {
+                        session_id = sid, conn_pid = tab, request_id = tab .. revision, data = {
+                            command = "attention_availability", availability = { surface_id = "chat-" .. tab,
+                                revision = revision, groups = {
+                                    reads = { available = enabled, reason = not enabled and "config_off" or nil },
+                                    ui_actions = { available = true }, visual_capture = { available = true }, context_control = { available = true },
+                                } },
+                        },
+                    } }
+                end
+                local function probe(check)
+                    return { topic = "test-probe", data = function() check(); return {} end }
+                end
+                mock("process.registry", { register = function() return true end, lookup = function() return nil end })
+                mock("process.monitor", function() return true end)
+                mock("process.unmonitor", function() return true end)
+                local ok, run = pcall(run_plugin_lifecycle, actor, sid, hub, {
+                    command("tab-B", 1, true), command(conn, 1, true),
+                    probe(function()
+                        local runtime = assert(broker:bind_turn({ user_id = actor:id(), session_id = sid,
+                            session_pid = "plugin-lifecycle-session", ingress_pid = hub, conn_pid = conn,
+                            host_instance_id = "host-A", agent_actions_enabled = true, request_id = "turn-A" }))
+                        local send = broker.deps.send
+                        broker.deps.send = function(pid, topic, payload)
+                            if pid == "read-worker" and payload.message_type == "result" then
+                                terminal_attempts = terminal_attempts + 1
+                                test.eq(payload.status, "unavailable")
+                                test.eq(payload.reason, "config_off")
+                                if delivery_fails then return false, "delivery failed" end
+                            end
+                            return send(pid, topic, payload)
+                        end
+                        broker.deps.terminate_receiver = function() return false end
+                        local accepted
+                        accepted, action_id = broker:request("read-worker", { delivery_handle = runtime.delivery_handle,
+                            registry_id = "wippy.agent.tools:attention_get_tree", call_id = "read-call",
+                            reply_topic = "session_ui_action_result:" .. hash.sha256("read-call"), session_id = sid, host_instance_id = "host-A",
+                            args = { operation = "tree" } })
+                        test.is_true(accepted, tostring(action_id))
+                        test.not_nil(broker.pending[sid .. "\0" .. action_id])
+                    end),
+                    command("tab-B", 2, false),
+                    { event = { kind = process.event.EXIT, from = "tab-B" } },
+                    probe(function()
+                        test.eq(#warnings, 0, "updating or disconnecting tab B must not warn about tab A")
+                        test.eq(terminal_attempts, 0)
+                        test.not_nil(broker.pending[sid .. "\0" .. action_id])
+                    end),
+                    command(conn, 2, false),
+                    probe(function()
+                        test.is_true(terminal_attempts > 0, "config loss settles before any expiry tick")
+                        if delivery_fails then
+                            test.eq(#warnings, 1)
+                            test.eq(warnings[1], "Attention terminal settlement awaits receiver death")
+                            test.not_nil(broker.pending[sid .. "\0" .. action_id])
+                        else
+                            test.eq(#warnings, 0)
+                            test.is_nil(broker.pending[sid .. "\0" .. action_id])
+                            test.eq(broker.completed[action_id].result.status, "unavailable")
+                            test.eq(broker.completed[action_id].result.reason, "config_off")
+                        end
+                    end),
+                }, { status = "shutdown", intentional_exit = true })
+                ui_action_broker.new, plugin._logger = saved_new, saved_logger
+                restore_mock("process.unmonitor"); restore_mock("process.monitor"); restore_mock("process.registry")
+                cleanup_session_fixture(sid, context_id)
+                test.is_true(ok, tostring(run))
+                test.is_nil(run.error)
+            end)
+        end
+
+        for _, loss in ipairs({ "none", "disconnected", "config_off" }) do
+            it("rebinds queued authenticated intents after the refused child with " .. loss, function()
+                local actor = security.actor()
+                local sid, context_id = create_session_fixture(actor, "Queued Attention")
+                local hub, conn = "handover-hub", "handover-conn"
+                local old_get = message_repo.get_by_request_id
+                local spawned = 0
+                local groups = {}
+                for _, group in ipairs({ "reads", "ui_actions", "visual_capture", "context_control" }) do
+                    groups[group] = { available = true }
+                end
+                local function command(value)
+                    return { topic = consts.PLUGIN_TOPICS.COMMAND, sender = hub, data = {
+                        session_id = sid, conn_pid = conn, request_id = "declaration-" .. value.revision,
+                        data = { command = "attention_availability", availability = value },
+                    } }
+                end
+                local function message(id)
+                    return { topic = consts.PLUGIN_TOPICS.MESSAGE, sender = hub, data = {
+                        session_id = sid, conn_pid = conn, request_id = id, data = { text = id,
+                            runtime_context = { attention = { host_instance_id = "host-1", agent_actions_enabled = true } } },
+                    } }
+                end
+                local function activate(id, sender)
+                    return { topic = "session_attention_activate", sender = sender, data = function(sent)
+                        for _, item in ipairs(sent) do
+                            if item.topic == consts.TOPICS.MESSAGE and item.payload.request_id == id then
+                                return { session_id = sid, message_id = "message-" .. id, request_id = id,
+                                    nonce = id, intent_nonce = item.payload.ui_action_runtime.deferred_action_nonce,
+                                    browser_connection = conn }
+                            end
+                        end
+                        error("queued message was not forwarded: " .. id)
+                    end }
+                end
+                local inputs = {
+                    command({ surface_id = "host-chat-1", revision = 1, groups = groups }),
+                    message("before"),
+                    { event = { kind = process.event.EXIT, from = "refused", result = {
+                        value = { status = "refused", error = "name already registered" } } } },
+                    message("during"),
+                }
+                if loss == "disconnected" then
+                    inputs[#inputs + 1] = { event = { kind = process.event.EXIT, from = conn } }
+                elseif loss == "config_off" then
+                    local off = {}
+                    for group in pairs(groups) do off[group] = { available = false, reason = "config_off" } end
+                    inputs[#inputs + 1] = command({ surface_id = "host-chat-1", revision = 2, groups = off })
+                end
+                inputs[#inputs + 1] = { event = { kind = process.event.EXIT, from = "holder" } }
+                inputs[#inputs + 1] = { topic = consts.TOPICS.SESSION_OPENED,
+                    data = { session_id = sid, from_pid = "replacement" } }
+                inputs[#inputs + 1] = activate("before", "refused")
+                inputs[#inputs + 1] = activate("before", "holder")
+                inputs[#inputs + 1] = activate("before", "replacement")
+                inputs[#inputs + 1] = activate("during", "replacement")
+                mock("process.registry", { register = function() return true end,
+                    lookup = function(name) if name == "session." .. sid then return "holder" end end })
+                mock("process.monitor", function() return true end)
+                mock("process.unmonitor", function() return true end)
+                message_repo.get_by_request_id = function(id, request)
+                    return { type = "user", session_id = id, message_id = "message-" .. request, request_id = request }
+                end
+                local ok, run = pcall(run_plugin_lifecycle, actor, sid, hub, inputs,
+                    { status = "shutdown", intentional_exit = true }, {
+                        session_pid = "replacement", confirm_start = false,
+                        pid_for = function() spawned = spawned + 1; return spawned == 1 and "refused" or "replacement" end,
+                    })
+                message_repo.get_by_request_id = old_get
+                restore_mock("process.unmonitor"); restore_mock("process.monitor"); restore_mock("process.registry")
+                cleanup_session_fixture(sid, context_id)
+                test.is_true(ok, tostring(run)); test.is_nil(run.error)
+                test.eq(spawned, 2)
+                local activated = 0
+                for _, item in ipairs(run.sent) do
+                    if item.topic == "session_attention_activated" then
+                        activated = activated + 1
+                        test.eq(item.pid, "replacement", "late activation from either old process is ignored")
+                        local snapshot = item.payload.runtime.attention_snapshot
+                        test.eq(snapshot.conn_pid, conn)
+                        test.eq(snapshot.groups.reads.available, loss == "none")
+                        if loss ~= "none" then test.eq(snapshot.groups.reads.reason, loss) end
+                    end
+                end
+                test.eq(activated, 2, "both queued requests retain their authenticated intent")
+            end)
+        end
+    end)
 
     describe("reported disconnect regression", function()
         it("exits an empty plugin on shutdown instead of retaining its tickers", function()
@@ -1569,7 +1955,7 @@ local function define_tests()
             cleanup_session_fixture(session_id, context_id)
         end)
 
-        it("refuses a duplicate real start while its owner runs and restarts after owner exit", function()
+        it("waits for a running owner, refuses the duplicate start at the deadline, and restarts after owner exit", function()
             local actor = security.actor()
             local session_id, context_id = create_session_fixture(actor, "Single process", consts.STATUS.IDLE)
             local owner_pid = "live-session-owner"
@@ -1636,7 +2022,8 @@ local function define_tests()
             test.is_false(opened_event)
             test.is_false(closed_event)
             test.is_false(owner_touched)
-            test.eq(#loser.scheduled, 0)
+            -- The only scheduled work is the deadline of the wait for the owner.
+            test.eq(#loser.scheduled, 1)
             test.is_true(owner_received_input)
             test.is_true(owner_exit_ok)
             test.eq((owner_result or {}).status, "shutdown")

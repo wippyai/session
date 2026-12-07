@@ -155,6 +155,129 @@ end
 
 local function define_tests()
     describe("Attention UI action broker", function()
+        it("FR-029 retains the terminal claim until confirmed receiver death after two send failures", function()
+            local broker = harness(nil, { send = function(_, _, payload)
+                if payload.message_type == "result" then return false, "injected delivery failure" end
+                return true
+            end })
+            local runtime = bind(broker, "s1", "conn-1", "host-1")
+            local _, action_id = request(broker, runtime, "worker", "call", target("host-1", "one"))
+            test.is_false(broker:force_loss("s1", "conn-1", { ui_actions = { available = false, reason = "actions_off" } }))
+            local terminal = broker.pending.s1.terminal
+            test.eq(terminal.status, "unavailable")
+            broker:handle_exit("worker")
+            test.is_nil(broker.pending.s1)
+            test.eq(broker.completed[action_id].result, terminal)
+        end)
+
+        for _, recovery in ipairs({ "loss", "tick", "expiry", "termination" }) do
+            it("FR-029 resumes the original terminal claim on " .. recovery, function()
+                local attempts, terminations = {}, 0
+                local broker, _, _, _, set_now = harness(nil, { send = function(_, topic, payload)
+                    if payload.message_type == "result" then
+                        attempts[#attempts + 1] = { topic = topic, payload = payload }
+                        if #attempts <= 2 or recovery == "termination" then return false, "injected" end
+                    end
+                    return true
+                end })
+                broker.deps.terminate_receiver = function(pid)
+                    test.eq(pid, "worker")
+                    terminations = terminations + 1
+                    return terminations > 1
+                end
+                local runtime = bind(broker, "s1", "conn-1", "host-1")
+                local _, action_id = request(broker, runtime, "worker", "call", target("host-1", "one"))
+                local loss = { ui_actions = { available = false, reason = "actions_off" } }
+                test.is_false(broker:force_loss("s1", "conn-1", loss))
+                local terminal = broker.pending.s1.terminal
+                test.eq(#attempts, 2)
+                test.eq(terminations, 1)
+                if recovery == "loss" then
+                    test.is_true(broker:force_loss("s1", "conn-1",
+                        { ui_actions = { available = false, reason = "config_off" } }))
+                else
+                    -- A tick retries immediately, before the action's own timeout.
+                    if recovery == "expiry" then set_now(broker.pending.s1.expires_at) end
+                    broker:expire()
+                end
+                test.is_nil(broker.pending.s1)
+                test.eq(broker.completed[action_id].result, terminal)
+                test.eq(terminal.status, "unavailable")
+                test.eq(terminal.reason, "actions_off")
+                for _, attempt in ipairs(attempts) do
+                    test.eq(attempt.payload, terminal)
+                    test.eq(attempt.topic, reply_topic("call"))
+                end
+                test.eq(#attempts, recovery == "termination" and 4 or 3)
+                test.eq(terminations, recovery == "termination" and 2 or 1)
+            end)
+        end
+
+        it("FR-031 treats an expired declared route as disconnected without restoring its tools", function()
+            local broker, sends, _, _, set_now = harness(1)
+            local runtime = bind(broker, "s1", "conn-1", "host-1")
+            broker.bindings.s1.attention_snapshot = { conn_pid = "conn-1", groups = {
+                reads = { available = true }, ui_actions = { available = true },
+                visual_capture = { available = true }, context_control = { available = true },
+            } }
+            request(broker, runtime, "worker", "call", target("host-1", "one"))
+            local loss
+            broker.deps.on_loss = function(_, conn, groups) loss = { conn = conn, groups = groups } end
+            set_now(1001)
+            broker:expire()
+            test.eq(sends[2].payload.status, "unavailable")
+            test.eq(sends[2].payload.reason, "disconnected")
+            test.eq(loss.conn, "conn-1")
+            test.eq(loss.groups.reads.reason, "disconnected")
+            test.is_nil(broker.bindings.s1)
+        end)
+
+        it("S7.8 S7.10 settles concurrent reads immediately and only for the lost connection", function()
+            local broker, sends = harness()
+            local first = bind(broker, "s1", "conn-1", "host-1")
+            local second = bind(broker, "s2", "conn-2", "host-2")
+            local _, one = inspect_request(broker, first, "read-one")
+            local _, two = inspect_request(broker, first, "read-two")
+            local _, other = inspect_request(broker, second, "read-other")
+            broker:force_loss("s1", "conn-1", {
+                reads = { available = false, reason = "config_off" },
+                ui_actions = { available = false, reason = "config_off" },
+                visual_capture = { available = false, reason = "config_off" },
+                context_control = { available = false, reason = "config_off" },
+            })
+            test.is_nil(broker.pending["s1\0" .. one])
+            test.is_nil(broker.pending["s1\0" .. two])
+            test.not_nil(broker.pending["s2\0" .. other])
+            test.eq(broker.completed[one].result.status, "unavailable")
+            test.eq(broker.completed[two].result.reason, "config_off")
+            test.eq(#sends, 5)
+            broker:force_loss("s1", "conn-1", { reads = { available = false, reason = "config_off" } })
+            test.eq(#sends, 5)
+        end)
+
+        it("S7.10 retries one claimed terminal result before removing its waiter", function()
+            local failures, attempts, retained, warned = 0, {}, false, 0
+            local broker
+            broker = harness(nil, { send = function(_, _, payload)
+                if payload.message_type == "result" then
+                    attempts[#attempts + 1] = payload
+                    if failures == 0 then failures = 1; retained = broker.pending.s1 ~= nil; return false, "injected" end
+                end
+                return true
+            end })
+            broker.deps.warn = function() warned = warned + 1 end
+            local runtime = bind(broker, "s1", "conn-1", "host-1")
+            request(broker, runtime, "worker", "call", target("host-1", "one"))
+            broker:handle_disconnect("conn-1")
+            test.eq(#attempts, 2)
+            test.eq(attempts[1], attempts[2])
+            test.eq(attempts[1].status, "unavailable")
+            test.eq(attempts[1].reason, "disconnected")
+            test.is_true(retained)
+            test.is_nil(broker.pending.s1)
+            test.eq(warned, 1)
+        end)
+
         it("preserves the complete two-second allowance across a fractional boundary", function()
             local broker, sends, _, _, set_now = harness()
             set_now(1000.75)
@@ -965,7 +1088,8 @@ local function define_tests()
             test.is_nil(broker.pending.s1)
             test.not_nil(broker.pending.s2)
             test.eq(sends[3].pid, "session-pid-s1")
-            test.eq(sends[3].payload.status, "disconnected")
+            test.eq(sends[3].payload.status, "unavailable")
+            test.eq(sends[3].payload.reason, "disconnected")
         end)
 
         it("replaces the prior route with a read-only binding when overlays are disabled", function()
@@ -1026,6 +1150,41 @@ local function define_tests()
             test.not_nil(err)
             test.eq(broker.bindings.s1.delivery_handle, runtime.delivery_handle)
             test.is_true(request(broker, runtime, "waiter-1", "call-1", target("host-1", "one")))
+        end)
+
+        it("logs a Host answer after a read expired as ignored, not accepted", function()
+            local broker, sends, _, _, set_now = harness()
+            local runtime = bind(broker, "s1", "conn-1", "host-1")
+            local requested, action_id = inspect_request(broker, runtime, "late-read")
+            test.is_true(requested)
+            local action = broker.pending["s1\0" .. action_id]
+            set_now(1002)
+            broker:expire()
+            test.eq(sends[2].payload.status, "expired")
+
+            local payload = { request_id = "late-read", session_id = "s1", data = inspected_result(action) }
+            local handled, classification = broker:result("user-hub-pid", "conn-1", "s1", payload.data)
+            test.is_true(handled)
+            test.eq(classification, "duplicate")
+            test.eq(#sends, 2, "the waiting tool keeps the expired result")
+            local level, message, fields = ui_action_broker.result_log(handled, classification, payload)
+            test.eq(level, "info")
+            test.eq(message, "UI action result ignored: the action already ended")
+            test.eq(fields.status, "inspected")
+            test.eq(fields.session_id, "s1")
+        end)
+
+        it("logs an answer the broker took as accepted and a refused one as rejected", function()
+            local payload = { request_id = "read-1", session_id = "s1", data = { request_id = "read-1", status = "inspected" } }
+            local level, message, fields = ui_action_broker.result_log(true, "id-1", payload)
+            test.eq(level, "info")
+            test.eq(message, "UI action result accepted")
+            test.eq(fields.status, "inspected")
+            level, message, fields = ui_action_broker.result_log(false, "no pending UI action", payload)
+            test.eq(level, "warn")
+            test.eq(message, "UI action result rejected")
+            test.eq(fields.error, "no pending UI action")
+            test.eq(fields.request_id, "read-1")
         end)
     end)
 end

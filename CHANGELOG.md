@@ -2,12 +2,53 @@
 
 ## Unreleased
 
+### Features
+
+* Add `approval: tool_asks_user` for tools that ask for consent in their own UI. It works on public and private tools under every requirement mode, with no native card or Approve all grant. Generic tools require a mounted approval surface on the turn's own connection. Attention tools require their declared UI group to be available.
+* Add Attention availability declarations and the relay-only `attention_availability` command. Turns filter unavailable tool groups, receive a temporary model note, and store one informational notice per availability change. Configuration losses and disconnects settle affected pending calls as unavailable.
+* Add the `call_details: 1` capability. Arguments, results, errors and timing have `none`, `summary` and `full` levels, sensitive-field masks and policy revisions. Stored and current limits both apply.
+* Scan private tool approval settings at node start. Configuration diagnostics share a rate limit and report suppressed lines.
+
+### Breaking changes
+
+* BREAKING: A tool `_control` trait overlay or an agent switch that removes the approval trait turns native approval off until the trait returns. The stricter stored requirement applies again when the trait returns.
+* BREAKING: Raw tool details are hidden from clients by default. Configure `session_show_tool_details` to permit summaries or full details. Agent, tool and session settings can lower that limit.
+* Upgrade: The chat UI shows nothing new or less for apps that do not use the new features. An app that displays stored tool values outside the chat, for example an admin message view that prints REST history `data` or `metadata.result`, sets `session_show_tool_details: full` to keep seeing those values. Private tools and fields marked sensitive stay hidden.
+* BREAKING: `require: all` permits unmarked private tools to run invisibly. Use `all_strict` to forbid them. Private tools that need native approval are hidden before dispatch. A repeated blocked call ends the turn with a generic message.
+* BREAKING: Attention is enabled only when the app sets `attention.enabled: true`. Missing configuration, `{}`, and truthy non-booleans count as off. Actions and capture also require their nested `agentActions.enabled` and `visualCapture.enabled` flags to be strictly true.
+* BREAKING: Attention needs the Host availability declaration from Web Host 1.0.74. Hosts 1.0.72 and 1.0.73 lose Attention and do not display the new informational notice. Their child relay cannot enforce the declaration boundary; Host 1.0.74 closes that route. Deploy Host first, Session second, and the agent module with the new marks last.
+* BREAKING: The Host keeps a waiting UI action and its deadline while the chat is hidden. It shows the same action when the chat returns. New turns from a hidden chat have no UI actions or capture.
+
 ### Bug Fixes
 
+* Keep waiting session starts after reconnect or explicit reopen, and forward their queued requests once the old holder exits.
+* Send `response_started` before the first public approval card, call failure or delegation output, using the originating response ID. Private-only steps stay silent.
+* Preserve validated inline artifact references in REST history and `latest_message`, matching live content.
+* Count history with privacy checks and fully project only the latest visible row on session reads.
+* Retry live call-event projection reads once and rate-limit delivery failures. Responses without calls skip the call-policy session read.
+* Keep tool-result prompt replay identical before and after checkpoints, including Session 0.7.4's scalar and nested null behavior.
+* Defer form-answer wakes and scans while a session waits for its old holder. The replacement admits pending answers on startup.
+* Filter replayed approval and revocation receipts and refusal replies using current privacy rules and stored approval and grant identities. Receipt read failures expose no stored details.
+* Share the history privacy memo across all pages and pending inputs in each HTTP request, including private rows and batch peer names.
+* Remove tool names from repeated-round stop errors and stored notices, and redact the equivalent notices from older sessions in history.
+* Warn about an incomplete Attention settlement only for the connection that owns the pending binding. Availability losses still settle its pending calls at once.
+* Keep committed config writes successful when their notification fails, so runtime and stored agent settings agree. Notification failures use the shared log limiter and exclude raw errors.
+* Retry a refused session start when its previous holder has already exited, within the existing handover deadline, and forward queued requests once.
+* Retry retained UI action settlements on loss and expiry ticks without changing their original result or correlation IDs.
+* An empty model step with only private calls and no visible output or presentation no longer appears in client history or live updates, and does not change the session's last message date (FR-007). Its response start is held until visible output and dropped when there is none. Steps stored before this release keep their empty rows.
+* Filter provider reasoning, metadata and tool-argument chunks from client streams. Stream failures use a generic message.
+* Close legacy pending private approval cards during recovery. Hidden legacy grants still cover eligible public calls.
+* Retry approval card delivery failures. History projection caches tool privacy once per distinct tool in each request.
+* Approval command, session-field, finish-fence, activation and grant-restoration logs use fixed reasons and safe error classes. Repeated diagnostics use the shared limiter and exclude raw error text.
+* Recheck tool UI availability at executor launch. A generic `tool_asks_user` call whose originating surface was withdrawn settles as unavailable, while unrelated calls continue.
+* Keep queued authenticated Attention intents across the quick-reopen wait. Bind them to the confirmed replacement process and use the originating connection's latest declaration and disconnect state at activation.
+* Keep the Session's instruction to the model out of client errors and results for a call that did not run for an approval reason (`not_approved`, or Stop while its card waited), in live events and history. Clients word the note from the approval state.
 * Preserve manual session names during automatic title generation. Running sessions publish both title paths through the existing owner using the stored title; renaming a stopped session persists without starting it.
 * Keep the originating user-request text in prompts after a mid-turn checkpoint, alongside the summary and newest tool results. Preserve user authority, avoid reloading summarized attachments, and keep later user turns distinct from the checkpointed request. Bound restored excerpts to 6000 UTF-8 bytes while retaining both ends, and place the original task before retained steering even when its anchor is unavailable. The resume note preserves later corrections and completed progress.
 * When this fix and Agent's background-memory recall clarification are published and installed, affected users can remove their local checkpoint-task and memory-label patches. These changes are not included in Session 0.6.8.
 * PostgreSQL also requires the Runtime SQL timestamp-precision fix ([runtime #983](https://github.com/wippyai/runtime/pull/983)) so checkpoint cursors retain fractional seconds.
+* A Host answer to a UI action that has already ended (a repeat, or an answer after the action expired) is now logged as `UI action result ignored: the action already ended`. Before, it was logged as `UI action result accepted` with the Host's status, although the waiting tool kept the earlier result.
+* Opening a session right after the relay replaced the user hub (for example a new sign-in within 10 seconds of closing the session's last tab) no longer fails the first message with "Failed to create session: name already registered". The start waits until the old hub's plugin releases the session, at most 20 seconds, and then starts it.
 
 ## [0.7.4](https://github.com/wippyai/session/compare/v0.7.3...v0.7.4) (2026-11-30)
 

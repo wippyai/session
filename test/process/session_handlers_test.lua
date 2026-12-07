@@ -13,6 +13,9 @@ local context_repo = require("context_repo")
 local message_repo = require("message_repo")
 local wait_for_boot = require("wait_for_boot")
 local activation = require("activation")
+local limited_log = require("limited_log")
+local upstream = require("upstream")
+local json = require("json")
 
 local function mock_ctx(state_config)
     local captured = {
@@ -242,6 +245,37 @@ local function define_tests()
     end)
 
     describe("session_handlers config normalization", function()
+        it("FR-015 grant restoration diagnostics exclude returned and raised private errors", function()
+            local restore, emit = activation.restore_grants, limited_log.emit
+            local secret, lines = "SENTINEL-ARG SENTINEL-RESULT SENTINEL-USER", {}
+            local sink = { warn = function(_, message, fields) lines[#lines + 1] = { message, fields } end }
+            local ok, failure = pcall(function()
+                limited_log.emit = function(_, ...) return emit(sink, ...) end
+                for _, raised in ipairs({ false, true }) do
+                    limited_log.reset()
+                    activation.restore_grants = function()
+                        if raised then error(secret, 0) end
+                        return nil, secret
+                    end
+                    local ctx = mock_ctx({ agent_id = "agent:old", model = "model:old" })
+                    local completed, value, err = pcall(session_handlers.agent_change, ctx,
+                        { agent_id = "agent:user", user_authenticated = true })
+                    test.eq(completed, not raised)
+                    if raised then test.eq(value, secret) else test.is_nil(err); test.not_nil(value) end
+                    local logged = lines[#lines]
+                    test.eq(logged[2].reason, "grants_not_restored")
+                    test.eq(logged[2].error_class, "storage")
+                    for _, sentinel in ipairs({ "SENTINEL-ARG", "SENTINEL-RESULT", "SENTINEL-USER" }) do
+                        test.is_nil((json.encode(logged):find(sentinel, 1, true)))
+                    end
+                end
+                test.eq(#lines, 2)
+            end)
+            activation.restore_grants, limited_log.emit = restore, emit
+            limited_log.reset()
+            if not ok then error(failure) end
+        end)
+
         it("restores tool approval grants only for an agent switch the user sent", function()
             local saved = activation.restore_grants
             local calls = {}
@@ -522,6 +556,45 @@ local function define_tests()
             end
             db:release()
         end)
+
+        for _, failure in ipairs({ "returned", "raised" }) do
+            it("keeps the committed agent when config notification failure is " .. failure, function()
+                local session_id, context_id = uuid.v7(), uuid.v7()
+                assert(context_repo.create(context_id, "primary", "{}"))
+                assert(session_repo.create(session_id, user_id, context_id, "Notify failure", "test", {},
+                    { agent_id = "agent:old", model = "model:old" }))
+                table.insert(created, { session_id = session_id, context_id = context_id })
+                local persistence = assert(writer.new(session_id))
+                local ctx, captured = mock_ctx({ agent_id = "agent:old", model = "model:old" })
+                ctx.session_id, ctx.status = session_id, consts.STATUS.IDLE
+                ctx.writer.update_meta = function(_, updates) return persistence:update_meta(updates) end
+                local saved_notify, saved_emit = upstream.notify_external, limited_log.emit
+                local notifications, warnings = 0, {}
+                upstream.notify_external = function()
+                    notifications = notifications + 1
+                    if failure == "raised" then error("PRIVATE_NOTIFICATION_ERROR") end
+                    return nil, "PRIVATE_NOTIFICATION_ERROR"
+                end
+                limited_log.emit = function(_, level, message, phase, reason, _, _, _, _, _, error_class)
+                    warnings[#warnings + 1] = { level = level, message = message, phase = phase,
+                        reason = reason, error_class = error_class }
+                end
+                local ok, result, err = pcall(session_handlers.agent_change, ctx, { agent_id = "agent:new" })
+                upstream.notify_external, limited_log.emit = saved_notify, saved_emit
+                test.is_true(ok, tostring(result))
+                test.is_nil(err)
+                test.not_nil(result)
+                test.eq(assert(session_repo.get(session_id, user_id)).config.agent_id, "agent:new")
+                test.eq(assert(ctx.config).agent_id, "agent:new")
+                test.eq(captured.switched_agent, "agent:new")
+                test.eq(persistence._session_data.config.agent_id, "agent:new")
+                test.eq(notifications, 1)
+                test.eq(#warnings, 1)
+                test.eq(warnings[1].reason, "config_notification_failed")
+                test.eq(warnings[1].error_class, "delivery")
+                test.is_nil((string.find(json.encode(warnings), "PRIVATE_NOTIFICATION_ERROR", 1, true)))
+            end)
+        end
 
         it("keeps the chosen agent when a model is chosen next", function()
             local session_id, context_id = uuid.v7(), uuid.v7()

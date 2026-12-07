@@ -45,9 +45,121 @@ end
 
 local function run(args: any)
     local fixture = args.user_metadata or {}
+    if fixture.details_full then require("details_policy")._app = function() return "full" end end
     local session_id = args.session_id
     local storage = assert(store.get(STATE))
     local reply = storage:get("reply:" .. tostring(session_id))
+    if fixture.launch_guard then
+        local availability = require("attention_availability")
+        local attach = availability.attach
+        local held = false
+        availability.attach = function(caller, ctx, validated, unavailable)
+            local restore = attach(caller, ctx, validated, unavailable)
+            if held then return restore end
+            held = true
+            local execute = caller.execute
+            caller.execute = function(self, ...)
+                local conn = availability.snapshot(ctx).conn_pid
+                process.send(reply, "approval:launch_ready", { session_id = session_id, pid = process.pid() })
+                local deadline = time.now():unix() + 10
+                while ctx.approval_surfaces.connections[conn] do
+                    assert(time.now():unix() < deadline, "originating surface was not withdrawn")
+                    time.sleep("1ms")
+                end
+                return execute(self, ...)
+            end
+            return function() caller.execute = execute; restore() end
+        end
+    end
+    if fixture.b10_context_during_read then
+        local process_tools = message_handlers.process_tools
+        message_handlers.process_tools = function(ctx, op)
+            local runtime, err = message_handlers._resolve_tool_runtime_context(ctx, op,
+                { registry_id = "wippy.agent.tools:attention_context_set" }, "b10-context")
+            assert(runtime, err)
+            process.send(reply, "b10:context-ready", { session_id = session_id,
+                runtime = runtime.attention_context_runtime })
+            return process_tools(ctx, op)
+        end
+    end
+    if fixture.b10_pause_after_read then
+        local process_tools = message_handlers.process_tools
+        local paused = false
+        message_handlers.process_tools = function(ctx, op)
+            local result = pack(process_tools(ctx, op))
+            if not paused and op.call_message_ids and op.call_message_ids["b10-read"] then
+                paused = true
+                local resume = process.listen("b10:read-resume")
+                process.send(reply, "b10:read-stored", { session_id = session_id,
+                    message_id = op.call_message_ids["b10-read"], pid = process.pid() })
+                local selected = channel.select({ resume:case_receive(), time.after("10s"):case_receive() })
+                process.unlisten(resume)
+                assert(selected.channel == resume, "B10 stored read was not resumed")
+            end
+            return table.unpack(result, 1, result.n)
+        end
+    end
+    if fixture.m2_context then
+        local availability = require("attention_availability")
+        local session_repo = require("session_repo")
+        local agent_step = message_handlers.agent_step
+        local injected = false
+        message_handlers.agent_step = function(ctx, op)
+            if not injected then
+                injected = true
+                local groups = availability.off("config_off")
+                if fixture.m2_context == "loss" then
+                    for _, group in ipairs(availability.GROUPS) do groups[group] = { available = true } end
+                end
+                ctx.turn_state = ctx.turn_state or {}
+                ctx.turn_state.ui_action_runtime = { attention_snapshot = {
+                    browser = true, conn_pid = args.parent_pid, revision = 1, groups = groups,
+                } }
+                if fixture.m2_context == "refuse" then
+                    local state, err = ctx.set_attention_context(false, nil, ctx.config.agent_id)
+                    process.send(reply, "m2:context-refused", { state = state, error = err })
+                else
+                    -- Keep the real turn alive while its inbox handles the request and loss.
+                    local resume = process.listen("m2:turn-resume")
+                    local capability = assert(ctx.issue_attention_control(ctx.config.agent_id, "m2-context"))
+                    process.send(reply, "m2:context-ready", { capability = capability, agent_id = ctx.config.agent_id })
+                    local selected = channel.select({ resume:case_receive(), time.after("10s"):case_receive() })
+                    process.unlisten(resume)
+                    assert(selected.channel == resume, "M2 turn was not resumed")
+                end
+            end
+            return agent_step(ctx, op)
+        end
+        if fixture.m2_context == "loss" then
+            local update = session_repo.update_attention_context
+            session_repo.update_attention_context = function(id, enabled, revision, actor, owner, can_commit, committed)
+                -- Pause inside the real transaction's precommit callback, after the write.
+                local function before_commit()
+                    local resume = process.listen("m2:write-resume")
+                    process.send(reply, "m2:context-precommit", true)
+                    local selected = channel.select({ resume:case_receive(), time.after("10s"):case_receive() })
+                    process.unlisten(resume)
+                    assert(selected.channel == resume, "M2 context write was not resumed")
+                    return can_commit()
+                end
+                local state, err, current = update(id, enabled, revision, actor, owner, before_commit, committed)
+                process.send(reply, "m2:context-write-done", { state = state, error = err })
+                return state, err, current
+            end
+        end
+    end
+    if fixture.attention_observe then
+        local agent_step = message_handlers.agent_step
+        message_handlers.agent_step = function(ctx, op)
+            local result = pack(agent_step(ctx, op))
+            local offered = {}
+            for _, tool in pairs(ctx.current_agent and ctx.current_agent.tools or {}) do
+                offered[#offered + 1] = tool.registry_id
+            end
+            process.send(reply, "attention:offered_tools", { session_id = session_id, tools = offered })
+            return table.unpack(result, 1, result.n)
+        end
+    end
 
     llm._models = {
         get_by_name = function(name)
@@ -144,9 +256,12 @@ local function run(args: any)
         end
     elseif point == "projection" then
         local publish = approval_events.publish_record
+        -- Callers read the send result (a record counts as published only
+        -- when it was delivered), so the wrapper passes it through.
         approval_events.publish_record = function(...)
-            publish(...)
+            local result = pack(publish(...))
             if in_decision and not fired then pause(point) end
+            return table.unpack(result, 1, result.n)
         end
     elseif point == "ack" then
         local command_success = upstream.command_success

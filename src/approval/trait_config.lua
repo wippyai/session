@@ -12,7 +12,12 @@ local trait_config = {}
 trait_config.TRAIT_ID = "wippy.session.traits:tool_approval"
 trait_config.ERROR_CODE = "tool_approval_config_invalid"
 
-trait_config.REQUIRE = { MARKED = "marked", ALL = "all" }
+trait_config.REQUIRE = { MARKED = "marked", ALL = "all", ALL_STRICT = "all_strict" }
+trait_config.REQUIRE_RANK = { marked = 1, all = 2, all_strict = 3 }
+
+function trait_config.stricter(left: string, right: string): string
+    return trait_config.REQUIRE_RANK[left] > trait_config.REQUIRE_RANK[right] and left or right
+end
 trait_config.APPROVE_ALL = { OFF = "off", BATCH = "batch", TOOL = "tool", SESSION = "session" }
 trait_config.ENFORCEMENT = { ENFORCE = "enforce", OFF = "off" }
 
@@ -28,7 +33,7 @@ trait_config.LIMITS = {
     max_requests_per_turn = { min = 1, max = 50 },
 }
 
-local REQUIRE_VALUES = { marked = true, all = true }
+local REQUIRE_VALUES = trait_config.REQUIRE_RANK
 local APPROVE_ALL_VALUES = { off = true, batch = true, tool = true, session = true }
 -- Every setting of the trait context, which a stored activation also holds.
 trait_config.SETTING_KEYS = { "require", "approve_all", "timeout_seconds", "max_requests_per_turn" }
@@ -71,7 +76,7 @@ function trait_config.normalize(context: any): (any, string?)
     local require_value = context.require
     if require_value == nil then require_value = trait_config.DEFAULTS.require end
     if type(require_value) ~= "string" or not REQUIRE_VALUES[require_value] then
-        return invalid("require must be marked or all")
+        return invalid("require must be marked, all or all_strict")
     end
     out.require = require_value
 
@@ -122,7 +127,7 @@ end
 -- The stricter `require` wins. approve_all, the timeout and the request cap
 -- come from the current agent when it has the trait, else from the stored
 -- values. agent_opted_in is false when the current agent lacks the trait; the
--- gate stays on, but no grant matches (policy.lua).
+-- stored activation stays, but approval is inactive for that agent.
 -- Returns nil, nil when neither the stored activation nor the current agent
 -- opts in: the session is not protected.
 function trait_config.effective(stored: any, current: any, enforcement: string?): (any, string?)
@@ -142,8 +147,8 @@ function trait_config.effective(stored: any, current: any, enforcement: string?)
 
     local source = current_value or stored_value
     local require_value = source.require
-    if stored_value and stored_value.require == trait_config.REQUIRE.ALL then
-        require_value = trait_config.REQUIRE.ALL
+    if stored_value then
+        require_value = trait_config.stricter(stored_value.require, require_value)
     end
     return {
         active = true,

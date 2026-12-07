@@ -31,6 +31,7 @@ entries:
       approval_repo: wippy.session.persist:approval_repo
       consts: wippy.session:consts
       approval_projection: wippy.session.approval:projection
+      private_tools: wippy.session.approval:private_tools
 
   # wippy.session.approval:wake
   - name: wake
@@ -47,6 +48,21 @@ entries:
     source: file://tool_meta.lua
     modules:
       - registry
+    imports:
+      tools: wippy.agent.discovery:tools
+
+  - name: private_tools
+    kind: library.lua
+    source: file://private_tools.lua
+    modules: [registry, logger]
+    imports:
+      tool_meta: wippy.session.approval:tool_meta
+      limited_log: wippy.session.approval:limited_log
+
+  - name: limited_log
+    kind: library.lua
+    source: file://limited_log.lua
+    modules: [time, json]
 
   # wippy.session.approval:policy
   - name: policy
@@ -56,6 +72,8 @@ entries:
     source: file://policy.lua
     imports:
       consts: wippy.session:consts
+      tool_meta: wippy.session.approval:tool_meta
+      private_tools: wippy.session.approval:private_tools
 
   # wippy.session.approval:canonical_json
   - name: canonical_json
@@ -95,9 +113,11 @@ entries:
     kind: library.lua
     meta:
       comment: Server-built argument preview for the approval card - escaped text, binary markers, size and depth limits, exact numbers, one-line summary
-    source: file://preview.lua
+    source: file://../details/preview.lua
     modules:
       - json
+    imports:
+      masks: wippy.session.details:masks
 
   # wippy.session.approval:events
   - name: events
@@ -109,6 +129,7 @@ entries:
       - json
     imports:
       consts: wippy.session:consts
+      tool_meta: wippy.session.approval:tool_meta
 
   # wippy.session.approval:projection
   - name: projection
@@ -123,6 +144,7 @@ entries:
       message_repo: wippy.session.persist:message_repo
       tool_meta: wippy.session.approval:tool_meta
       approval_events: wippy.session.approval:events
+      limited_log: wippy.session.approval:limited_log
 
   # wippy.session.approval:gate
   - name: gate
@@ -141,10 +163,12 @@ entries:
       freeze: wippy.session.approval:freeze
       fingerprint: wippy.session.approval:fingerprint
       policy: wippy.session.approval:policy
-      preview: wippy.session.approval:preview
+      preview: wippy.session.details:preview
+      details_policy: wippy.session.details:policy
       tool_meta: wippy.session.approval:tool_meta
       activation: wippy.session.approval:activation
       ui_action_broker: wippy.session.process:ui_action_broker
+      private_tools: wippy.session.approval:private_tools
       approval_events: wippy.session.approval:events
       approval_projection: wippy.session.approval:projection
 
@@ -171,6 +195,8 @@ entries:
       approval_projection: wippy.session.approval:projection
       approval_recovery: wippy.session.approval:recovery
       wake: wippy.session.approval:wake
+      details_policy: wippy.session.details:policy
+      limited_log: wippy.session.approval:limited_log
 
   # wippy.session.approval:recovery
   - name: recovery
@@ -178,10 +204,13 @@ entries:
     meta:
       comment: Recovery of interrupted tool rounds at every entry point - closes unfinished approval batches first, then settles the pending call rows, writing batch rows only while they are still pending
     source: file://recovery.lua
+    modules: [logger]
     imports:
       consts: wippy.session:consts
       approval_repo: wippy.session.persist:approval_repo
       message_repo: wippy.session.persist:message_repo
       form_recovery: wippy.session.forms:form_recovery
+      tool_meta: wippy.session.approval:tool_meta
+      private_tools: wippy.session.approval:private_tools
       approval_events: wippy.session.approval:events
       approval_projection: wippy.session.approval:projection

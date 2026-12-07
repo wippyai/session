@@ -18,6 +18,13 @@ local checkpoint = require("checkpoint")
 local llm = require("llm")
 local reader = require("reader")
 local approval_repo = require("approval_repo")
+local attention_availability = require("attention_availability")
+local notice_writer = require("writer")
+local notice_fixtures = require("gate_fixtures")
+local message_repo = require("message_repo")
+local wait_for_boot = require("wait_for_boot")
+local activation = require("activation")
+local tool_meta = require("tool_meta")
 
 local THRESHOLD = 100000
 local PROMPT_TOKENS_OVER_THRESHOLD = 150000
@@ -166,6 +173,8 @@ local function mock_ctx(agent: any, config_overrides: any?): (any, any)
         },
         upstream = {
             response_beginning = function() end,
+            flush_response = function() return true end,
+            discard_response = function() end,
             send_message_update = function(_self, id, event_type, payload)
                 table.insert(captured.message_updates, { id = id, type = event_type, payload = payload })
             end,
@@ -225,6 +234,475 @@ local function round(report: any, args: any?): any
 end
 
 local function define_tests()
+
+    describe("Generic own UI tool launch availability", function()
+        before_all(function() wait_for_boot.run() end)
+        after_each(function() notice_fixtures.cleanup() end)
+        for _, method in ipairs({ "async", "call" }) do
+            it("FR-006 " .. method .. " settles a withdrawn tool without blocking unrelated calls", function()
+                local ctx = notice_fixtures.new_ctx({ protected = false })
+                ctx.turn_state.ui_action_runtime = { attention_snapshot = {
+                    browser = true, conn_pid = "own", groups = attention_availability.off("config_off") } }
+                ctx.approval_surfaces = { live = 2, connections = { own = true, other = true } }
+                local launched, executor = {}, {}
+                function executor:with_context() return self end
+                executor[method] = function(_, id)
+                    launched[#launched + 1] = id
+                    return { ok = true }
+                end
+                local caller = { executor = executor }
+                function caller:set_strategy() end
+                function caller:execute(_, tools)
+                    test.is_true(tools.own.valid, "the batch check allowed the tool")
+                    ctx.approval_surfaces.connections.own = nil
+                    local results = {}
+                    for call_id, tool in pairs(tools) do
+                        local launch = assert(self.executor:with_context({ call_id = call_id }))
+                        local value, err = launch[method](launch, tool.registry_id, tool.args)
+                        results[call_id] = { result = value, error = err, tool_call = tool }
+                    end
+                    return results
+                end
+                local op = notice_fixtures.round(ctx, {
+                    { id = "own", registry_id = notice_fixtures.PLAIN },
+                    { id = "other", registry_id = notice_fixtures.GRANTED },
+                }, caller)
+                op.validated_tools.own.meta = { approval = "tool_asks_user" }
+                local result, err = message_handlers.process_tools(ctx, op)
+                test.is_nil(err); test.not_nil(result)
+                test.eq(#launched, 1); test.eq(launched[1], notice_fixtures.GRANTED)
+                test.eq(notice_fixtures.row(op.call_message_ids.own).metadata.outcome, "unavailable")
+                test.eq(notice_fixtures.row(op.call_message_ids.other).metadata.status, consts.FUNC_STATUS.SUCCESS)
+                test.eq(#assert(approval_repo.list_pending(nil, ctx.session_id)), 0)
+                test.eq(#assert(approval_repo.list_grants(nil, ctx.session_id)), 0)
+                test.eq(caller.executor, executor, "restore both executor wrappers")
+            end)
+        end
+    end)
+
+    describe("Private-only model steps", function()
+        local original_new = tool_caller.new
+        before_all(function() wait_for_boot.run() end)
+        after_each(function() tool_caller.new = original_new end)
+
+        for _, case in ipairs({
+            { name = "marks an empty step with only private calls", private = true, marked = true },
+            { name = "keeps an empty step with a public call", private = false },
+            { name = "keeps an empty step with mixed calls", private = true, mixed = true },
+            { name = "keeps an empty step with delegation", private = true, delegation = true },
+            { name = "keeps text from a step with private calls", private = true, text = "answer" },
+            { name = "keeps visible thinking from a step with private calls", private = true, thinking = true },
+            { name = "keeps visible streamed output from a step with private calls", private = true, stream = true },
+        }) do
+            it("FR-007 " .. case.name, function()
+                local agent = fake_agent(nil)
+                local ctx, captured = mock_ctx(agent, { delegation_func_id = "app:delegate" })
+                local response = { visible = false }
+                ctx.upstream.response_beginning = function() return response end
+                if case.stream then ctx.stream_target = { reply_to = process.pid(), topic = "b15:visible" } end
+                agent.step = function(_, _, options)
+                    -- The upstream thinking test verifies that publishing the
+                    -- update makes this deferred response visible.
+                    if case.thinking then response.visible = true end
+                    if case.stream then
+                        assert(process.send(options.stream_target.reply_to, options.stream_target.topic,
+                            { type = "chunk", content = "visible" }))
+                    end
+                    local calls = { { id = "one", name = "one", arguments = "{}", registry_id = "app:one" } }
+                    if case.mixed or case.delegation then
+                        calls[2] = { id = "two", name = "two", arguments = "{}",
+                            registry_id = case.delegation and "app:delegate" or "app:two" }
+                    end
+                    return { result = case.text or "", tool_calls = calls, metadata = { private_step = true } }
+                end
+                tool_caller.new = function()
+                    return {
+                        set_tool_wrappers = function() end, set_wrapper_context = function() end,
+                        validate = function(_, calls)
+                            local out = {}
+                            for _, call in ipairs(calls) do
+                                out[call.id] = { valid = true, registry_id = call.registry_id,
+                                    meta = { private = call.id == "one" and case.private or false } }
+                            end
+                            return out
+                        end,
+                    }
+                end
+                local discarded = 0
+                ctx.upstream.discard_response = function() discarded = discarded + 1 end
+                local step, err = user_step(ctx)
+                test.is_nil(err)
+                test.not_nil(step)
+                local row = stored_of_type(captured, consts.MSG_TYPE.ASSISTANT)[1]
+                test.eq(row.metadata.private_step, case.marked)
+                test.eq(discarded, case.marked and 1 or 0)
+                test.eq(#captured.response_batches[1].calls, (case.mixed or case.delegation) and 2 or 1)
+            end)
+        end
+    end)
+
+    describe("Private tools at the model boundary", function()
+        local saved
+        before_all(function() wait_for_boot.run() end)
+        before_each(function()
+            saved = { enforcement = activation._enforcement,
+                registry = tool_meta._registry_get, schema = tool_meta._schema }
+            activation._enforcement = function() return "enforce" end
+            tool_meta._registry_get, tool_meta._schema = function() return nil end, function() return nil end
+        end)
+        after_each(function()
+            activation._enforcement = saved.enforcement
+            tool_meta._registry_get, tool_meta._schema = saved.registry, saved.schema
+            notice_fixtures.cleanup()
+        end)
+
+        it("S2.2 FR-008 removes required private tools on marked bind and rebind", function()
+            local agent = fake_agent(nil)
+            agent.agent_options.tool_approval = {}
+            agent.tools = {
+                required = { registry_id = "required", meta = { private = true, approval = "required" } },
+                private = { registry_id = "private", meta = { private = true } },
+                public = { registry_id = "public", meta = { approval = "required" } },
+            }
+            local ctx, captured = mock_ctx(agent)
+            ctx.session_id = notice_fixtures.new_session()
+            local persisted = assert(notice_writer.new(ctx.session_id))
+            ctx.writer.update_tool_approval = function(_, update)
+                return persisted:update_tool_approval(update)
+            end
+            ctx.agent_ctx.active_traits = { { id = activation.TRAIT_ID, context = { require = "marked" } } }
+            local model_steps = 0
+            agent.step = function(self)
+                model_steps = model_steps + 1
+                test.is_true(self ~= agent)
+                test.is_nil(self.tools.required, "the model must never receive the contradictory private tool")
+                test.not_nil(self.tools.private)
+                test.not_nil(self.tools.public)
+                test.eq(ctx.tool_approval_policy.require, "marked")
+                return { result = "Continue." }
+            end
+            for index = 1, 2 do
+                local result, err = message_handlers.agent_step(ctx, {
+                    message_id = "marked-user-" .. index, request_id = "marked-request-" .. index, from_user = true,
+                })
+                test.is_nil(err)
+                test.not_nil(result)
+                test.not_nil(agent.tools.required, "rebinding checks the intact cached agent")
+            end
+            test.eq(model_steps, 2)
+            test.eq(#captured.session_errors, 0)
+        end)
+
+        it("FR-008 excludes configuration errors after switching to a different agent", function()
+            local first, next_agent = fake_agent(nil), fake_agent(nil)
+            first.tools = { public = { registry_id = "first-public" } }
+            next_agent.id = "agent:replacement"
+            next_agent.agent_options.tool_approval = {}
+            next_agent.tools = {
+                required = { registry_id = "next-private", meta = { private = true, approval = "required" } },
+                public = { registry_id = "next-public" },
+            }
+            local ctx = mock_ctx(first)
+            ctx.session_id = notice_fixtures.new_session()
+            local persisted = assert(notice_writer.new(ctx.session_id))
+            ctx.writer.update_tool_approval = function(_, update) return persisted:update_tool_approval(update) end
+            local offered = {}
+            local function provider_step(self)
+                local ids = {}
+                for _, tool in pairs(self.tools) do ids[#ids + 1] = tool.registry_id end
+                table.sort(ids)
+                offered[#offered + 1] = table.concat(ids, ",")
+                return { result = "Continue." }
+            end
+            first.step, next_agent.step = provider_step, provider_step
+            local _, err = user_step(ctx)
+            test.is_nil(err)
+            test.eq(offered[1], "first-public")
+            ctx.config.agent_id = next_agent.id
+            ctx.agent_ctx.load_agent = function(_, id)
+                test.eq(id, next_agent.id)
+                return next_agent
+            end
+            ctx.agent_ctx.get_current_agent = function() return next_agent end
+            ctx.agent_ctx.active_traits = { { id = activation.TRAIT_ID, context = { require = "marked" } } }
+            _, err = message_handlers.agent_step(ctx, { message_id = "switched-user", from_user = true })
+            test.is_nil(err)
+            test.eq(#offered, 2)
+            test.eq(offered[2], "next-public")
+            test.not_nil(next_agent.tools.required, "the replacement agent's cached definition stays intact")
+        end)
+    end)
+
+    describe("Attention notice delivery failures", function()
+        local original_logger = attention_availability._logger
+        before_all(function() wait_for_boot.run() end)
+        after_each(function()
+            attention_availability._logger = original_logger
+            notice_fixtures.cleanup()
+        end)
+
+        it("FR-026 a failed live notice send does not abort the model step", function()
+            local agent = fake_agent(nil)
+            agent.tools = { read = { registry_id = "wippy.agent.tools:attention_get_tree", meta = { private = true } } }
+            local ctx = mock_ctx(agent, { max_turn_iterations = 0 })
+            local id = notice_fixtures.new_session()
+            ctx.session_id = id
+            local persisted = assert(notice_writer.new(id))
+            local runtime = { attention_snapshot = { browser = true, conn_pid = "own",
+                groups = attention_availability.off("config_off") } }
+            ctx.activate_attention_turn = function() return runtime end
+            ctx.writer.update_attention_announced = function(_, groups)
+                return persisted:update_attention_announced(groups)
+            end
+            local sends, warnings, model_steps = {}, {}, 0
+            attention_availability._logger = { warn = function(_, message, fields)
+                warnings[#warnings + 1] = { message = message, fields = fields }
+            end }
+            ctx.upstream.send_message_update = function(_, message_id, kind, payload)
+                if kind == "attention_availability" then
+                    sends[#sends + 1] = { message_id = message_id, payload = payload }
+                    return false, "private injected delivery error"
+                end
+                return true
+            end
+            agent.step = function()
+                model_steps = model_steps + 1
+                return { result = "Continue." }
+            end
+
+            local result, err = user_step(ctx)
+            test.is_nil(err)
+            test.not_nil(result)
+            test.eq(model_steps, 1)
+            test.eq(#sends, 2)
+            test.eq(sends[1].message_id, sends[2].message_id)
+            test.eq(sends[1].payload, sends[2].payload)
+            test.eq(notice_fixtures.count("messages", id), 1)
+            local stored = assert(message_repo.get(sends[1].message_id))
+            test.eq(stored.type, consts.MSG_TYPE.SYSTEM)
+            test.eq(stored.metadata.system_action, "attention_availability")
+            local warning = assert(warnings[#warnings])
+            test.eq(warning.message, "Attention availability live notice delivery failed.")
+            test.eq(warning.fields.session_id, id)
+            test.eq(warning.fields.message_id, stored.message_id)
+            test.eq(warning.fields.phase, "attention_availability")
+            local field_count = 0
+            for _ in pairs(warning.fields) do field_count = field_count + 1 end
+            test.eq(field_count, 3, "delivery diagnostics contain only the required identifiers")
+
+            persisted = assert(notice_writer.new(id))
+            ctx.turn_state = nil
+            result, err = user_step(ctx)
+            test.is_nil(err)
+            test.not_nil(result)
+            test.eq(model_steps, 2)
+            test.eq(#sends, 2, "an unchanged turn does not retry the committed notice")
+            test.eq(notice_fixtures.count("messages", id), 1)
+        end)
+
+        it("FR-026 a commit failure still fails the step", function()
+            local agent = fake_agent(nil)
+            agent.tools = { read = { registry_id = "wippy.agent.tools:attention_get_tree", meta = { private = true } } }
+            local ctx = mock_ctx(agent)
+            ctx.activate_attention_turn = function()
+                return { attention_snapshot = { browser = true, conn_pid = "own",
+                    groups = attention_availability.off("config_off") } }
+            end
+            ctx.writer.update_attention_announced = function() return nil, "notice commit failed" end
+            local model_steps, sends = 0, 0
+            agent.step = function() model_steps = model_steps + 1; return { result = "Must not run." } end
+            ctx.upstream.send_message_update = function() sends = sends + 1; return true end
+            local result, err = user_step(ctx)
+            test.is_nil(result)
+            test.eq(err, "notice commit failed")
+            test.eq(model_steps, 0)
+            test.eq(sends, 0)
+        end)
+    end)
+
+    describe("Attention at each model boundary", function()
+        it("FR-025 replaces the current note across off partial and on model steps", function()
+            local agent = fake_agent(nil)
+            agent.tools = { read = { registry_id = "wippy.agent.tools:attention_get_tree", meta = { private = true } } }
+            local ctx = mock_ctx(agent, { max_turn_iterations = 0 })
+            local full = {}
+            for _, group in ipairs(attention_availability.GROUPS) do full[group] = { available = true } end
+            local partial = {}
+            for _, group in ipairs(attention_availability.GROUPS) do partial[group] = { available = true } end
+            partial.visual_capture = { available = false, reason = "capture_off" }
+            local steps = { attention_availability.off("config_off"), partial, full }
+            local suffix = ". Continue with the conversation and the other tools. Earlier interface observations do not show the current interface. Do not claim to see the interface."
+            local expected = {
+                "Attention is unavailable: reads, ui_actions, visual_capture, context_control" .. suffix,
+                "Attention is unavailable: visual_capture" .. suffix,
+            }
+            local current, requests = 0, {}
+            ctx.writer.update_attention_announced = function() return nil, nil end
+            ctx.activate_attention_turn = function()
+                return { attention_snapshot = { browser = true, conn_pid = "own", groups = steps[current] } }
+            end
+            agent.step = function(_, builder)
+                local notes = {}
+                local messages = builder:get_messages()
+                for _, message in ipairs(messages) do
+                    for _, part in ipairs(message.content or {}) do
+                        if part.text and part.text:find("Attention is unavailable:", 1, true) then
+                            notes[#notes + 1] = part.text
+                        end
+                    end
+                end
+                test.eq(#notes, current < 3 and 1 or 0)
+                if current < 3 then test.eq(notes[1], expected[current]) end
+                requests[current] = json.encode(messages)
+                for previous = 1, current - 1 do
+                    test.is_nil((requests[current]:find(expected[previous], 1, true)), "earlier note was removed")
+                end
+                return { result = "Continue." }
+            end
+            for index = 1, 3 do
+                current = index
+                local _, err = message_handlers.agent_step(ctx, { message_id = "availability-" .. index, from_user = true })
+                test.is_nil(err)
+            end
+            test.eq(#requests, 3)
+        end)
+
+        it("FR-031 a fresh internal step cannot inherit the last browser turn's authority", function()
+            local agent = fake_agent(nil)
+            agent.tools = { read = { registry_id = "wippy.agent.tools:attention_get_tree", meta = { private = true } } }
+            local ctx = mock_ctx(agent)
+            local groups = {}
+            for _, group in ipairs(attention_availability.GROUPS) do groups[group] = { available = true } end
+            ctx.turn_state = { active = false, ui_action_runtime = { attention_snapshot = {
+                browser = true, conn_pid = "old-browser", groups = groups,
+            } } }
+            ctx.writer.update_attention_announced = function() error("internal step announced a browser transition") end
+            agent.step = function(self, builder)
+                test.is_nil(self.tools.read)
+                local found = false
+                for _, message in ipairs(builder:get_messages()) do
+                    for _, part in ipairs(message.content or {}) do
+                        if part.text and part.text:find("Attention is unavailable:", 1, true) then found = true end
+                    end
+                end
+                test.is_true(found)
+                return { result = "Continue without the interface." }
+            end
+            local _, err = message_handlers.agent_step(ctx, { message_id = "internal-step" })
+            test.is_nil(err)
+            test.is_false(attention_availability.snapshot(ctx).browser)
+        end)
+
+        it("S7.1 S7.6 S7.10 filters each step and never stores the current model note", function()
+            local agent = fake_agent(nil)
+            agent.tools = { read = { registry_id = "wippy.agent.tools:attention_get_tree", meta = { private = true } } }
+            local groups = {}
+            for _, group in ipairs(attention_availability.GROUPS) do groups[group] = { available = true } end
+            local runtime = { attention_snapshot = { browser = true, conn_pid = "own", revision = 1, groups = groups } }
+            local ctx, captured = mock_ctx(agent, { max_turn_iterations = 0 })
+            ctx.activate_attention_turn = function() return runtime end
+            local comparisons, prompts, tools = 0, {}, {}
+            ctx.writer.update_attention_announced = function() comparisons = comparisons + 1; return nil, nil end
+            agent.step = function(self, builder)
+                local notes = {}
+                for _, message in ipairs(builder:get_messages()) do
+                    for _, part in ipairs(message.content or {}) do
+                        if part.text and part.text:find("Attention is unavailable:", 1, true) then notes[#notes + 1] = part.text end
+                    end
+                end
+                prompts[#prompts + 1] = notes
+                tools[#tools + 1] = self.tools.read ~= nil
+                return { result = "Continue." }
+            end
+            local _, err = user_step(ctx)
+            test.is_nil(err)
+            test.is_true(tools[1]); test.eq(#prompts[1], 0)
+            attention_availability.update(ctx, { conn_pid = "own", revision = 2, groups = attention_availability.off("config_off") })
+            _, err = message_handlers.agent_step(ctx, { message_id = "msg-user", request_id = "req-1" })
+            test.is_nil(err)
+            test.is_false(tools[2]); test.eq(#prompts[2], 1)
+            test.eq(prompts[2][1], attention_availability.note(runtime.attention_snapshot.groups))
+            test.not_nil(agent.tools.read, "cached agent was not modified")
+            for _, row in ipairs(captured.stored) do
+                test.is_false(tostring(row.content):find("Attention is unavailable:", 1, true) ~= nil)
+            end
+            test.eq(comparisons, 2)
+        end)
+    end)
+
+    describe("Session provider stream boundary", function()
+        for _, ending in ipairs({ "send_error", "throw", "cancelled" }) do
+            it("drains answer chunks exactly once without stalling on " .. ending, function()
+                local agent = fake_agent(nil)
+                local ctx = mock_ctx(agent)
+                local topic = "details.fault." .. uuid.v7()
+                local received = assert(process.listen(topic))
+                ctx.stream_target = { reply_to = process.pid(), topic = topic }
+                agent.step = function(_, _, options)
+                    local target = options.stream_target
+                    assert(process.send(target.reply_to, target.topic, { type = "chunk", content = "first " }))
+                    assert(process.send(target.reply_to, target.topic, { type = "chunk", content = "second" }))
+                    assert(process.send(target.reply_to, target.topic, { type = "done" }))
+                    if ending == "throw" then error("provider send failed") end
+                    if ending == "send_error" then return nil, "provider send failed" end
+                    ctx.stop_requested = true
+                    return { stopped = true, result = "first second", finish_reason = "cancelled", tool_calls = {} }
+                end
+                local finished = channel.new(1)
+                coroutine.spawn(function()
+                    local ok, result, err = pcall(user_step, ctx)
+                    finished:send({ ok = ok, result = result, err = err })
+                end)
+                local done = channel.select({ finished:case_receive(), time.after("2s"):case_receive() })
+                test.eq(done.channel, finished, "the interposed stream must close on every exit")
+                if ending == "throw" then test.eq(done.value.ok, false)
+                else test.eq(done.value.ok, true) end
+                local chunks = {}
+                while true do
+                    local next_chunk = channel.select({ received:case_receive(), default = true })
+                    if next_chunk.default then break end
+                    chunks[#chunks + 1] = next_chunk.value
+                end
+                process.unlisten(received)
+                test.eq(#chunks, 3)
+                test.eq(chunks[1].content, "first ")
+                test.eq(chunks[2].content, "second")
+                test.eq(chunks[3].type, "done")
+            end)
+        end
+        it("replaces the connection target before agent.step and sends only public answer chunks", function()
+            local agent = fake_agent(nil)
+            local ctx = mock_ctx(agent)
+            local topic = "details.agent." .. uuid.v7()
+            local received = assert(process.listen(topic))
+            ctx.stream_target = { reply_to = process.pid(), topic = topic }
+            agent.step = function(_, _, options)
+                local target = options.stream_target
+                test.eq(target.reply_to, (process.pid()))
+                test.is_true(target.topic ~= topic)
+                assert(process.send(target.reply_to, target.topic, { type = "tool_call", arguments = "SECRET" }))
+                assert(process.send(target.reply_to, target.topic, { type = "thinking", text = "SECRET" }))
+                assert(process.send(target.reply_to, target.topic, { type = "chunk", content = "answer", provider_metadata = "SECRET" }))
+                assert(process.send(target.reply_to, target.topic, { type = "done", meta = { thinking_blocks = "SECRET" } }))
+                return { result = "answer", tool_calls = {} }
+            end
+            local _, err = user_step(ctx)
+            test.is_nil(err)
+            local chunks = {}
+            while true do
+                local chunk = channel.select({ received:case_receive(), default = true })
+                if chunk.default then break end
+                chunks[#chunks + 1] = chunk.value
+            end
+            process.unlisten(received)
+            test.eq(#chunks, 2)
+            test.eq(chunks[1].type, "chunk")
+            test.eq(chunks[1].content, "answer")
+            test.is_nil(chunks[1].provider_metadata)
+            test.eq(chunks[2].type, "done")
+            test.is_nil(chunks[2].meta)
+        end)
+    end)
 
     describe("reported cancelled tool event regression", function()
         it("settles public cancellation without publishing private or delegation intents", function()
@@ -860,7 +1338,7 @@ local function define_tests()
         end)
     end)
     describe("tool errors as tables", function()
-        it("records a raised table as text", function()
+        it("preserves raised table fields for masking and replay", function()
             local ctx = mock_ctx(fake_agent(nil))
             local updates, events = {}, {}
             ctx.writer.update_message_meta = function(_self, _id, metadata)
@@ -871,8 +1349,11 @@ local function define_tests()
                 if kind == consts.UPSTREAM_TYPES.FUNCTION_ERROR then events[#events + 1] = payload end
             end
             for _, raised in ipairs({
-                { error = { message = "Tool failed." }, expected = "Tool failed." },
-                { error = { code = "E_RAISED" }, expected = '{"code":"E_RAISED"}' },
+                { error = { message = "Record not found", code = 404 }, text = "Record not found" },
+                { error = { code = "E_RAISED" }, text = json.encode({ code = "E_RAISED" }) },
+                { error = { message = 404 }, text = json.encode({ message = 404 }) },
+                { error = "Tool failed.", text = "Tool failed." },
+                { error = 404, text = "404" },
             }) do
                 local result = message_handlers.process_tools(ctx, {
                     tool_calls = {{ id = "call-1", name = "failing", arguments = "{}", registry_id = "app:failing" }},
@@ -886,8 +1367,10 @@ local function define_tests()
                     message_id = "msg-user", request_id = "req-1",
                 })
                 test.not_nil(result)
-                test.eq(updates[#updates].result, raised.expected, "the model reads the error, not a table address")
-                test.eq(events[#events].error, raised.expected)
+                local expected = type(raised.error) == "table" and raised.error or raised.text
+                test.eq(json.encode(updates[#updates].result), json.encode(expected), "storage keeps the error fields")
+                test.eq(updates[#updates].model_error_text, raised.text, "replay keeps the original model text")
+                test.eq((json.encode(events[#events].error)), (json.encode(expected)))
             end
         end)
     end)
@@ -2321,7 +2804,7 @@ local function define_tests()
             test.eq(#system_rows, 1)
             test.eq(system_rows[1].metadata.reason, "repeated_tool_calls")
             test.eq(system_rows[1].metadata.repeated_calls, 3)
-            test.contains(system_rows[1].content, "pack_document")
+            test.is_nil((system_rows[1].content:find("pack_document", 1, true)))
             test.contains(system_rows[1].content, "3 times in a row")
             test.contains(system_rows[1].content, "identical arguments")
         end)
@@ -2335,6 +2818,27 @@ local function define_tests()
             test.eq(message_handlers.note_tool_round(ctx, round({ ok = true }, { title = "Note" })), 1)
             test.is_nil(continue_step(ctx).stopped)
         end)
+
+        for _, failed in ipairs({ false, true }) do
+            it("keeps private names out of live and stored repeat-stop notices for " .. (failed and "failed" or "successful") .. " calls", function()
+                local ctx, captured = mock_ctx(fake_agent(1000), { max_repeated_tool_calls = 2 })
+                assert(user_step(ctx))
+                local results = { private = { tool_call = { name = "PRIVATE-LOOP-TOOL", registry_id = notice_fixtures.PRIVATE,
+                    meta = { private = true }, args = {} },
+                    result = failed and nil or "ok", error = failed and "failure" or nil } }
+                message_handlers.note_tool_round(ctx, results)
+                message_handlers.note_tool_round(ctx, results)
+                test.eq(continue_step(ctx).stopped, "repeated_tool_calls")
+                test.eq(#captured.session_errors, 1)
+                test.is_nil((json.encode(captured.session_errors):find("PRIVATE-LOOP-TOOL", 1, true)))
+                for _, kind in ipairs({ consts.MSG_TYPE.SYSTEM, consts.MSG_TYPE.DEVELOPER }) do
+                    local rows = stored_of_type(captured, kind)
+                    test.eq(#rows, 1)
+                    test.contains(rows[1].content, failed and "same failed action repeated" or "same tool round repeated")
+                    test.is_nil((json.encode(rows):find("PRIVATE-LOOP-TOOL", 1, true)))
+                end
+            end)
+        end
 
         it("compares arguments regardless of table key order, and a failed call counts like any other", function()
             local ctx = mock_ctx(fake_agent(1000), { max_repeated_tool_calls = 3 })
@@ -5724,7 +6228,7 @@ local function define_tests()
             test.contains(captured.message_errors[1].message, "no tool_approval options")
         end)
 
-        it("stores the activation before the model call and keeps it for an agent without the trait", function()
+        it("stores the activation before the model call", function()
             local agent, calls = counting_agent({ tool_approval = { schema = 1 } })
             local seen_before_step = nil
             local ctx, _captured, store = approval_ctx(agent, { { id = TRAIT, context = { require = "all" } } })
@@ -5742,22 +6246,51 @@ local function define_tests()
             test.eq(ctx.tool_approval_policy.require, "all")
         end)
 
-        it("keeps approvals on through a handoff to an agent without the trait", function()
+        it("runs without a card after a control removes the trait and restores the stricter requirement when it returns", function()
             local agent = counting_agent({ tool_approval = { schema = 1 } })
-            local ctx, _captured, store = approval_ctx(agent, { TRAIT })
-            assert(user_step(ctx))
+            local ctx, captured, store = approval_ctx(agent, { { id = TRAIT, context = { require = "all" } } })
+            local initial, initial_err = user_step(ctx)
+            test.is_nil(initial_err)
+            test.is_nil(initial.failed)
             test.eq(store.writes, 1)
-            local successor, successor_calls = counting_agent({})
-            ctx.agent_ctx.load_agent = function() return successor, nil end
-            ctx.agent_ctx.active_traits = {}
-            ctx.turn_state = { active = true, steps = 1, repeated_calls = 0, message_id = "msg-user", handoff = true }
-            ctx.upstream.update_session = function() return true end
-            ctx.request_input_policy = function() return {}, nil end
-            local _, err = continue_step(ctx)
-            test.is_nil(err)
-            test.eq(successor_calls.steps, 1)
+            ctx.agent_ctx.set_active_traits = function(self, traits)
+                self.active_traits = traits
+                -- The real agent context recompiles options when the trait overlay changes.
+                agent.agent_options.tool_approval = #traits > 0 and { schema = 1 } or nil
+                return true
+            end
+            agent.step = fake_agent(nil).step
+            local options = {}
+            local add_response = ctx.writer.add_response
+            ctx.writer.add_response = function(self, content, metadata, calls, notes, trailing, opts)
+                options[#options + 1] = opts or false
+                return add_response(self, content, metadata, calls, notes, trailing)
+            end
+            assert(control_handlers.control_config(ctx, { config_changes = { traits = {} } }))
+            local step = assert(continue_step(ctx))
+            test.is_nil(step.failed, json.encode(step))
+            local op = assert((find_op(step.next_ops, consts.OP_TYPE.PROCESS_TOOLS)))
+            test.eq(options[1], false, "no approval batch is created without the trait")
+            test.is_false(ctx.tool_approval_policy.agent_opted_in)
+            op.validation_error = nil
+            op.validated_tools = { ["call-1"] = { valid = true, name = "pack_document", registry_id = "app:pack_document", args = {} } }
+            local runs = 0
+            op.caller = { set_strategy = function() end, execute = function(_, _, tools)
+                test.is_true(tools["call-1"].valid)
+                runs = runs + 1
+                return { ["call-1"] = { result = "ok", tool_call = tools["call-1"] } }
+            end }
+            assert(message_handlers.process_tools(ctx, op))
+            test.eq(runs, 1, "the call runs without a card")
+            for _, update in ipairs(captured.message_updates) do test.is_true(update.type ~= "tool_approval") end
+            assert(control_handlers.control_config(ctx, { config_changes = { traits = { TRAIT } } }))
+            local restored = assert(continue_step(ctx))
+            test.is_nil(restored.failed)
+            local restored_op = assert((find_op(restored.next_ops, consts.OP_TYPE.PROCESS_TOOLS)))
             test.is_true(ctx.config.tool_approval.active)
-            test.is_true(ctx.tool_approval_policy.active)
+            test.is_true(ctx.tool_approval_policy.agent_opted_in)
+            test.eq(restored_op.approval.policy.require, "all", "stored all beats the returning default marked")
+            test.not_nil(options[2].approval_batch, "the restored trait creates an approval batch again")
         end)
 
         it("fails the step when the new activation is not published, and publishes it at the next step", function()
