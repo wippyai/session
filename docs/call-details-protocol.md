@@ -219,7 +219,7 @@ All detail responses, including session reads and capabilities, have
 | Field | Type and meaning | Phase |
 | --- | --- | --- |
 | `message_id`, `session_id` | Existing row and session identifiers | Existing |
-| `response_id` | Assistant model step ID for matching thinking chunks to history; null on legacy rows without a saved ID | P2, assistant only |
+| `response_id` | Assistant model step ID for matching thinking chunks to history; null without a Session assistant stamp or saved ID | P2, assistant only |
 | `type` | Existing `function`, `delegation` or `assistant` | Existing |
 | `date` | Existing stored RFC 3339 timestamp | Existing |
 | `data` | Call arguments as masked JSON text at full, otherwise JSON null. Assistant visible answer text is unchanged. | Existing, filtered P1 |
@@ -526,11 +526,9 @@ a count; private rows must not be disclosed through either.
 
 ## 9. Thinking (phase 2)
 
-Phase 2 behavior below is the implementation target. The base head
-`5ed0d84` still drops thinking, omits assistant reasoning from projection,
-and has only the four tool parts in `src/details/policy.lua:PARTS`.
-P2 must add thinking policy, assistant stamps and projection together;
-passing a provider field through the current allow list is insufficient.
+Session captures thinking, stamps assistant permissions and projects readable
+text through `details.thinking`. The app and effective permissions control
+which markers and text reach clients.
 
 ### 9.1 Capture and REST
 
@@ -541,7 +539,9 @@ projection), the normalized kind in `metadata.thinking_kind`, the
 content-free `metadata.reasoning = {duration_ms, kind}`, the step's internal
 `metadata.response_id`, and the assistant stamp from section 3. Project the
 saved step ID only as top-level `response_id`, never through metadata. Use
-null when a legacy row has no saved ID. Original signed blocks and opaque
+null when a row has no saved ID or no Session assistant stamp
+(`metadata.details.thinking`). Legacy provider response IDs are not Session
+step IDs. Original signed blocks and opaque
 replay metadata remain internal and unchanged (D9). Masking the display
 capture never rewrites those replay blocks. Every client copy is masked by
 section 9.3, so a reload cannot restore a sensitive value.
@@ -601,7 +601,7 @@ thinking uses stream markers instead of a provisional stored row.
 Withheld and missing capture retain their availability even at level none,
 as required by section 2. Content-free `reasoning` may remain at every level.
 With viewer checking on, REST still applies the thinking denial in section
-10. Live finish markers always use `duration_ms: null`.
+10. With the viewer check on, live finish markers use `duration_ms: null`.
 
 For available thinking at summary/full, `summary` is
 `Thought for <seconds> s` when duration exists. Format seconds as in section
@@ -769,7 +769,7 @@ duration, and the configured stream mode remains unchanged.
 
 ### 9.4 Thinking-only storage limit
 
-At base head `5ed0d84`, `src/process/message_handlers.lua:2168-2171` calls
+At historical base commit `5ed0d84`, `src/process/message_handlers.lua:2168-2171` calls
 `writer:add_response` only for visible answer text, tool calls, a behavior
 round or terminal artifact presentation. Thinking metadata alone does not
 qualify. The Stop path at lines 1976-2002 likewise requires answer text.
@@ -828,15 +828,12 @@ all three display requests with one WARN; endpoint-specific mappings require
 an explicit adapter contract. Preserve any reasoning the endpoint returns
 and normalize its kind from the actual output.
 
-The local mapper paths match the brief under framework `src/llm/src/`:
-`claude/mapper.lua:833-847`, `bedrock/mapper.lua:576-592`,
-`openai/mapper.lua:349-355`, `openai_compat/mapper.lua:552-565` and
-`google/mapper.lua:10-14`. Google currently declares thinking none, and
-`google/mapper.lua:410-412` appends thought text to the answer without a
-thought check. Before enabling Google capture, both response paths must
-separate `thought: true` parts from the visible answer and the route must
-declare the supported thinking capability. Session filtering cannot repair
-thinking already concatenated into answer text.
+The mapper files live under framework `src/llm/src/` in `claude/mapper.lua`,
+`bedrock/mapper.lua`, `openai/mapper.lua`, `openai_compat/mapper.lua` and
+`google/mapper.lua`. Google capture requires both response paths to separate
+`thought: true` parts from the visible answer, and the route must declare the
+supported thinking capability. Session filtering cannot repair thinking
+already concatenated into answer text.
 
 ### 9.6 Client display
 
@@ -951,6 +948,7 @@ audit record. A projected latest row alone is not a history-read audit.
 | --- | --- |
 | New Host, older Session | No call_details capability means existing badges only. Never interpret raw history fields as details. |
 | Older Host, new Session | Approval View all gets masked JSON text in data at full and null below full. Unknown event fields are ignored. |
+| Web Host 1.0.74 and older, viewer check on | Permitted live tool content appears unavailable until a history read because these releases have no checked details loader. Enable the check only with the Web Host release that loads checked details. |
 | Custom REST client | Same row structure, with masked full values or null. Server code requiring originals reads server storage. |
 | Older Session, new thinking Host | Missing session_show_thinking means off. |
 | Legacy unstamped row | All levels none unless a trusted app migration computes them. Stored content is restricted; absent content is not_captured. |
@@ -1053,11 +1051,11 @@ envelopes, following section 8.
 | `thinking_only_step.json` | Thinking alone creates no stored or history row. |
 | `thinking_capabilities.json`, `thinking_session_read.json` | App live capability with a lower effective session ceiling. |
 
-The existing `test/details/protocol_test.lua` loads P1 fixtures through
-`test/details/_index.yaml`; it does not read this list or the P2 fixtures.
-It requires Wippy modules and a test database. There is no separate offline
-fixture/doc test in this checkout. JSON parsing and contract inspection can
-run without Wippy; P2 implementation tests remain required before release.
+`test/details/protocol_test.lua` consumes P1 fixtures, and
+`test/details/thinking_test.lua` consumes P2 fixtures. Both are registered in
+`test/details/_index.yaml` and require Wippy modules and a test database.
+There is no separate offline fixture/doc test in this checkout. JSON parsing
+and contract inspection can run without Wippy.
 
 Phase 3 adds the fixtures below. The live, REST-denied, failed-check and
 settings fixtures use test-only `setup`, `input` and `expected` objects.
@@ -1074,6 +1072,6 @@ The live call result uses the existing `function_success` event name.
 | `viewer_check_audit_record.json` | Exact history-read audit logger, level, message and fields. |
 | `viewer_check_settings.json` | Case-sensitive boolean parsing, defaults and one WARN for invalid values. |
 
-Phase 3 implementation must register these fixtures in
-`test/details/_index.yaml` and add the consuming tests. The fixtures alone
-do not implement viewer checking or demonstrate that it ran.
+`test/details/viewer_check_test.lua` consumes the P3 fixtures registered in
+`test/details/_index.yaml`. The suite covers live stripping, checked REST
+projection, failed checks, audit records and setting parsing.

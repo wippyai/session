@@ -289,6 +289,7 @@ entries:
       details_policy: wippy.session.details:policy
       details_masks: wippy.session.details:masks
       details_projection: wippy.session.details:projection
+      service: wippy.session:service
       attention_availability: wippy.session.process:attention_availability
       checkpoint: wippy.session.funcs:checkpoint
       command_bus: wippy.session.process:command_bus

@@ -202,7 +202,9 @@ function projection.row(row: any, config: any, private_names: any, memo: any?): 
             end
         end
         out.metadata.reasoning = thinking.reasoning(meta)
-        out.response_id = type(meta.response_id) == "string" and meta.response_id or NULL
+        -- Legacy rows used response_id for the provider ID, not a Session step.
+        local stamped = type(meta.details) == "table" and type(meta.details.thinking) == "string"
+        out.response_id = stamped and type(meta.response_id) == "string" and meta.response_id or NULL
         local current = policy.current(config, meta.agent_id or config.agent_id, nil, nil, memo)
         local level = policy.read_thinking(meta.details, current.thinking)
         level = viewer.level(memo, "thinking", meta.agent_id, nil, level)

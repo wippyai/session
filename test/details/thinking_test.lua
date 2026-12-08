@@ -441,6 +441,25 @@ local function define_tests()
             test.eq(thinking.mask("axb", { ["a%b"] = true }), "axb")
         end)
 
+        it("P2 after_step_json_false_is_not_sensitive_text", function()
+            for _, case in ipairs({
+                { data = "false", text = "The condition is false." },
+                { data = '"false"', text = "The condition is " .. masks.HIDDEN .. "." },
+                { data = "invalid JSON", text = "The condition is false." },
+            }) do
+                local row = assistant(fixture("assistant_thinking_full"))
+                row.metadata.thinking = "The condition is false."
+                local call = { type = "function", data = case.data,
+                    metadata = { details = { masks = { arguments = { "" }, result = {} } } } }
+                local state, chunks = step({ mode = "after_step" })
+                state:consume({ type = "thinking", content = row.metadata.thinking })
+                row.metadata.thinking = state:close().thinking
+                test.eq(#chunks, 2)
+                for _, chunk in ipairs(chunks) do test.is_nil(chunk.content) end
+                test.eq(projection.rows({ row, call }, {})[1].details.thinking.text, case.text)
+            end
+        end)
+
         it("P2 bounded_mask_memory", function()
             local values = {}
             for size = 4, 203 do values[string.rep("a", size)] = true end
@@ -660,6 +679,47 @@ local function define_tests()
             test.eq(capture.reasoning.duration_ms, json.null); test.eq(capture.reasoning.kind, "summary")
             test.eq(capture.response_id, "response")
             test.is_nil(close("stopped", { thinking = "plan" }).thinking)
+        end)
+
+        it("P2 http_response_id_requires_assistant_stamp", function()
+            local originals = { http = session_messages._http, security = session_messages._security,
+                session_http = get_session._http, session_security = get_session._security }
+            local body: any = nil
+            local session_id
+            local http = {
+                request = function() return { query = function(_, key)
+                    if key == "session_id" then return session_id end
+                    return nil
+                end } end,
+                response = function() return { set_header = function() end,
+                    set_status = function() end, set_content_type = function() end,
+                    write_json = function(_, value) body = value end } end,
+            }
+            session_messages._http, get_session._http = http, http
+            local actor = require("security").actor()
+            session_messages._security, get_session._security = { actor = function() return actor end }, { actor = function() return actor end }
+            local ok, err = pcall(function()
+                for _, stamped in ipairs({ false, true }) do
+                    local ctx = fx.new_ctx({ protected = false })
+                    session_id = ctx.session_id
+                    local meta = { response_id = stamped and "session-step" or "resp_123" }
+                    if stamped then meta.details = { v = 1, thinking = "none", policy_revision = 1 } end
+                    local id = assert(ctx.writer:add_message("assistant", "answer", meta))
+                    local expected = stamped and "session-step" or NULL
+                    -- Cover both metadata representations used by projection readers.
+                    test.eq(projection.row({ type = "assistant", metadata = meta }, {}).response_id, expected)
+                    test.eq(projection.row({ type = "assistant", metadata_json = json.encode(meta) }, {}).response_id, expected)
+                    session_messages.handler()
+                    test.is_true(body.success); test.eq(#body.messages, 1)
+                    test.eq(body.messages[1].message_id, id); test.eq(body.messages[1].response_id, expected)
+                    get_session.handler()
+                    test.is_true(body.success); test.eq(body.latest_message.message_id, id)
+                    test.eq(body.latest_message.response_id, expected)
+                end
+            end)
+            session_messages._http, session_messages._security = originals.http, originals.security
+            get_session._http, get_session._security = originals.session_http, originals.session_security
+            test.is_true(ok, tostring(err))
         end)
 
         it("P2 http_masks", function()

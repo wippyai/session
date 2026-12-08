@@ -1615,7 +1615,9 @@ function message_handlers.thinking_limits(ctx: any): any
     if consts.details_viewer_check() then mode = "after_step" end
     local config = ctx.config
     local repo = ctx.writer._session_repo
-    if app == "full" and mode == "live" and repo and type(repo.get) == "function" then
+    -- Trusted service updates commit outside this process, before its mailbox
+    -- receives the new revision. Markers need the same fresh read as live text.
+    if app ~= "none" and repo and type(repo.get) == "function" then
         local session = repo.get(ctx.session_id, ctx.user_id)
         -- A failed policy read cannot authorize live content.
         if not session then return { app = app, level = "none", mode = mode,

@@ -29,6 +29,7 @@ local details_stream = require("details_stream")
 local details_policy = require("details_policy")
 local details_masks = require("details_masks")
 local details_projection = require("details_projection")
+local service = require("service")
 
 local THRESHOLD = 100000
 local PROMPT_TOKENS_OVER_THRESHOLD = 150000
@@ -245,18 +246,21 @@ local function define_tests()
         before_each(function()
             saved = { now = details_stream._now, show = consts.session_show_thinking,
                 mode = consts.session_thinking_stream, thinking = details_policy._thinking,
-                agent = details_policy._agent }
+                agent = details_policy._agent, viewer = consts.details_viewer_check, upstream = service._upstream }
             consts.session_show_thinking = function() return "full" end
             consts.session_thinking_stream = function() return "after_step" end
+            consts.details_viewer_check = function() return false end
             details_policy._thinking = function() return "full" end
             details_policy._agent = function() return {} end
         end)
         after_each(function()
             details_stream._now, consts.session_show_thinking, consts.session_thinking_stream = saved.now, saved.show, saved.mode
             details_policy._thinking, details_policy._agent = saved.thinking, saved.agent
+            consts.details_viewer_check, service._upstream = saved.viewer, saved.upstream
+            notice_fixtures.cleanup()
         end)
 
-        it("P2 after_step_50_chunks_no_session_reads", function()
+        it("P2 after_step_50_chunks_refresh_revision", function()
             local agent = fake_agent(nil)
             local ctx = mock_ctx(agent, { details_revision = 4 })
             local reads = 0
@@ -270,7 +274,7 @@ local function define_tests()
                 return { result = "answer", tool_calls = {} }
             end
             local result, err = user_step(ctx)
-            test.is_nil(err); test.not_nil(result); test.eq(reads, 0)
+            test.is_nil(err); test.not_nil(result); test.eq(reads, 51)
         end)
 
         it("P2 live_full_one_session_read_per_chunk", function()
@@ -311,17 +315,68 @@ local function define_tests()
             for _, chunk in ipairs(chunks) do test.is_nil(chunk.content); test.eq(chunk.details_revision, 4) end
         end)
 
-        it("P2 non_full_limits_use_context", function()
+        it("P2 summary_limits_refresh_revision", function()
             consts.session_thinking_stream = function() return "live" end
             local ctx = mock_ctx(fake_agent(nil), { details_revision = 4 })
             local reads = 0
-            ctx.writer._session_repo = { get = function() reads = reads + 1; return nil, "unexpected read" end }
-            for _, app in ipairs({ "none", "summary" }) do
-                consts.session_show_thinking = function() return app end
-                local limits = message_handlers.thinking_limits(ctx)
-                test.eq(limits.app, app); test.eq(limits.revision, 4); test.eq(reads, 0)
-            end
+            ctx.writer._session_repo = { get = function()
+                reads = reads + 1
+                return { config = { details_revision = 5 } }
+            end }
+            consts.session_show_thinking = function() return "summary" end
+            local limits = message_handlers.thinking_limits(ctx)
+            test.eq(limits.app, "summary"); test.eq(limits.revision, 5); test.eq(reads, 1)
+            consts.session_show_thinking = function() return "none" end
+            limits = message_handlers.thinking_limits(ctx)
+            test.eq(limits.app, "none"); test.eq(reads, 1, "disabled thinking sends no markers and needs no read")
         end)
+
+        for _, mode in ipairs({ "after_step", "live", "viewer_check" }) do
+            it("P2 trusted_update_thinking_revision_" .. mode, function()
+                consts.session_thinking_stream = function() return mode == "after_step" and mode or "live" end
+                consts.details_viewer_check = function() return mode == "viewer_check" end
+                local ctx = notice_fixtures.new_ctx({ protected = false })
+                local old_revision = details_policy.revision(ctx.config)
+                local chunks, notified = {}, nil
+                service._upstream = { notify_external = function(id, changes)
+                    test.eq(id, ctx.session_id)
+                    notified = changes.config
+                    return true
+                end }
+                local state = details_stream.step({ session_id = ctx.session_id, response_id = "step",
+                    limits = function() return message_handlers.thinking_limits(ctx) end,
+                    emit = function(chunk) chunks[#chunks + 1] = chunk end })
+                state:consume({ type = "thinking", content = "before update" })
+                local updated, err = service.update({ session_id = ctx.session_id,
+                    updates = { config = { agent_id = ctx.config.agent_id, call_details = { thinking = "full" } } } })
+                test.is_nil(err); test.not_nil(updated); test.not_nil(notified)
+                local revision = details_policy.revision(updated.config)
+                test.is_true(revision > old_revision); test.eq(details_policy.revision(notified), revision)
+                test.eq(details_policy.revision(ctx.config), old_revision, "the process snapshot stays stale")
+                local before = #chunks
+                state:consume({ type = "thinking", content = "queued at update" })
+                state:queue_drained()
+                state:consume({ type = "thinking", content = "after update" })
+                state:close()
+                test.is_true(#chunks > before)
+                for index = before + 1, #chunks do test.eq(chunks[index].details_revision, revision) end
+                test.eq(chunks[#chunks].state, "finished")
+                if mode == "live" then
+                    test.eq(chunks[#chunks - 1].content, "after update")
+                else
+                    test.eq(#chunks, 2)
+                    for _, chunk in ipairs(chunks) do test.is_nil(chunk.content) end
+                end
+                local next_chunks = {}
+                local next_state = details_stream.step({ session_id = ctx.session_id, response_id = "next-step",
+                    limits = function() return message_handlers.thinking_limits(ctx) end,
+                    emit = function(chunk) next_chunks[#next_chunks + 1] = chunk end })
+                next_state:consume({ type = "thinking", content = "next step" })
+                next_state:close()
+                test.eq(next_chunks[1].state, "started"); test.eq(next_chunks[#next_chunks].state, "finished")
+                for _, chunk in ipairs(next_chunks) do test.eq(chunk.details_revision, revision) end
+            end)
+        end
 
         for _, outcome in ipairs({ "stored", "stopped", "error", "exception", "only", "truncated" }) do
             it("P2 persist_" .. outcome, function()

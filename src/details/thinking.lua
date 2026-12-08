@@ -109,7 +109,8 @@ function thinking.collect(rows: any, config: any, memo: any, metadata: any, reme
     for _, row in ipairs(rows or {}) do
         if row.type == "function" or row.type == "private_function" or row.type == "delegation" then
             local meta = metadata(row)
-            local arguments = type(row.data) == "string" and masks.decode(row.data) or row.data
+            local arguments = row.data
+            if type(arguments) == "string" then arguments = masks.decode(arguments) end
             local current = policy.current(config, meta.agent_id, meta.registry_id, arguments, memo).masks
             local saved = type(meta.details) == "table" and type(meta.details.masks) == "table" and meta.details.masks or {}
             local remembered = type(meta.thinking_masks) == "table" and meta.thinking_masks or {}

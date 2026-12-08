@@ -11,6 +11,7 @@
 ### Features
 
 * Add `details_viewer_check` (`SESSION_DETAILS_VIEWER_CHECK`), disabled by default. Invalid set values enable the check and log one warning when parsed. Checked REST reads can only lower detail levels. Live events carry descriptors without detail content, and each history read writes a content-free `session.details.audit` record.
+* Enable the viewer check only with the Web Host release that loads checked details. Web Host 1.0.74 and older have no checked loader, so permitted live tool content appears unavailable until a history read when the check is on.
 * Add `session_show_thinking` (`SESSION_SHOW_THINKING`), with `none`, `summary` and `full` levels. Its default is `none`, which sends no thinking stream chunks.
 * Add `session_thinking_stream` (`SESSION_THINKING_STREAM`), with `live` and `after_step` modes. Its default is `live`. Live text requires full app and step permission; after_step sends markers and delivers masked text through history.
 * Add the assistant `thinking` detail part and content-free `metadata.reasoning`, containing only `duration_ms` and `kind`. History uses saved and current permissions and masks, and exposes the step ID as `response_id`.
