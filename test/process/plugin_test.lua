@@ -22,6 +22,7 @@ local approval_repo = require("approval_repo")
 local fx = require("gate_fixtures")
 local ui_action_broker = require("ui_action_broker")
 local limited_log = require("limited_log")
+local attention_availability = require("attention_availability")
 
 local function plugin_message(topic, data, sender)
     return {
@@ -978,7 +979,8 @@ local function run_plugin_script(actor, hub_pid, script, opts)
         end
         return { ok = true, channel = inbox, value = plugin_message(item.topic, value(item.data), value(item.from)) }
     end)
-    run.result, run.error = plugin.run({ user_id = actor:id(), user_hub_pid = hub_pid })
+    local ok, result, run_err = pcall(plugin.run, { user_id = actor:id(), user_hub_pid = hub_pid })
+    run.result, run.error = result, run_err
     restore_mock("channel.select")
     restore_mock("coroutine.spawn")
     restore_mock("process.terminate")
@@ -987,6 +989,7 @@ local function run_plugin_script(actor, hub_pid, script, opts)
     restore_mock("process.monitor")
     restore_mock("process.send")
     restore_mock("process.with_context")
+    if not ok then error(result) end
     return run
 end
 
@@ -1117,6 +1120,92 @@ local function message_with_text(session_id, text)
 end
 
 local function define_tests()
+
+    describe("Plugin availability cleanup wiring", function()
+        for _, scenario in ipairs({
+            { path = "connection", name = "prunes an inactive session when its connection exits" },
+            { path = "connection", late = true, name = "ignores a late relay declaration after the session was pruned" },
+            { path = "handover", name = "prunes a disconnected session when its handover wait expires" },
+            { path = "refusal", name = "prunes a disconnected session when its start is refused" },
+            { path = "exit", name = "prunes a disconnected session when its process exits" },
+        }) do
+            it(scenario.name, function()
+                local actor = isolated_actor()
+                local sid, cid = create_session_fixture(actor, "Availability cleanup")
+                local hub, conn = "cleanup-hub", "cleanup-connection"
+                local tracked: any = nil
+                local original_new = attention_availability.new
+                attention_availability.new = function()
+                    tracked = original_new()
+                    return tracked
+                end
+                local function declaration(id, revision)
+                    local groups = {}
+                    for _, group in ipairs(attention_availability.GROUPS) do
+                        groups[group] = { available = true }
+                    end
+                    return { topic = consts.PLUGIN_TOPICS.COMMAND, from = hub, data = {
+                        session_id = sid, conn_pid = conn, request_id = id,
+                        data = { command = "attention_availability", availability = {
+                            surface_id = "cleanup-surface", revision = revision, groups = groups,
+                        } },
+                    } }
+                end
+                local script = {}
+                if scenario.path ~= "connection" then script[#script + 1] = open(sid, conn, false, hub) end
+                script[#script + 1] = declaration("initial", 1)
+                script[#script + 1] = { event = { kind = process.event.EXIT, from = conn } }
+                if scenario.path ~= "connection" then
+                    -- Connection exit must retain the surface until the active
+                    -- session settles. The later lifecycle path must remove it.
+                    script[#script + 1] = { topic = consts.PLUGIN_TOPICS.RESUME, data = function()
+                        test.is_true(tracked.sessions[sid][conn].disconnected)
+                        return {}
+                    end }
+                    script[#script + 1] = { event = { kind = process.event.EXIT, from = "script-pid-1",
+                        result = { value = { status = scenario.path == "exit" and "shutdown" or "refused",
+                            error = scenario.path == "handover" and "name already registered"
+                                or scenario.path == "refusal" and "invalid initial config" or nil } } } }
+                    if scenario.path == "handover" then
+                        script[#script + 1] = { topic = consts.PLUGIN_TOPICS.SESSION_HANDOVER_DEADLINE,
+                            from = process.pid(), data = { session_id = sid, generation = 1 } }
+                    end
+                elseif scenario.late then
+                    script[#script + 1] = { topic = consts.PLUGIN_TOPICS.RESUME, data = function()
+                        test.is_nil(tracked.sessions[sid], "the late declaration must arrive after pruning")
+                        return {}
+                    end }
+                    script[#script + 1] = declaration("late", 2)
+                end
+                mock("process.registry", { register = function() return true end,
+                    lookup = function()
+                        if scenario.path == "handover" then return "old-holder" end
+                        return nil
+                    end })
+                local ok, run = pcall(run_plugin_script, actor, hub, script)
+                restore_mock("process.registry")
+                attention_availability.new = original_new
+                cleanup_session_fixture(sid, cid)
+
+                test.is_true(ok, tostring(run))
+                test.is_nil(run.error)
+                test.not_nil(tracked.disconnected[conn], "retain the connection tombstone")
+                -- Mutations: drop plugin.lua's prune at 458, 878, 1777,
+                -- or 1789 for connection, handover, refusal, or exit respectively.
+                test.is_nil(tracked.sessions[sid], "the lifecycle path must prune the disconnected session bucket")
+                if scenario.late then
+                    -- Mutation: remove record_availability's nil guard.
+                    local replies = sent_to(run, conn, "session:" .. sid)
+                    test.eq(#replies, 2)
+                    test.is_true(replies[1].success)
+                    test.eq(replies[2].request_id, "late")
+                    test.is_false(replies[2].success)
+                    test.eq(replies[2].code, "invalid_attention_availability")
+                    test.eq(run.monitors[conn], 1, "a late declaration must not reacquire a monitor")
+                end
+            end)
+        end
+    end)
 
     describe("Waiting session lifecycle", function()
         for _, scenario in ipairs({ "resume", "reopen", "answers" }) do
