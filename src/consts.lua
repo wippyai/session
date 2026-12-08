@@ -1,6 +1,5 @@
 local env = require("env")
 local registry = require("registry")
-local errors = require("errors")
 local time = require("time")
 
 type SessionConfig = {

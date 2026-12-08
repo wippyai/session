@@ -296,7 +296,6 @@ entries:
     modules:
       - env
       - registry
-      - errors
       - time
       - logger
     imports:

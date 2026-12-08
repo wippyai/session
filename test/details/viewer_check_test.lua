@@ -1,7 +1,6 @@
 local test = require("test")
 local json = require("json")
 local registry = require("registry")
-local errors = require("errors")
 local consts = require("consts")
 local policy = require("policy")
 local masks = require("masks")
