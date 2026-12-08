@@ -460,6 +460,19 @@ local function define_tests()
             end
         end)
 
+        it("P2 after_step_invalid_json_is_not_sensitive_text", function()
+            local row = assistant(fixture("assistant_thinking_full"))
+            row.metadata.thinking = "The argument is invalid JSON."
+            local call = { type = "function", data = "invalid JSON",
+                metadata = { details = { masks = { arguments = { "" }, result = {} } } } }
+            local state, chunks = step({ mode = "after_step" })
+            state:consume({ type = "thinking", content = row.metadata.thinking })
+            row.metadata.thinking = state:close().thinking
+            test.eq(#chunks, 2)
+            for _, chunk in ipairs(chunks) do test.is_nil(chunk.content) end
+            test.eq(projection.rows({ row, call }, {})[1].details.thinking.text, "The argument is invalid JSON.")
+        end)
+
         it("P2 bounded_mask_memory", function()
             local values = {}
             for size = 4, 203 do values[string.rep("a", size)] = true end
@@ -679,6 +692,25 @@ local function define_tests()
             test.eq(capture.reasoning.duration_ms, json.null); test.eq(capture.reasoning.kind, "summary")
             test.eq(capture.response_id, "response")
             test.is_nil(close("stopped", { thinking = "plan" }).thinking)
+        end)
+
+        it("P2 response_id_stamp_is_independent_of_saved_id", function()
+            for _, response_id in ipairs({ "session-step", "resp_123" }) do
+                for _, encoded in ipairs({ false, true }) do
+                    local rows = {}
+                    for _, stamped in ipairs({ true, false }) do
+                        local meta: any = { response_id = response_id }
+                        if stamped then meta.details = { v = 1, thinking = "none", policy_revision = 1 } end
+                        local row: any = { type = "assistant", data = "answer", metadata = meta }
+                        if encoded then row.metadata_json = json.encode(meta); row.metadata = nil end
+                        rows[#rows + 1] = row
+                    end
+                    local out = projection.rows(rows, {})
+                    test.eq(#out, 2)
+                    test.eq(out[1].response_id, response_id)
+                    test.eq(out[2].response_id, NULL)
+                end
+            end
         end)
 
         it("P2 http_response_id_requires_assistant_stamp", function()
