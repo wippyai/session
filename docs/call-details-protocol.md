@@ -704,7 +704,11 @@ the Host closes the visual thinking view and stops its live timer on that
 marker.
 
 On Stop while thinking, close the pair with `outcome: stopped` before the
-existing turn termination or invalidation. On provider failure or a caught
+existing turn termination or invalidation. Stream chunks go straight to the
+client connection, and the invalidation goes through the session relay; a
+send on one path can overtake a send on the other. So a finish marker that
+closes the step at its end is sent through the relay, the same path as the
+invalidation and the turn end that follow it. On provider failure or a caught
 step exception, close it with `outcome: error` before the sanitized model
 error/turn termination. Discard partial display capture on both paths;
 after_step sends no text, and no partial thinking is stored for reload.

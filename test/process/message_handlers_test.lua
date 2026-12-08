@@ -445,6 +445,48 @@ local function define_tests()
             end)
         end
 
+        -- The production path: no test stream target, chunks go to the client
+        -- connection. Stop while thinking with no answer invalidates the row
+        -- through the relay, so the stopped marker must take the relay too.
+        it("P2 stop_marker_precedes_invalidation_on_the_relay", function()
+            local agent = fake_agent(nil)
+            local ctx, captured = mock_ctx(agent, { details_revision = 4 })
+            local topic = "p2.relay." .. uuid.v7()
+            local input = assert(process.listen(topic))
+            local step_id
+            ctx.upstream.conn_pid = process.pid()
+            ctx.upstream.get_message_topic = function() return topic end
+            ctx.upstream.response_beginning = function(_, id) step_id = id end
+            ctx.upstream.invalidate_message = function(_, id)
+                table.insert(captured.message_updates, { id = id, type = consts.UPSTREAM_TYPES.INVALIDATE })
+            end
+            agent.step = function(_, _, options)
+                assert(process.send(options.stream_target.reply_to, options.stream_target.topic,
+                    { type = "thinking", content = "partial" }))
+                return { result = "", tool_calls = {}, stopped = true, metadata = {} }
+            end
+            local ok, result, err = pcall(user_step, ctx)
+            local direct = {}
+            while true do
+                local selected = channel.select({ input:case_receive(), default = true })
+                if selected.default then break end
+                direct[#direct + 1] = selected.value
+            end
+            process.unlisten(input)
+            test.is_true(ok, tostring(result)); test.is_nil(err)
+            test.eq(#stored_of_type(captured, consts.MSG_TYPE.ASSISTANT), 0)
+            test.eq(direct[1].state, "started")
+            for _, chunk in ipairs(direct) do test.is_true(chunk.state ~= "finished", "the closing marker is not sent directly") end
+            local order = {}
+            for _, update in ipairs(captured.message_updates) do
+                local name = update.type
+                if update.type == "thinking" then name = name .. ":" .. tostring(update.payload.state) .. ":" .. tostring(update.payload.outcome) end
+                order[#order + 1] = name
+                test.eq(update.id, step_id)
+            end
+            test.eq(table.concat(order, ","), "thinking:finished:stopped," .. consts.UPSTREAM_TYPES.INVALIDATE)
+        end)
+
         for _, outcome in ipairs({ "stored", "stopped", "error", "exception", "only", "truncated" }) do
             it("P2 persist_" .. outcome, function()
                 local agent = fake_agent(nil)

@@ -678,6 +678,51 @@ local function define_tests()
             test.is_nil((json.encode(events):find("SECRET", 1, true))); test.is_nil(capture.thinking)
         end)
 
+        -- The invalidation after Stop goes through the session relay, and a
+        -- direct send can be overtaken by it. The closing marker takes the
+        -- relay, so the client sees "stopped" before the row goes away.
+        for _, case in ipairs({ { name = "visible", visible = true }, { name = "hidden", visible = false } }) do
+            it("P2 closing_marker_takes_the_relay_" .. case.name, function()
+                local topic = "thinking.test." .. uuid.v7()
+                local input = assert(process.listen(topic))
+                local relayed = {}
+                local sender = upstream.new("session")
+                sender._send_message = function(_, _, value) relayed[#relayed + 1] = value; return true end
+                sender:response_beginning("response", "user", { defer = true })
+                local target, close = stream.open({ reply_to = process.pid(), topic = topic }, "response", function()
+                    if not case.visible then return false end
+                    return sender:flush_response("response")
+                end, { session_id = "session",
+                    relay = function(fields) return sender:send_message_update("response", "thinking", fields) end,
+                    limits = function() return { app = "full", level = "full", mode = "live", revision = 4 } end })
+                assert(process.send(target.reply_to, target.topic, { type = "thinking", content = "partial" }))
+                local capture = close("stopped")
+                sender:invalidate_message("response")
+                local direct = {}
+                while true do
+                    local next_event = channel.select({ input:case_receive(), default = true })
+                    if next_event.default then break end
+                    direct[#direct + 1] = next_event.value
+                end
+                process.unlisten(input)
+                for _, event in ipairs(direct) do test.is_true(event.state ~= "finished", "the closing marker is not sent directly") end
+                test.is_nil(capture.thinking)
+                if not case.visible then
+                    -- A hidden step sends nothing, and its deferred start is discarded.
+                    test.eq(#direct, 0); test.eq(#relayed, 0)
+                    return
+                end
+                test.eq(direct[1].state, "started")
+                test.eq(#relayed, 3)
+                test.eq(relayed[1].type, "response_started")
+                test.eq(relayed[2].type, "thinking"); test.eq(relayed[2].state, "finished")
+                test.eq(relayed[2].outcome, "stopped"); test.eq(relayed[2].response_id, "response")
+                test.eq(relayed[2].session_id, "session"); test.eq(relayed[2].details_revision, 4)
+                test.is_nil(relayed[2].content)
+                test.eq(relayed[3].type, "invalidate")
+            end)
+        end
+
         it("P2 no_stream_target", function()
             -- A step without a client stream sends no chunks, so the filter
             -- opens no listener and the capture uses only the result metadata.

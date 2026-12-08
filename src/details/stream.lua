@@ -43,18 +43,21 @@ function stream.step(options: any): any
         revision = value.revision
         return value
     end
-    local function emit(fields: any, current: any, text: boolean?)
+    -- final: the marker closes the step. It goes through options.emit_final
+    -- when the caller gives one, because the turn's own end follows it there.
+    local function emit(fields: any, current: any, text: boolean?, final: boolean?)
         if current.app == "none" then return end
         if text and (state.suppress_text or obsolete or current.level ~= "full" or current.app ~= "full" or current.mode ~= "live") then return end
         fields.type, fields.session_id, fields.response_id = "thinking", options.session_id, options.response_id
         fields.details_revision = current.revision
-        if options.emit then options.emit(fields) end
+        local deliver = (final and options.emit_final) or options.emit
+        if deliver then deliver(fields) end
     end
-    function state:finish(outcome: string, current: any?)
+    function state:finish(outcome: string, current: any?, final: boolean?)
         if first == nil or self.finished then return end
         self.duration_ms, self.finished = elapsed(first), true
         current = current or limits()
-        emit({ state = "finished", duration_ms = current.viewer_check and json.null or self.duration_ms, outcome = outcome }, current)
+        emit({ state = "finished", duration_ms = current.viewer_check and json.null or self.duration_ms, outcome = outcome }, current, nil, final)
     end
     function state:queue_drained()
         obsolete = false
@@ -84,7 +87,7 @@ function stream.step(options: any): any
     end
     function state:close(outcome: string?, metadata: any?): any
         outcome = outcome or "completed"
-        self:finish(outcome)
+        self:finish(outcome, nil, true)
         if outcome ~= "completed" then self.discarded = true end
         metadata = type(metadata) == "table" and metadata or {}
         local text = type(metadata.thinking) == "string" and metadata.thinking or table.concat(self.chunks)
@@ -115,7 +118,7 @@ function stream.open(target: any, id: string, before_visible: any?, options: any
         if not options then return nil, function() end, nil end
         -- Without a stream target the step sends no chunks: no markers and no
         -- measured interval. The capture comes from the result metadata only.
-        options.response_id, options.emit = id, nil
+        options.response_id, options.emit, options.emit_final = id, nil, nil
         local state = stream.step(options)
         return nil, function(result_outcome, result_metadata)
             return state:close(result_outcome or "completed", result_metadata)
@@ -136,8 +139,18 @@ function stream.open(target: any, id: string, before_visible: any?, options: any
         end
         process.send(target.reply_to, target.topic or "llm_response", public)
     end
+    -- options.relay sends to the connection by the path of the invalidation
+    -- and the turn's end. A direct send and a relayed one can overtake each
+    -- other, so the marker that closes the step takes the relay: the client
+    -- then sees it before the row is invalidated. A step that never became
+    -- visible sends no closing marker.
+    local relay = options and options.relay
+    local function send_final(public)
+        if not relay then return send(public) end
+        if visible then relay(public) end
+    end
     options = options or {}
-    options.response_id, options.emit = id, send
+    options.response_id, options.emit, options.emit_final = id, send, send_final
     local state = stream.step(options)
     local function forward(chunk)
         state:consume(chunk)
