@@ -274,7 +274,8 @@ local function define_tests()
                 return { result = "answer", tool_calls = {} }
             end
             local result, err = user_step(ctx)
-            test.is_nil(err); test.not_nil(result); test.eq(reads, 51)
+            test.is_nil(err); test.not_nil(result)
+            test.eq(reads, 52, "one read for the step, one per chunk, one at the finish")
         end)
 
         it("P2 live_full_one_session_read_per_chunk", function()
@@ -330,6 +331,72 @@ local function define_tests()
             limits = message_handlers.thinking_limits(ctx)
             test.eq(limits.app, "none"); test.eq(reads, 1, "disabled thinking sends no markers and needs no read")
         end)
+
+        it("P2 step_stamp_and_seed_from_fresh_read", function()
+            consts.session_thinking_stream = function() return "live" end
+            local agent = fake_agent(nil)
+            -- The process snapshot predates a trusted update that raised thinking.
+            local ctx, captured = mock_ctx(agent, { details_revision = 4, call_details = { thinking = "none" } })
+            local reads = 0
+            ctx.writer._session_repo = { get = function()
+                reads = reads + 1
+                return { config = { agent_id = agent.id, details_revision = 5, call_details = { thinking = "full" } } }
+            end }
+            local topic = "p2.fresh." .. uuid.v7()
+            local input = assert(process.listen(topic))
+            ctx.stream_target = { reply_to = process.pid(), topic = topic }
+            agent.step = function(_, _, options)
+                assert(process.send(options.stream_target.reply_to, options.stream_target.topic,
+                    { type = "thinking", content = "visible text" }))
+                return { result = "answer", tool_calls = {} }
+            end
+            local result, err = user_step(ctx)
+            local chunks = {}
+            while true do
+                local selected = channel.select({ input:case_receive(), default = true })
+                if selected.default then break end
+                chunks[#chunks + 1] = selected.value
+            end
+            process.unlisten(input)
+            test.is_nil(err); test.not_nil(result)
+            test.eq(reads, 3, "one read for the step, one per chunk, one at the finish")
+            test.eq(#chunks, 3)
+            test.eq(chunks[1].state, "started"); test.eq(chunks[2].content, "visible text")
+            test.eq(chunks[3].state, "finished")
+            for _, chunk in ipairs(chunks) do test.eq(chunk.details_revision, 5) end
+            local rows = stored_of_type(captured, consts.MSG_TYPE.ASSISTANT)
+            test.eq(#rows, 1); test.eq(rows[1].metadata.details.thinking, "full")
+        end)
+
+        for _, mode in ipairs({ "after_step", "live", "viewer_check" }) do
+            it("P2 failed_read_keeps_step_revision_" .. mode, function()
+                consts.session_thinking_stream = function() return mode == "after_step" and mode or "live" end
+                consts.details_viewer_check = function() return mode == "viewer_check" end
+                local ctx = mock_ctx(fake_agent(nil), { details_revision = 4 })
+                local fail, chunks = false, {}
+                ctx.writer._session_repo = { get = function()
+                    if fail then return nil, "read failed" end
+                    return { config = { details_revision = 5, call_details = { thinking = "full" } } }
+                end }
+                local state = details_stream.step({ session_id = ctx.session_id, response_id = "step", revision = 5,
+                    limits = function() return message_handlers.thinking_limits(ctx) end,
+                    emit = function(chunk) chunks[#chunks + 1] = chunk end })
+                state:consume({ type = "thinking", content = "before failure" })
+                fail = true
+                state:consume({ type = "thinking", content = "after failure" })
+                state:close()
+                test.eq(chunks[1].state, "started"); test.eq(chunks[#chunks].state, "finished")
+                for _, chunk in ipairs(chunks) do
+                    test.eq(chunk.details_revision, 5, "a failed read never lowers the step revision")
+                    test.is_true(chunk.content ~= "after failure", "a failed read authorizes no text")
+                end
+                if mode == "live" then
+                    test.eq(#chunks, 3); test.eq(chunks[2].content, "before failure")
+                else
+                    test.eq(#chunks, 2)
+                end
+            end)
+        end
 
         for _, mode in ipairs({ "after_step", "live", "viewer_check" }) do
             it("P2 trusted_update_thinking_revision_" .. mode, function()

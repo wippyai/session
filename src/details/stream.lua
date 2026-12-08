@@ -35,6 +35,10 @@ function stream.step(options: any): any
         if value.viewer_check then value.mode = "after_step" end
         value.level = policy.lowest(value.app, value.level or "none")
         value.revision = value.revision or 0
+        -- A failed read falls back to the process snapshot. The step never
+        -- goes back to an older revision: a Host that has seen the newer one
+        -- would drop the finish marker.
+        if revision ~= nil and value.revision < revision then value.revision = revision end
         if revision ~= nil and value.revision > revision then obsolete = true end
         revision = value.revision
         return value

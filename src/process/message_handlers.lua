@@ -1621,11 +1621,11 @@ function message_handlers.thinking_limits(ctx: any): any
         local session = repo.get(ctx.session_id, ctx.user_id)
         -- A failed policy read cannot authorize live content.
         if not session then return { app = app, level = "none", mode = mode,
-            revision = details_policy.revision(config) } end
+            revision = details_policy.revision(config), config = config } end
         config = session.config
     end
     local level = details_policy.current(config, ctx.config.agent_id, nil, nil).thinking
-    return { app = app, level = level, mode = mode, revision = details_policy.revision(config) }
+    return { app = app, level = level, mode = mode, revision = details_policy.revision(config), config = config }
 end
 
 -- Agent, provider, and configuration failures end the turn through fail_turn and keep
@@ -1939,14 +1939,18 @@ function message_handlers.agent_step(ctx, op)
     end
 
     local visible_stream = false
-    local thinking_stamp = details_policy.thinking_stamp(ctx.config, ctx.config.agent_id)
+    -- ctx.config is the snapshot this process loaded. A trusted update since
+    -- then changed the stored config, so the stamp and the first stream
+    -- revision come from one fresh read, as the markers do.
+    local step_limits = message_handlers.thinking_limits(ctx)
+    local thinking_stamp = details_policy.thinking_stamp(step_limits.config, ctx.config.agent_id)
     local filtered_target, close_stream, stream_err = details_stream.open(runtime_options.stream_target, response_id, function()
         local sent = ctx.upstream:flush_response(response_id)
         visible_stream = sent == true
         return visible_stream
     end, {
         session_id = ctx.session_id,
-        revision = details_policy.revision(ctx.config),
+        revision = step_limits.revision,
         limits = function() return message_handlers.thinking_limits(ctx) end,
     })
     if stream_err then return nil, stream_err end
