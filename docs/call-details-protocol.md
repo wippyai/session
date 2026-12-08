@@ -678,7 +678,8 @@ Measure `duration_ms` on the Session's monotonic clock from receipt of the
 first thinking chunk to the thinking end event, rounded down to whole
 milliseconds. The thinking end event is the first of: the first answer
 content chunk or `tool_call` chunk of the same step received after the first
-thinking chunk, or filter closure after `agent.step` settles. llm supplies no
+thinking chunk, an `error` chunk, or filter closure after `agent.step` settles.
+An `error` chunk ends the open interval with `outcome: error`. llm supplies no
 thinking-finished boundary, and the first non-thinking output is the point
 where the Host closes the view ("The view closes when the answer starts",
 spec 7.1). The interval therefore excludes answer generation, earlier request
@@ -710,8 +711,14 @@ send on one path can overtake a send on the other. So a finish marker that
 closes the step at its end is sent through the relay, the same path as the
 invalidation and the turn end that follow it. On provider failure or a caught
 step exception, close it with `outcome: error` before the sanitized model
-error/turn termination. Discard partial display capture on both paths;
-after_step sends no text, and no partial thinking is stored for reload.
+error/turn termination. A client can receive `started` after its relayed finish
+or after the invalidation of its response and must accept either order.
+Remember closed responses by `response_id`. Ignore a late `started` for an
+invalidated response. Apply a remembered finish to a late `started` with the
+same `details_revision`.
+
+Discard partial display capture on both paths; after_step sends no text, and
+no partial thinking is stored for reload.
 Any live text already delivered cannot be recalled; the Host follows the
 existing invalidation and history refresh. A row retained for other output
 has `not_captured` thinking and kind none, with an observed duration if one

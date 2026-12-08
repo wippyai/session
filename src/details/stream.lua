@@ -65,8 +65,8 @@ function stream.step(options: any): any
     function state:consume(chunk: any)
         if type(chunk) ~= "table" then return end
         if self.discarded and chunk.type == "thinking" then return end
-        local current = limits()
         if chunk.type == "thinking" then
+            local current = limits()
             if first == nil then
                 first = now()
                 emit({ state = "started" }, current)
@@ -79,9 +79,9 @@ function stream.step(options: any): any
                 emit(delta, current, true)
             elseif chunk.kind == "withheld" then self.kinds.withheld = true end
         elseif chunk.type == "tool_call" or (chunk.type == "chunk" and type(chunk.content) == "string" and chunk.content ~= "") then
-            self:finish("completed", current)
+            self:finish("completed")
         elseif chunk.type == "error" then
-            self:finish("error", current)
+            self:finish("error", nil, true)
             self.discarded = true
         end
     end

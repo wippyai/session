@@ -246,7 +246,8 @@ local function define_tests()
         before_each(function()
             saved = { now = details_stream._now, show = consts.session_show_thinking,
                 mode = consts.session_thinking_stream, thinking = details_policy._thinking,
-                agent = details_policy._agent, viewer = consts.details_viewer_check, upstream = service._upstream }
+                agent = details_policy._agent, viewer = consts.details_viewer_check, upstream = service._upstream,
+                caller = tool_caller.new }
             consts.session_show_thinking = function() return "full" end
             consts.session_thinking_stream = function() return "after_step" end
             consts.details_viewer_check = function() return false end
@@ -257,10 +258,11 @@ local function define_tests()
             details_stream._now, consts.session_show_thinking, consts.session_thinking_stream = saved.now, saved.show, saved.mode
             details_policy._thinking, details_policy._agent = saved.thinking, saved.agent
             consts.details_viewer_check, service._upstream = saved.viewer, saved.upstream
+            tool_caller.new = saved.caller
             notice_fixtures.cleanup()
         end)
 
-        it("P2 after_step_50_chunks_refresh_revision", function()
+        it("P2 after_step_50_answer_chunks_after_finish_skip_session_reads", function()
             local agent = fake_agent(nil)
             local ctx = mock_ctx(agent, { details_revision = 4 })
             local reads = 0
@@ -271,11 +273,17 @@ local function define_tests()
                     assert(process.send(options.stream_target.reply_to, options.stream_target.topic,
                         { type = "thinking", content = tostring(index) }))
                 end
+                assert(process.send(options.stream_target.reply_to, options.stream_target.topic, { type = "tool_call" }))
+                for index = 1, 50 do
+                    assert(process.send(options.stream_target.reply_to, options.stream_target.topic,
+                        { type = "chunk", content = tostring(index) }))
+                end
+                assert(process.send(options.stream_target.reply_to, options.stream_target.topic, { type = "done" }))
                 return { result = "answer", tool_calls = {} }
             end
             local result, err = user_step(ctx)
             test.is_nil(err); test.not_nil(result)
-            test.eq(reads, 52, "one read for the step, one per chunk, one at the finish")
+            test.eq(reads, 52, "one read for the step, one per thinking chunk, one at the finish; none for later answer chunks or done")
         end)
 
         it("P2 live_full_one_session_read_per_chunk", function()
@@ -296,6 +304,10 @@ local function define_tests()
             end
             state:consume({ type = "tool_call" })
             test.eq(reads, 51)
+            for index = 1, 50 do
+                state:consume({ type = "chunk", content = tostring(index) })
+                test.eq(reads, 51, "answer chunks after the finish need no session read")
+            end
             test.eq(state:close().thinking_kind, "text"); test.eq(reads, 51)
             test.eq(#chunks, 52); test.eq(chunks[1].state, "started"); test.eq(chunks[52].state, "finished")
             for _, chunk in ipairs(chunks) do test.eq(chunk.details_revision, 5) end
@@ -332,41 +344,50 @@ local function define_tests()
             test.eq(limits.app, "none"); test.eq(reads, 1, "disabled thinking sends no markers and needs no read")
         end)
 
-        it("P2 step_stamp_and_seed_from_fresh_read", function()
-            consts.session_thinking_stream = function() return "live" end
-            local agent = fake_agent(nil)
-            -- The process snapshot predates a trusted update that raised thinking.
-            local ctx, captured = mock_ctx(agent, { details_revision = 4, call_details = { thinking = "none" } })
-            local reads = 0
-            ctx.writer._session_repo = { get = function()
-                reads = reads + 1
-                return { config = { agent_id = agent.id, details_revision = 5, call_details = { thinking = "full" } } }
-            end }
-            local topic = "p2.fresh." .. uuid.v7()
-            local input = assert(process.listen(topic))
-            ctx.stream_target = { reply_to = process.pid(), topic = topic }
-            agent.step = function(_, _, options)
-                assert(process.send(options.stream_target.reply_to, options.stream_target.topic,
-                    { type = "thinking", content = "visible text" }))
-                return { result = "answer", tool_calls = {} }
-            end
-            local result, err = user_step(ctx)
-            local chunks = {}
-            while true do
-                local selected = channel.select({ input:case_receive(), default = true })
-                if selected.default then break end
-                chunks[#chunks + 1] = selected.value
-            end
-            process.unlisten(input)
-            test.is_nil(err); test.not_nil(result)
-            test.eq(reads, 3, "one read for the step, one per chunk, one at the finish")
-            test.eq(#chunks, 3)
-            test.eq(chunks[1].state, "started"); test.eq(chunks[2].content, "visible text")
-            test.eq(chunks[3].state, "finished")
-            for _, chunk in ipairs(chunks) do test.eq(chunk.details_revision, 5) end
-            local rows = stored_of_type(captured, consts.MSG_TYPE.ASSISTANT)
-            test.eq(#rows, 1); test.eq(rows[1].metadata.details.thinking, "full")
-        end)
+        for _, level in ipairs({ "none", "full" }) do
+            it("P2 private_step_classification_snapshot_" .. level, function()
+                local agent = fake_agent(nil)
+                local write_level = level == "full" and "none" or "full"
+                -- The process config predates the classification snapshot.
+                local ctx, captured = mock_ctx(agent, { details_revision = 4, call_details = { thinking = write_level } })
+                local config = { agent_id = agent.id, details_revision = 5, call_details = { thinking = level } }
+                local reads, discarded = 0, 0
+                ctx.writer._session_repo = { get = function()
+                    reads = reads + 1
+                    return { config = config }
+                end }
+                ctx.upstream.discard_response = function() discarded = discarded + 1 end
+                tool_caller.new = function()
+                    return { set_tool_wrappers = function() end, set_wrapper_context = function() end,
+                        validate = function() return { ["call-1"] = { valid = true,
+                            registry_id = "app:pack_document", meta = { private = true } } } end }
+                end
+                agent.step = function()
+                    local result = fake_agent(nil):step()
+                    result.metadata = { thinking = "captured thinking", thinking_kind = "text" }
+                    return result
+                end
+                local add_response = ctx.writer.add_response
+                ctx.writer.add_response = function(self, content, metadata, calls, notes, trailing, options)
+                    test.is_nil(metadata.details, "the classification snapshot is not a storage stamp")
+                    test.eq(metadata.private_step, level == "none" and true or nil)
+                    -- Match the writer's fresh permission stamp at write time.
+                    config = { agent_id = agent.id, details_revision = 6, call_details = { thinking = write_level } }
+                    local stored = assert(self._session_repo.get(ctx.session_id, ctx.user_id))
+                    metadata.details = details_policy.thinking_stamp(stored.config, metadata.agent_id)
+                    return add_response(self, content, metadata, calls, notes, trailing, options)
+                end
+                local result, err = user_step(ctx)
+                test.is_nil(err); test.not_nil(result)
+                test.eq(reads, 2, "one classification read and one writer read; no streamed interval")
+                local rows = stored_of_type(captured, consts.MSG_TYPE.ASSISTANT)
+                test.eq(#rows, 1)
+                test.eq(rows[1].metadata.private_step, level == "none" and true or nil)
+                test.eq(discarded, level == "none" and 1 or 0)
+                test.eq(captured.response_batches[1].calls[1].type, consts.MSG_TYPE.PRIVATE_FUNCTION)
+                test.eq(rows[1].metadata.details.thinking, write_level)
+            end)
+        end
 
         for _, mode in ipairs({ "after_step", "live", "viewer_check" }) do
             it("P2 failed_read_keeps_step_revision_" .. mode, function()
@@ -492,6 +513,11 @@ local function define_tests()
                 local agent = fake_agent(nil)
                 local ctx, captured = mock_ctx(agent, { details_revision = 4 })
                 local topic = "p2.persist." .. uuid.v7()
+                local add_response = ctx.writer.add_response
+                ctx.writer.add_response = function(self, content, metadata, calls, notes, trailing, options)
+                    metadata.details = details_policy.thinking_stamp(ctx.config, metadata.agent_id)
+                    return add_response(self, content, metadata, calls, notes, trailing, options)
+                end
                 local input = assert(process.listen(topic))
                 ctx.stream_target = { reply_to = process.pid(), topic = topic }
                 local invalidated = nil

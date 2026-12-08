@@ -1946,11 +1946,10 @@ function message_handlers.agent_step(ctx, op)
     end
 
     local visible_stream = false
-    -- ctx.config is the snapshot this process loaded. A trusted update since
-    -- then changed the stored config, so the stamp and the first stream
-    -- revision come from one fresh read, as the markers do.
+    -- Use a fresh classification snapshot for the private-step decision and
+    -- the first stream revision. The writer stamps details at write time.
     local step_limits = message_handlers.thinking_limits(ctx)
-    local thinking_stamp = details_policy.thinking_stamp(step_limits.config, ctx.config.agent_id)
+    local thinking_classification = details_policy.thinking_stamp(step_limits.config, ctx.config.agent_id)
     local filtered_target, close_stream, stream_err = details_stream.open(runtime_options.stream_target, response_id, function()
         local sent = ctx.upstream:flush_response(response_id)
         visible_stream = sent == true
@@ -1969,7 +1968,6 @@ function message_handlers.agent_step(ctx, op)
     local thinking_outcome = (not stepped or exec_err or type(result) ~= "table") and "error"
         or (result.stopped and "stopped" or "completed")
     local thinking_capture = close_stream(thinking_outcome, type(result) == "table" and result.metadata or nil)
-    thinking_capture.details = thinking_stamp
     if not stepped then error(result) end
     if expiring_prompt_cache(agent) then
         remember_cache_activity(ctx, type(result) == "table" and result.tokens or nil)
@@ -2233,8 +2231,8 @@ function message_handlers.agent_step(ctx, op)
                 if k ~= "presentation" then metadata[k] = v end
             end
         end
-        -- Session owns display capture, timing, identity and permission. Provider
-        -- metadata cannot overwrite them. Replay blocks above stay untouched.
+        -- Session owns display capture, timing and identity. The writer replaces
+        -- provider permission metadata at write time. Replay blocks stay untouched.
         for key, value in pairs(thinking_capture) do metadata[key] = value end
         metadata.thinking = thinking_capture.thinking
         -- Thinking blocks in result.metadata are bound to this prefix; later
@@ -2278,7 +2276,7 @@ function message_handlers.agent_step(ctx, op)
         -- client projection is hidden, using the same classification as calls.
         metadata.private_step = nil
         local visible_thinking = consts.session_show_thinking() ~= "none"
-            and thinking_stamp.thinking ~= "none"
+            and thinking_classification.thinking ~= "none"
             and (thinking_capture.thinking_kind ~= "none" or thinking_capture.reasoning.duration_ms ~= json.null)
         if output_text == "" and not visible_stream and not (response and response.visible)
             and not visible_thinking and not terminal_presentation and #intents > 0 then

@@ -332,6 +332,21 @@ local function define_tests()
             test.eq(capture.reasoning.kind, "none")
         end)
 
+        it("P2 error_chunk_uses_emit_final", function()
+            local direct, final = {}, {}
+            local state = stream.step({ session_id = "session", response_id = "response",
+                limits = function() return { app = "full", level = "full", mode = "live", revision = 4 } end,
+                emit = function(chunk) direct[#direct + 1] = chunk end,
+                emit_final = function(chunk) final[#final + 1] = chunk end })
+            state:consume({ type = "thinking", content = "partial" })
+            state:consume({ type = "error" })
+            test.eq(#direct, 2); test.eq(direct[1].state, "started"); test.eq(direct[2].content, "partial")
+            test.eq(#final, 1); test.eq(final[1].state, "finished"); test.eq(final[1].outcome, "error")
+            test.eq(final[1].details_revision, 4)
+            test.is_nil(state:close("error").thinking)
+            test.eq(#direct, 2); test.eq(#final, 1)
+        end)
+
         it("P2 stopped_discards_late_thinking", function()
             local state, chunks = step()
             state:consume({ type = "thinking", content = "early" })
@@ -681,7 +696,8 @@ local function define_tests()
         -- The invalidation after Stop goes through the session relay, and a
         -- direct send can be overtaken by it. The closing marker takes the
         -- relay, so the client sees "stopped" before the row goes away.
-        for _, case in ipairs({ { name = "visible", visible = true }, { name = "hidden", visible = false } }) do
+        for _, case in ipairs({ { name = "visible", visible = true }, { name = "hidden", visible = false },
+            { name = "error_visible", visible = true, error = true }, { name = "error_hidden", visible = false, error = true } }) do
             it("P2 closing_marker_takes_the_relay_" .. case.name, function()
                 local topic = "thinking.test." .. uuid.v7()
                 local input = assert(process.listen(topic))
@@ -696,7 +712,8 @@ local function define_tests()
                     relay = function(fields) return sender:send_message_update("response", "thinking", fields) end,
                     limits = function() return { app = "full", level = "full", mode = "live", revision = 4 } end })
                 assert(process.send(target.reply_to, target.topic, { type = "thinking", content = "partial" }))
-                local capture = close("stopped")
+                if case.error then assert(process.send(target.reply_to, target.topic, { type = "error" })) end
+                local capture = close(case.error and "error" or "stopped")
                 sender:invalidate_message("response")
                 local direct = {}
                 while true do
@@ -716,7 +733,7 @@ local function define_tests()
                 test.eq(#relayed, 3)
                 test.eq(relayed[1].type, "response_started")
                 test.eq(relayed[2].type, "thinking"); test.eq(relayed[2].state, "finished")
-                test.eq(relayed[2].outcome, "stopped"); test.eq(relayed[2].response_id, "response")
+                test.eq(relayed[2].outcome, case.error and "error" or "stopped"); test.eq(relayed[2].response_id, "response")
                 test.eq(relayed[2].session_id, "session"); test.eq(relayed[2].details_revision, 4)
                 test.is_nil(relayed[2].content)
                 test.eq(relayed[3].type, "invalidate")
