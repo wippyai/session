@@ -28,21 +28,26 @@ so stored offset timestamps and new UTC timestamps retain chronological order.
 ## Tool call details
 
 The [call details protocol](docs/call-details-protocol.md)
-filters history, session reads and live tool events on the server. Set the Session dependency
-requirement `session_show_tool_details`, or `SESSION_SHOW_TOOL_DETAILS`, to
+filters history, session reads and live tool events on the server. Configure
+the settings below as package parameters in the app's Session `ns.dependency`
+under `parameters:`, or use `-o wippy.session:<name>:default=<value>` on the
+command line. Session reads them from the registry like the facade parameters.
+They have no environment variable.
+
+Set `session_show_tool_details` to
 `none` (default), `summary` or `full`. Boolean `true` and the string
 `"true"` mean full; false means none. Invalid values mean none and log a warning.
 
-Set `session_show_thinking`, or `SESSION_SHOW_THINKING`, to `none` (default),
+Set `session_show_thinking` to `none` (default),
 `summary` or `full`. Boolean `true` and string `"true"` mean full; boolean
 `false` and string `"false"` mean none. Invalid values mean none and log a warning.
-Set `session_thinking_stream`, or `SESSION_THINKING_STREAM`, to `live`
+Set `session_thinking_stream` to `live`
 (default) or `after_step`. Invalid values, including booleans, select
 `after_step` and log a warning. Live text requires full app and effective
 thinking permission. `after_step` sends only markers during the step and
 delivers masked thinking through history.
 
-Set `details_viewer_check`, or `SESSION_DETAILS_VIEWER_CHECK`, to boolean
+Set `details_viewer_check` to boolean
 `true`/`false` or string `"true"`/`"false"`. The default is false. Invalid
 values enable the check and log a warning. All setting strings are case-sensitive;
 each invalid value logs once when parsed. The check can only lower REST detail

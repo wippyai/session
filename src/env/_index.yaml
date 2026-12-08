@@ -101,34 +101,6 @@ entries:
       private: true
     variable: SESSION_TOKEN_CHECKPOINT_THRESHOLD
 
-  - name: session_show_tool_details
-    kind: env.variable
-    meta:
-      comment: Tool detail visibility
-      private: true
-    variable: SESSION_SHOW_TOOL_DETAILS
-
-  - name: session_show_thinking
-    kind: env.variable
-    meta:
-      comment: Thinking visibility
-      private: true
-    variable: SESSION_SHOW_THINKING
-
-  - name: details_viewer_check
-    kind: env.variable
-    meta:
-      comment: Check the authenticated reader before returning details
-      private: true
-    variable: SESSION_DETAILS_VIEWER_CHECK
-
-  - name: session_thinking_stream
-    kind: env.variable
-    meta:
-      comment: Thinking delivery mode
-      private: true
-    variable: SESSION_THINKING_STREAM
-
   # wippy.session.env:tool_approval_enforcement
   - name: tool_approval_enforcement
     kind: env.variable

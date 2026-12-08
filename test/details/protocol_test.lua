@@ -150,7 +150,7 @@ local function define_tests()
         test.before_each(function()
             original.app, original.agent, original.tool = policy._app, policy._agent, policy._tool
             original.open, original.generate, original.resolve = session.open, llm.generate, llm.resolve_model
-            original.details_env = consts._details_env
+            original.details_param = consts._details_param
             policy._app = function() return "full" end
             policy._agent = function() return {} end
             policy._tool = tool
@@ -158,7 +158,7 @@ local function define_tests()
         test.after_each(function()
             policy._app, policy._agent, policy._tool = original.app, original.agent, original.tool
             session.open, llm.generate, llm.resolve_model = original.open, original.generate, original.resolve
-            consts._details_env = original.details_env
+            consts._details_param = original.details_param
             timing._now = nil
             fx.cleanup()
         end)
@@ -315,9 +315,9 @@ local function define_tests()
                 return { result = "Release planning" }, nil
             end
             for _, level in ipairs({ "none", "full" }) do
-                consts._details_env = function(id)
-                    if id == consts.ENV_IDS.SESSION_SHOW_TOOL_DETAILS then return level end
-                    if original.details_env then return original.details_env(id) end
+                consts._details_param = function(id)
+                    if id == consts.PARAM_IDS.SESSION_SHOW_TOOL_DETAILS then return level end
+                    if original.details_param then return original.details_param(id) end
                     return nil
                 end
                 test.eq(consts.session_show_tool_details(), level)

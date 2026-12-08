@@ -2,7 +2,7 @@
   "_case": "Parse each setting once; repeated reads do not repeat WARN.",
   "setup": {
     "setting": "details_viewer_check",
-    "environment": "SESSION_DETAILS_VIEWER_CHECK",
+    "parameter": "wippy.session:details_viewer_check",
     "default": false,
     "reads_after_parse": 3
   },

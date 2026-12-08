@@ -1,6 +1,7 @@
 local test = require("test")
 local json = require("json")
 local registry = require("registry")
+local errors = require("errors")
 local consts = require("consts")
 local policy = require("policy")
 local masks = require("masks")
@@ -31,9 +32,9 @@ local function equal(actual: any, expected: any, path: string?)
 end
 
 local function setting(enabled: any)
-    consts._details_env = function(id)
-        if id == consts.ENV_IDS.DETAILS_VIEWER_CHECK then return enabled end
-        if id == consts.ENV_IDS.SESSION_THINKING_STREAM then return "live" end
+    consts._details_param = function(id)
+        if id == consts.PARAM_IDS.DETAILS_VIEWER_CHECK then return enabled end
+        if id == consts.PARAM_IDS.SESSION_THINKING_STREAM then return "live" end
         return "full"
     end
 end
@@ -122,7 +123,8 @@ local function define_tests()
         test.before_all(function() wait_for_boot.run() end)
         test.before_each(function()
             saved = { app = policy._app, thinking = policy._thinking, agent = policy._agent, tool = policy._tool,
-                env = consts._details_env, warn = consts._details_warn, now = stream._now,
+                param = consts._details_param, registry_get = consts._details_registry_get,
+                warn = consts._details_warn, now = stream._now,
                 approval_now = approval_repo.now, capabilities = capabilities._consts,
                 history = {}, get = {} }
             for _, key in ipairs({ "_http", "_security", "_session_repo", "_message_repo", "_logger", "_now" }) do
@@ -137,25 +139,106 @@ local function define_tests()
         end)
         test.after_each(function()
             policy._app, policy._thinking, policy._agent, policy._tool = saved.app, saved.thinking, saved.agent, saved.tool
-            consts._details_env, consts._details_warn, stream._now = saved.env, saved.warn, saved.now
+            consts._details_param, consts._details_registry_get = saved.param, saved.registry_get
+            consts._details_warn, stream._now = saved.warn, saved.now
             approval_repo.now, capabilities._consts = saved.approval_now, saved.capabilities
             for key, value in pairs(saved.history) do session_messages[key] = value end
             for key, value in pairs(saved.get) do get_session[key] = value end
         end)
 
         it("setting_registry", function()
-            local variable = assert(registry.get("wippy.session.env:details_viewer_check"), "viewer env entry is registered")
-            local requirement = assert(registry.get("wippy.session:details_viewer_check"), "viewer requirement is registered")
-            local tools = assert(registry.get("wippy.session.env:session_show_tool_details"), "tool env entry is registered")
-            test.eq(variable.data.variable, "SESSION_DETAILS_VIEWER_CHECK", "viewer env name")
-            test.eq(requirement.data.default, "false", "viewer requirement default is the string false")
-            equal(requirement.data.targets, { { entry = "wippy.session.env:details_viewer_check", path = ".default" } })
-            test.not_nil(tools.data.storage, "tool env storage is configured")
-            test.eq(variable.data.storage, tools.data.storage, "viewer and tool details share env storage")
+            local storage = assert(registry.get("wippy.session:env_storage"), "env storage requirement is registered")
+            for name, default in pairs({ session_show_tool_details = "none", session_show_thinking = "none",
+                session_thinking_stream = "live", details_viewer_check = "false" }) do
+                local id = "wippy.session:" .. name
+                local requirement = assert(registry.get(id), "details requirement is registered")
+                test.eq(requirement.kind, "ns.requirement", name)
+                test.eq(requirement.data.default, default, name .. " default")
+                equal(requirement.data.targets, { { entry = id, path = ".default" } })
+                local variable, err = registry.get("wippy.session.env:" .. name)
+                test.is_nil(variable, name .. " has no env entry")
+                if err then test.is_true(errors.is(err, errors.NOT_FOUND)) end
+                for _, target in ipairs(storage.data.targets) do
+                    test.eq(target.entry == id or target.entry == "wippy.session.env:" .. name, false,
+                        name .. " has no env storage target")
+                end
+            end
+        end)
+
+        it("settings_registry_defaults", function()
+            local warnings, calls = {}, 0
+            consts._details_param = nil
+            consts._details_warn = function(message) warnings[#warnings + 1] = message end
+            for _, case in ipairs({
+                { name = "session_show_tool_details", value = "summary", expected = "summary" },
+                { name = "session_show_thinking", value = "full", expected = "full" },
+                { name = "session_thinking_stream", value = "after_step", expected = "after_step" },
+                { name = "details_viewer_check", value = true, expected = true },
+            }) do
+                local entry = { default = "invalid", data = { default = case.value } }
+                consts._details_registry_get = function(id)
+                    test.eq(id, "wippy.session:" .. case.name)
+                    calls = calls + 1
+                    return entry, nil
+                end
+                for _ = 1, 3 do test.eq(consts[case.name](), case.expected, case.name) end
+                -- A false default is a set value, not a missing entry.
+                if case.name == "details_viewer_check" then
+                    entry.data.default = false
+                    test.eq(consts.details_viewer_check(), false)
+                end
+            end
+            test.eq(calls, 13); test.eq(#warnings, 0)
+        end)
+
+        it("settings_registry_missing", function()
+            local warnings = {}
+            consts._details_param = nil
+            consts._details_warn = function(message) warnings[#warnings + 1] = message end
+            for name, default in pairs({ session_show_tool_details = "none", session_show_thinking = "none",
+                session_thinking_stream = "live", details_viewer_check = false }) do
+                for _, missing in ipairs({ false, true }) do
+                    consts._details_registry_get = function(id)
+                        test.eq(id, "wippy.session:" .. name)
+                        if missing then return nil, errors.new({ kind = errors.NOT_FOUND, message = "missing parameter" }) end
+                        return nil, nil
+                    end
+                    for _ = 1, 3 do test.eq(consts[name](), default, name) end
+                end
+            end
+            test.eq(#warnings, 0)
+        end)
+
+        it("settings_registry_error_warns_once", function()
+            local warnings = {}
+            consts._details_param = nil
+            consts._details_warn = function(message) warnings[#warnings + 1] = message end
+            for name, default in pairs({ session_show_tool_details = "none", session_show_thinking = "none",
+                session_thinking_stream = "live", details_viewer_check = false }) do
+                local before = #warnings
+                local failed = true
+                consts._details_registry_get = function(id)
+                    test.eq(id, "wippy.session:" .. name)
+                    if failed then
+                        -- An error makes even a returned entry unavailable.
+                        return { data = { default = "full" } }, errors.new("registry unavailable")
+                    end
+                    return { data = { default = default } }, nil
+                end
+                for _ = 1, 3 do test.eq(consts[name](), default, name) end
+                test.eq(#warnings, before + 1, name)
+                test.eq(warnings[#warnings], "details parameter unavailable: wippy.session:" .. name .. "; using default")
+                failed = false
+                test.eq(consts[name](), default, name)
+                failed = true
+                test.eq(consts[name](), default, name)
+                test.eq(#warnings, before + 1, name .. " does not warn again after recovery")
+            end
         end)
 
         it("settings_fixture", function()
             local case = fixture("viewer_check_settings")
+            test.eq(case.setup.parameter, consts.PARAM_IDS.DETAILS_VIEWER_CHECK)
             for index, input in ipairs(case.input.cases) do
                 local warnings = {}
                 consts._details_warn = function(message) warnings[#warnings + 1] = message end

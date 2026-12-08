@@ -99,7 +99,7 @@ entries:
       type: test
       suite: session
     source: file://viewer_check_test.lua
-    modules: [json, registry]
+    modules: [json, registry, errors]
     imports:
       test: wippy.test:test
       consts: wippy.session:consts

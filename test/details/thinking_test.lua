@@ -69,13 +69,13 @@ local function define_tests()
         test.before_all(function() wait_for_boot.run() end)
         test.before_each(function()
             saved = { app = policy._app, agent = policy._agent, tool = policy._tool, thinking = policy._thinking,
-                now = stream._now, env = consts._details_env, warn = consts._details_warn }
+                now = stream._now, param = consts._details_param, warn = consts._details_warn }
             policy._app, policy._thinking = function() return "full" end, function() return "full" end
             policy._agent, policy._tool = function() return {} end, function() return {} end
         end)
         test.after_each(function()
             policy._app, policy._agent, policy._tool, policy._thinking = saved.app, saved.agent, saved.tool, saved.thinking
-            stream._now, consts._details_env, consts._details_warn = saved.now, saved.env, saved.warn
+            stream._now, consts._details_param, consts._details_warn = saved.now, saved.param, saved.warn
             fx.cleanup()
         end)
 
@@ -215,13 +215,13 @@ local function define_tests()
             local warnings = {}
             consts._details_warn = function(message) warnings[#warnings + 1] = message end
             local settings = {
-                { id = consts.ENV_IDS.SESSION_SHOW_TOOL_DETAILS, get = consts.session_show_tool_details, default = "none", invalid = "none" },
-                { id = consts.ENV_IDS.SESSION_SHOW_THINKING, get = consts.session_show_thinking, default = "none", invalid = "none" },
-                { id = consts.ENV_IDS.SESSION_THINKING_STREAM, get = consts.session_thinking_stream, default = "live", invalid = "after_step" },
+                { id = consts.PARAM_IDS.SESSION_SHOW_TOOL_DETAILS, get = consts.session_show_tool_details, default = "none", invalid = "none" },
+                { id = consts.PARAM_IDS.SESSION_SHOW_THINKING, get = consts.session_show_thinking, default = "none", invalid = "none" },
+                { id = consts.PARAM_IDS.SESSION_THINKING_STREAM, get = consts.session_thinking_stream, default = "live", invalid = "after_step" },
             }
             for _, setting in ipairs(settings) do
                 local value = nil
-                consts._details_env = function(id) test.eq(id, setting.id); return value end
+                consts._details_param = function(id) test.eq(id, setting.id); return value end
                 test.eq(setting.get(), setting.default)
                 for _, invalid in ipairs({ "", "FULL", " live", "after_step ", 3, {} }) do
                     value = invalid
@@ -369,7 +369,7 @@ local function define_tests()
             policy._thinking = nil
             consts._details_warn = function() end
             for _, app in ipairs(values) do
-                consts._details_env = function() return app.value end
+                consts._details_param = function() return app.value end
                 for _, agent in ipairs(values) do
                     policy._agent = function()
                         return { { id = policy.TRAIT_ID, context = { thinking = agent.value } } }

@@ -33,18 +33,22 @@ their empty rows.
 
 ## 1. Settings
 
-Set these once on the Session dependency. The Host reads them from
+Set these package parameters once on the Session dependency. Use `parameters:`
+on the app's `ns.dependency`, or pass
+`-o wippy.session:<name>:default=<value>` on the command line.
+Session reads each parameter's `data.default` from the registry, like the facade
+parameters. The settings have no environment variable. The Host reads them from
 `GET /api/v1/sessions/capabilities` (also called `/sessions/capabilities`).
 There is no corresponding facade setting.
 
-| Requirement name | Environment variable | Values | Default | Phase |
-| --- | --- | --- | --- | --- |
-| `session_show_tool_details` | `SESSION_SHOW_TOOL_DETAILS` | `none`, `summary`, `full` | `none` | P1 |
-| `session_show_thinking` | `SESSION_SHOW_THINKING` | `none`, `summary`, `full` | `none` | P2 |
-| `session_thinking_stream` | `SESSION_THINKING_STREAM` | `live`, `after_step` | `live` | P2 |
-| `details_viewer_check` | `SESSION_DETAILS_VIEWER_CHECK` | `true`, `false`; invalid: on + WARN | `false` | P3 |
+| Parameter name | Values | Default | Phase |
+| --- | --- | --- | --- |
+| `session_show_tool_details` | `none`, `summary`, `full` | `none` | P1 |
+| `session_show_thinking` | `none`, `summary`, `full` | `none` | P2 |
+| `session_thinking_stream` | `live`, `after_step` | `live` | P2 |
+| `details_viewer_check` | `true`, `false`; invalid: on + WARN | `false` | P3 |
 
-For either visibility switch, boolean `true` and the environment string
+For either visibility switch, boolean `true` and the string
 `"true"` read as `full`. Boolean `false` and `"false"` read as `none`.
 An absent visibility value uses `none` without a warning. An empty or invalid
 visibility value uses `none` and logs one WARN for that setting when parsed.
@@ -52,14 +56,10 @@ Values are case sensitive; do not trim or lowercase them. Unset tool visibility
 means `none` for arguments, result, error and timing, including decided
 approval rows. Pending approval previews have the exception in section 6.
 
-Follow the existing `tool_approval_enforcement` registration pattern.
-For each row of the table, declare `wippy.session.env:<name>` as an
-`env.variable`, set `variable` to the environment variable above, and
-set `meta.private: true`. Declare `wippy.session:<name>` as an
-`ns.requirement`, with its quoted default and a target
-`{entry: wippy.session.env:<name>, path: ".default"}`.
-Add `{entry: wippy.session.env:<name>, path: ".storage"}` to the existing
-`env_storage` requirement's targets. For example, the P1 requirement is:
+For each row of the table, declare `wippy.session:<name>` as an
+`ns.requirement`, with its quoted default and a target that points to its own
+entry's `.default`. The parameters have no `env.variable` entry or `env_storage`
+target. For example, the P1 requirement is:
 
 ```yaml
 - name: session_show_tool_details
@@ -67,12 +67,15 @@ Add `{entry: wippy.session.env:<name>, path: ".storage"}` to the existing
   meta:
     description: "Tool detail visibility: none, summary or full"
   targets:
-    - entry: wippy.session.env:session_show_tool_details
+    - entry: wippy.session:session_show_tool_details
       path: ".default"
   default: "none"
 ```
 
-The registration instructions define the required setup, not its implementation status.
+A missing registry entry reads as an unset parameter without a warning.
+Other registry errors read as unset and log one WARN per setting, even across
+repeated reads.
+
 An absent stream mode uses `live` without a warning. An empty or invalid stream
 mode, including a boolean, uses `after_step` and logs one WARN for that setting
 when parsed. Do not log again for each chunk or row.

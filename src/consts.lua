@@ -1,4 +1,6 @@
 local env = require("env")
+local registry = require("registry")
+local errors = require("errors")
 local time = require("time")
 
 type SessionConfig = {
@@ -35,11 +37,15 @@ local consts = {
         ON_SESSION_END_FUNC_ID = "wippy.session.env:on_session_end_func_id",
         UI_ACTION_TTL_SECONDS = "wippy.session.env:ui_action_ttl_seconds",
         TOOL_APPROVAL_ENFORCEMENT = "wippy.session.env:tool_approval_enforcement",
-        SESSION_SHOW_TOOL_DETAILS = "wippy.session.env:session_show_tool_details",
-        SESSION_SHOW_THINKING = "wippy.session.env:session_show_thinking",
-        DETAILS_VIEWER_CHECK = "wippy.session.env:details_viewer_check",
-        SESSION_THINKING_STREAM = "wippy.session.env:session_thinking_stream",
         ENCRYPTION_KEY = "ENCRYPTION_KEY"
+    },
+
+    -- Package parameter IDs
+    PARAM_IDS = {
+        SESSION_SHOW_TOOL_DETAILS = "wippy.session:session_show_tool_details",
+        SESSION_SHOW_THINKING = "wippy.session:session_show_thinking",
+        DETAILS_VIEWER_CHECK = "wippy.session:details_viewer_check",
+        SESSION_THINKING_STREAM = "wippy.session:session_thinking_stream",
     },
 
     -- Context Keys
@@ -369,7 +375,7 @@ local consts = {
         " Tool call will be executed in a blocking mode and you will receive the result. Each delegation is isolated and does not have access to your current context. Ensure you pass all necessary context and information in your delegation message to the target agent."
     },
 
-    -- Defaults for environment variables
+    -- Defaults for environment variables and package parameters
     DEFAULTS = {
         MAX_TURN_ITERATIONS = 1000,
         MAX_REPEATED_TOOL_CALLS = 50,
@@ -389,7 +395,8 @@ local consts = {
 -- gate off for every session, a documented security downgrade for rollback.
 -- Any other value, including a missing or misspelt one, reads as "enforce",
 -- so a typo never turns enforcement off.
-consts._details_env = nil :: any
+consts._details_param = nil :: any
+consts._details_registry_get = nil :: any
 consts._details_warn = nil :: any
 local function details_warn(message: string)
     if consts._details_warn then consts._details_warn(message)
@@ -426,10 +433,24 @@ function consts.normalize_thinking_stream(value: any): string
     return "after_step"
 end
 
+local registry_warnings: {[string]: boolean} = {}
+local function parameter(id: string): any
+    local entry, err = (consts._details_registry_get or registry.get)(id)
+    if err then
+        if not errors.is(err, errors.NOT_FOUND) and not registry_warnings[id] then
+            registry_warnings[id] = true
+            details_warn("details parameter unavailable: " .. id .. "; using default")
+        end
+        return nil
+    end
+    if entry and entry.data then return entry.data.default end
+    return nil
+end
+
 -- Parse each setting once per value, rather than warning on each row/chunk.
 local parsed_details: any = {}
 local function setting(id: string, normalize: any): any
-    local value = (consts._details_env or env.get)(id)
+    local value = (consts._details_param or parameter)(id)
     local saved = parsed_details[id]
     if not saved or saved.value ~= value then
         saved = { value = value, level = normalize(value) }
@@ -439,19 +460,19 @@ local function setting(id: string, normalize: any): any
 end
 
 function consts.session_show_tool_details(_ctx: any?, _tool_id: any?): string
-    return setting(consts.ENV_IDS.SESSION_SHOW_TOOL_DETAILS, consts.normalize_tool_details)
+    return setting(consts.PARAM_IDS.SESSION_SHOW_TOOL_DETAILS, consts.normalize_tool_details)
 end
 
 function consts.session_show_thinking(): string
-    return setting(consts.ENV_IDS.SESSION_SHOW_THINKING, consts.normalize_thinking)
+    return setting(consts.PARAM_IDS.SESSION_SHOW_THINKING, consts.normalize_thinking)
 end
 
 function consts.details_viewer_check(): boolean
-    return setting(consts.ENV_IDS.DETAILS_VIEWER_CHECK, consts.normalize_viewer_check)
+    return setting(consts.PARAM_IDS.DETAILS_VIEWER_CHECK, consts.normalize_viewer_check)
 end
 
 function consts.session_thinking_stream(): string
-    return setting(consts.ENV_IDS.SESSION_THINKING_STREAM, consts.normalize_thinking_stream)
+    return setting(consts.PARAM_IDS.SESSION_THINKING_STREAM, consts.normalize_thinking_stream)
 end
 
 function consts.tool_approval_enforcement(): string
