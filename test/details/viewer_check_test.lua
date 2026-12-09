@@ -210,21 +210,47 @@ local function define_tests()
             test.eq(#warnings, 0)
         end)
 
-        it("settings_registry_table_warns_once", function()
+        it("settings_registry_tables_and_nan_warn_once", function()
             local warnings = {}
             consts._details_param = nil
             consts._details_warn = function(message) warnings[#warnings + 1] = message end
             for name, invalid in pairs({ session_show_tool_details = "none", session_show_thinking = "none",
                 session_thinking_stream = "after_step", details_viewer_check = true }) do
-                local before = #warnings
-                -- registry.get returns a new table on each call.
+                local value = function(): any return nil end
                 consts._details_registry_get = function(id)
                     test.eq(id, "wippy.session:" .. name)
-                    return { data = { default = { "full" } } }, nil
+                    return { data = { default = value() } }, nil
                 end
+                -- Start from an absent value, whatever an earlier test left in the cache.
+                consts[name]()
+                local before = #warnings
+                -- registry.get returns a new table on each call.
+                value = function(): any return { "full" } end
                 for _ = 1, 3 do test.eq(consts[name](), invalid, name) end
                 test.eq(#warnings, before + 1, name .. " warns once for a table value")
+                -- No string value shares the key of the tables.
+                value = function(): any return "<table>" end
+                test.eq(consts[name](), invalid, name)
+                test.eq(#warnings, before + 2, name .. " warns for a new invalid value")
+                -- NaN is not equal to itself.
+                value = function(): any return 0 / 0 end
+                for _ = 1, 3 do test.eq(consts[name](), invalid, name) end
+                test.eq(#warnings, before + 3, name .. " warns once for NaN")
             end
+        end)
+
+        it("settings_registry_yaml_null", function()
+            local warnings = {}
+            consts._details_param = nil
+            consts._details_warn = function(message) warnings[#warnings + 1] = message end
+            local entry = assert(registry.get("app.details:null_parameter"))
+            test.eq((entry.data or {}).default, nil)
+            consts._details_registry_get = function(id)
+                test.eq(id, consts.PARAM_IDS.DETAILS_VIEWER_CHECK)
+                return registry.get("app.details:null_parameter")
+            end
+            for _ = 1, 3 do test.eq(consts.details_viewer_check(), false) end
+            test.eq(#warnings, 0)
         end)
 
         it("settings_registry_error_warns_once", function()

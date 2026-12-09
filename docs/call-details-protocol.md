@@ -84,7 +84,10 @@ An absent `details_viewer_check` uses `false` without a warning. Boolean
 `true` and string `"true"` enable it; boolean `false` and string `"false"`
 disable it. Values are case sensitive. Do not trim or lowercase them.
 A null value is the same as an absent one, because the registry gives no
-value for a YAML null. Every other set value, including an empty string,
+value for a YAML null. The command-line override
+`-o wippy.session:details_viewer_check:default=null` gives the string
+`"null"`, which is an invalid value. Every other set value, including an
+empty string,
 enables the check and logs one WARN for that setting when parsed. The
 invalid value fails closed. Do not log again for each request, part, chunk
 or row.
