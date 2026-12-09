@@ -866,7 +866,7 @@ local function define_tests()
             test.eq(sends[2].payload.status, "confirmed")
         end)
 
-        it("validates a prepared visual before returning it to the tool worker", function()
+        local function check_prepared_delivery(delivery, rejected)
             local validated_file, validated_actor, validated_session
             local broker, sends = harness(nil, {
                 validate_prepared_file = function(prepared_file, actor_id, session_id)
@@ -896,10 +896,19 @@ local function define_tests()
                     byte_size = 128,
                     sha256 = "sha256:" .. string.rep("b", 64),
                     scope = "target",
+                    delivery = delivery,
                 },
             }
 
-            test.is_true(broker:result("user-hub-pid", "conn-1", "s1", result))
+            local accepted, err = broker:result("user-hub-pid", "conn-1", "s1", result)
+            if rejected then
+                test.is_false(accepted)
+                test.eq(err, "prepared file is required for terminal status")
+                test.is_nil(validated_file)
+                test.eq(#sends, 1)
+                return
+            end
+            test.is_true(accepted)
             test.eq(validated_file.uuid, "file-1")
             test.eq(validated_actor, "user-1")
             test.eq(validated_session, "s1")
@@ -908,7 +917,33 @@ local function define_tests()
             test.eq(sends[2].topic, reply_topic("call-visual"))
             test.eq(sends[2].payload.status, "prepared")
             test.eq(sends[2].payload.prepared_file.sha256, result.prepared_file.sha256)
+            test.eq(sends[2].payload.prepared_file.delivery, delivery)
+        end
+
+        it("keeps tool result delivery after visual validation", function()
+            check_prepared_delivery("tool_result")
         end)
+
+        it("keeps composer delivery after visual validation", function()
+            check_prepared_delivery("composer")
+        end)
+
+        it("accepts a prepared visual without delivery", function()
+            check_prepared_delivery(nil)
+        end)
+
+        for _, case in ipairs({
+            { name = "unsupported string", value = "unsupported" },
+            { name = "empty string", value = "" },
+            { name = "boolean", value = true },
+            { name = "number", value = 1 },
+            { name = "table", value = {} },
+            { name = "mixed case", value = "Tool_Result" },
+        }) do
+            it("rejects prepared visual delivery with " .. case.name, function()
+                check_prepared_delivery(case.value, true)
+            end)
+        end
 
         it("returns one terminal error when prepared visual integrity validation fails", function()
             local broker, sends = harness(nil, {
