@@ -15,7 +15,7 @@
 
 ### Features
 
-* Add the package parameter `details_viewer_check`, disabled by default. Invalid set values enable the check and log one warning when parsed. Checked REST reads can only lower detail levels. Live events carry descriptors without detail content, and each history read writes a content-free `session.details.audit` record.
+* Add the package parameter `details_viewer_check`, disabled by default. Invalid set values enable the check and log one warning when parsed. A null value counts as absent. Checked REST reads can only lower detail levels. Live events carry descriptors without detail content, and each history read writes a content-free `session.details.audit` record.
 * Enable the viewer check only with the Web Host release that loads checked details. Web Host 1.0.74 and older have no checked loader, so permitted live tool content appears unavailable until a history read when the check is on.
 * Add the package parameter `session_show_thinking`, with `none`, `summary` and `full` levels. Its default is `none`, which sends no thinking stream chunks.
 * Add the package parameter `session_thinking_stream`, with `live` and `after_step` modes. Its default is `live`. Live text requires full app and step permission; after_step sends markers and delivers masked text through history.

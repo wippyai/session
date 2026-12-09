@@ -447,12 +447,15 @@ local function parameter(id: string): any
 end
 
 -- Parse each setting once per value, rather than warning on each row/chunk.
+-- registry.get returns a new table on each call, and every table is invalid,
+-- so all tables share one key.
 local parsed_details: any = {}
 local function setting(id: string, normalize: any): any
     local value = (consts._details_param or parameter)(id)
+    local key = type(value) == "table" and "<table>" or value
     local saved = parsed_details[id]
-    if not saved or saved.value ~= value then
-        saved = { value = value, level = normalize(value) }
+    if not saved or saved.key ~= key then
+        saved = { key = key, level = normalize(value) }
         parsed_details[id] = saved
     end
     return saved.level

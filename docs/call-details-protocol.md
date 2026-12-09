@@ -83,9 +83,11 @@ when parsed. Do not log again for each chunk or row.
 An absent `details_viewer_check` uses `false` without a warning. Boolean
 `true` and string `"true"` enable it; boolean `false` and string `"false"`
 disable it. Values are case sensitive. Do not trim or lowercase them.
-Every other set value, including an empty string or null, enables the check
-and logs one WARN for that setting when parsed. The invalid value fails
-closed. Do not log again for each request, part, chunk or row.
+A null value is the same as an absent one, because the registry gives no
+value for a YAML null. Every other set value, including an empty string,
+enables the check and logs one WARN for that setting when parsed. The
+invalid value fails closed. Do not log again for each request, part, chunk
+or row.
 
 ## 2. Parts, levels and availability
 

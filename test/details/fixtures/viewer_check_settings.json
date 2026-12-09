@@ -169,8 +169,8 @@
       },
       {
         "name": "explicit null",
-        "details_viewer_check": true,
-        "warn_count": 1
+        "details_viewer_check": false,
+        "warn_count": 0
       },
       {
         "name": "object",

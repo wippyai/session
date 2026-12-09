@@ -196,16 +196,35 @@ local function define_tests()
             consts._details_warn = function(message) warnings[#warnings + 1] = message end
             for name, default in pairs({ session_show_tool_details = "none", session_show_thinking = "none",
                 session_thinking_stream = "live", details_viewer_check = false }) do
-                for _, missing in ipairs({ false, true }) do
+                for _, missing in ipairs({ "not_found", "no_entry", "null_default" }) do
                     consts._details_registry_get = function(id)
                         test.eq(id, "wippy.session:" .. name)
-                        if missing then return nil, errors.new({ kind = errors.NOT_FOUND, message = "missing parameter" }) end
+                        if missing == "not_found" then return nil, errors.new({ kind = errors.NOT_FOUND, message = "missing parameter" }) end
+                        -- A YAML `default: null` reaches Lua as an entry with no default.
+                        if missing == "null_default" then return { data = {} }, nil end
                         return nil, nil
                     end
                     for _ = 1, 3 do test.eq(consts[name](), default, name) end
                 end
             end
             test.eq(#warnings, 0)
+        end)
+
+        it("settings_registry_table_warns_once", function()
+            local warnings = {}
+            consts._details_param = nil
+            consts._details_warn = function(message) warnings[#warnings + 1] = message end
+            for name, invalid in pairs({ session_show_tool_details = "none", session_show_thinking = "none",
+                session_thinking_stream = "after_step", details_viewer_check = true }) do
+                local before = #warnings
+                -- registry.get returns a new table on each call.
+                consts._details_registry_get = function(id)
+                    test.eq(id, "wippy.session:" .. name)
+                    return { data = { default = { "full" } } }, nil
+                end
+                for _ = 1, 3 do test.eq(consts[name](), invalid, name) end
+                test.eq(#warnings, before + 1, name .. " warns once for a table value")
+            end
         end)
 
         it("settings_registry_error_warns_once", function()
@@ -242,9 +261,12 @@ local function define_tests()
                 local warnings = {}
                 consts._details_warn = function(message) warnings[#warnings + 1] = message end
                 setting(nil); test.eq(consts.details_viewer_check(), false)
-                setting(input.present and input.value or nil)
+                -- The registry gives nil for a YAML null.
+                local value = input.value
+                if value == NULL then value = nil end
+                setting(input.present and value or nil)
                 -- Preserve boolean false, which is a set value too.
-                if input.present then setting(input.value) end
+                if input.present then setting(value) end
                 for _ = 1, case.setup.reads_after_parse do
                     test.eq(consts.details_viewer_check(), case.expected.cases[index].details_viewer_check, input.name)
                 end
