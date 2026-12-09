@@ -2022,7 +2022,6 @@ function message_handlers.agent_step(ctx, op)
                 thinking_kind = thinking_capture.thinking_kind,
                 reasoning = thinking_capture.reasoning,
                 response_id = response_id,
-                details = thinking_stamp,
                 generation_checkpoint_id = ctx.reader:get_context(consts.CONTEXT_KEYS.CURRENT_CHECKPOINT_ID) or "",
                 memory_recall_error = memory_recall_error
             }, {}, step_notes)
@@ -2084,7 +2083,6 @@ function message_handlers.agent_step(ctx, op)
                 thinking_kind = thinking_capture.thinking_kind,
                 reasoning = thinking_capture.reasoning,
                 response_id = response_id,
-                details = thinking_stamp,
                 generation_checkpoint_id = ctx.reader:get_context(consts.CONTEXT_KEYS.CURRENT_CHECKPOINT_ID) or "",
                 memory_recall_error = memory_recall_error
             }, {}, step_notes, { truncation_notice })

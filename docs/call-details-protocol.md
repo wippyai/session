@@ -710,8 +710,10 @@ client connection, and the invalidation goes through the session relay; a
 send on one path can overtake a send on the other. So a finish marker that
 closes the step at its end is sent through the relay, the same path as the
 invalidation and the turn end that follow it. On provider failure or a caught
-step exception, close it with `outcome: error` before the sanitized model
-error/turn termination. A client can receive `started` after its relayed finish
+step exception, close it with `outcome: error` through the relay, before the
+relayed `message_error` and the turn end. The sanitized error chunk of the
+stream goes straight to the client, so it can arrive before or after that
+finish. A client can receive `started` after its relayed finish
 or after the invalidation of its response and must accept either order.
 Remember closed responses by `response_id`. Ignore a late `started` for an
 invalidated response. Apply a remembered finish to a late `started` with the
