@@ -67,6 +67,7 @@ entries:
     imports:
       limited_log: wippy.session.approval:limited_log
       details_masks: wippy.session.details:masks
+      details_thinking: wippy.session.details:thinking
       upstream: wippy.session.process:upstream
       details_policy: wippy.session.details:policy
       checkpoint_repo: wippy.session.persist:checkpoint_repo

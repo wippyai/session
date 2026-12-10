@@ -24,6 +24,10 @@ local message_handlers = require("message_handlers")
 local control_handlers = require("control_handlers")
 local limited_log = require("limited_log")
 local approval_repo = require("approval_repo")
+local checkpoint = require("checkpoint")
+local title = require("title")
+local session = require("session")
+local llm = require("llm")
 
 local wait_for_boot = require("wait_for_boot")
 
@@ -92,7 +96,7 @@ local function stored(name: string, expected: any): (any, any)
         prefix_fingerprint = "INTERNAL", checkpoint_summary = "INTERNAL", unknown_future_internal = "INTERNAL",
     }
     local config = { details_revision = 4, call_details = {} }
-    for _, part in ipairs(policy.PARTS) do config.call_details[part] = expected.details[part].level end
+    for _, part in ipairs(policy.TOOL_PARTS) do config.call_details[part] = expected.details[part].level end
     if name:find("not_approved") or name == "call_pending_approval_none" then
         meta.function_name, meta.registry_id = "delete_invoice", "app.tools:delete_invoice"
         meta.approval = masks.copy(expected.metadata.approval)
@@ -145,14 +149,214 @@ local function define_tests()
         test.before_all(function() wait_for_boot.run() end)
         test.before_each(function()
             original.app, original.agent, original.tool = policy._app, policy._agent, policy._tool
+            original.open, original.generate, original.resolve = session.open, llm.generate, llm.resolve_model
+            original.details_param = consts._details_param
             policy._app = function() return "full" end
             policy._agent = function() return {} end
             policy._tool = tool
         end)
         test.after_each(function()
             policy._app, policy._agent, policy._tool = original.app, original.agent, original.tool
+            session.open, llm.generate, llm.resolve_model = original.open, original.generate, original.resolve
+            consts._details_param = original.details_param
             timing._now = nil
             fx.cleanup()
+        end)
+
+        it("C9-05 unstamped stored values stay restricted with every tool part at none", function()
+            local row, config = stored("call_legacy_no_stamp", fixture("call_legacy_no_stamp"))
+            local rows = projection.rows({ row }, config)
+            test.eq(#rows, 1)
+            for _, part in ipairs(policy.TOOL_PARTS) do
+                local detail = rows[1].details[part]
+                test.eq(detail.level, "none", part)
+                test.eq(detail.summary, NULL, part)
+                test.eq(detail.preview, NULL, part)
+                test.eq(detail.has_full, false, part)
+                equal(detail.masked_paths, {})
+            end
+            test.eq(rows[1].details.result.availability, "restricted")
+            test.eq(rows[1].details.arguments.availability, "restricted")
+            test.eq(rows[1].details.timing.availability, "restricted")
+            test.eq(rows[1].details.error.availability, "not_captured")
+            test.eq(rows[1].data, NULL)
+            test.eq(rows[1].metadata.result, NULL)
+            test.is_nil(row.metadata.details, "reading does not migrate storage")
+        end)
+
+        it("C9-05 an unstamped row without a stored result stays not_captured", function()
+            local row, config = stored("call_legacy_no_stamp", fixture("call_legacy_no_stamp"))
+            row.metadata.result = nil
+            local rows = projection.rows({ row }, config)
+            test.eq(#rows, 1)
+            test.eq(rows[1].details.result.level, "none")
+            test.eq(rows[1].details.result.availability, "not_captured")
+            test.eq(rows[1].metadata.result, NULL)
+        end)
+
+        it("C9-05 unstamped arguments distinguish stored undecodable and absent capture", function()
+            local captured, config = stored("call_legacy_no_stamp", fixture("call_legacy_no_stamp"))
+            local undecodable, absent = masks.copy(captured), masks.copy(captured)
+            undecodable.data, absent.data = "{invalid json", nil
+            local rows = projection.rows({ captured, undecodable, absent }, config)
+            test.eq(#rows, 3)
+            for index, availability in ipairs({ "restricted", "not_captured", "not_captured" }) do
+                test.eq(rows[index].details.arguments.level, "none")
+                test.eq(rows[index].details.arguments.availability, availability)
+                test.eq(rows[index].data, NULL)
+            end
+        end)
+
+        it("C9-05 a trusted migration stamp uses stored identities and the lower saved or current levels", function()
+            local row = stored("call_legacy_no_stamp", fixture("call_legacy_no_stamp"))
+            local migration_config = { agent_id = "unused-current-agent", call_details = {
+                arguments = "summary", result = "full", error = "none", timing = "full" } }
+            policy._agent = function(_, agent_id)
+                test.eq(agent_id, row.metadata.agent_id)
+                return {}
+            end
+            policy._tool = function(registry_id)
+                test.eq(registry_id, row.metadata.registry_id)
+                return tool()
+            end
+            -- Trusted app migration: save policy.stamp using the legacy row's identities.
+            row.metadata.details = policy.stamp(migration_config, row.metadata.agent_id,
+                row.metadata.registry_id, assert(json.decode(row.data)))
+            local stamp = masks.copy(row.metadata.details)
+            test.eq(policy.valid_stamp(stamp), true)
+            test.eq(stamp.v, 1)
+            test.eq(stamp.policy_revision, 1)
+            equal(stamp.masks, { arguments = { "/api_key" }, result = { "/access_token" } })
+            for part, level in pairs(migration_config.call_details) do test.eq(stamp[part], level, part) end
+            local migrated = projection.rows({ row }, migration_config)
+            test.eq(#migrated, 1)
+            for _, part in ipairs(policy.TOOL_PARTS) do test.eq(migrated[1].details[part].level, stamp[part], part) end
+            test.eq(migrated[1].details.result.availability, "available")
+            test.eq(migrated[1].metadata.result.access_token, masks.HIDDEN)
+            local missing = masks.copy(row)
+            missing.data, missing.metadata.result, missing.metadata.duration_ms = nil, nil, nil
+            local current = { agent_id = "unused-current-agent", call_details = {
+                arguments = "full", result = "summary", error = "full", timing = "none" } }
+            local rows = projection.rows({ row, missing }, current)
+            test.eq(#rows, 2)
+            for _, projected in ipairs(rows) do
+                for part, level in pairs({ arguments = "summary", result = "summary", error = "none", timing = "none" }) do
+                    test.eq(projected.details[part].level, level, part)
+                end
+            end
+            test.eq(rows[1].details.arguments.availability, "available")
+            test.eq(rows[1].details.result.availability, "available")
+            test.eq(rows[1].details.timing.availability, "restricted")
+            test.eq(rows[1].details.error.availability, "not_captured")
+            for _, part in ipairs(policy.TOOL_PARTS) do
+                test.eq(rows[2].details[part].availability, "not_captured", part)
+            end
+            equal(row.metadata.details, stamp)
+            test.is_nil((json.encode(rows):find("SECRET", 1, true)))
+        end)
+
+        it("T10-13 checkpoint input and summary retain private and hidden public call values", function()
+            local public, config = stored("call_success_none", fixture("call_success_none"))
+            public.data, public.metadata.result = '{"query":"HIDDEN-PUBLIC-ARGUMENT"}', "HIDDEN-PUBLIC-RESULT"
+            local private = masks.copy(public)
+            private.type, private.message_id = "private_function", "private-call"
+            private.data, private.metadata.result = '{"query":"PRIVATE-ARGUMENT"}', "PRIVATE-RESULT"
+            local rows = { private, public }
+            local visible = projection.rows(rows, config)
+            test.eq(#visible, 1)
+            test.eq(visible[1].details.result.level, "none")
+            test.eq(visible[1].details.result.availability, "restricted")
+            local query, contexts = {}, {}
+            function query:all() return rows, nil end
+            function contexts:type(_kind) return self end
+            function contexts:all() return {}, nil end
+            session.open = function()
+                return { messages = function() return query end, contexts = function() return contexts end }
+            end
+            llm.resolve_model = function() return { max_tokens = 200000 }, nil end
+            local summary = "Private call PRIVATE-ARGUMENT returned PRIVATE-RESULT; public call HIDDEN-PUBLIC-ARGUMENT returned HIDDEN-PUBLIC-RESULT."
+            local captured, calls = "", 0
+            llm.generate = function(builder)
+                calls = calls + 1
+                local parts = {}
+                for _, message in ipairs(builder:get_messages()) do
+                    for _, part in ipairs(message.content or {}) do parts[#parts + 1] = part.text or "" end
+                end
+                captured = table.concat(parts, "\n")
+                return { result = summary, finish_reason = "stop" }, nil
+            end
+            local result, err = checkpoint.handle({ session_id = public.session_id })
+            test.is_nil(err)
+            test.eq(result.summary, summary)
+            test.eq(calls, 1)
+            for _, value in ipairs({ "PRIVATE-ARGUMENT", "PRIVATE-RESULT", "HIDDEN-PUBLIC-ARGUMENT", "HIDDEN-PUBLIC-RESULT" }) do
+                test.contains(captured, value)
+                test.contains(result.summary, value)
+            end
+            test.eq(public.metadata.result, "HIDDEN-PUBLIC-RESULT", "storage remains internal and unfiltered")
+        end)
+
+        it("T10-13 title model input keeps checkpoint values unchanged at tool details none and full", function()
+            policy._app = nil -- Exercise the app setting through consts rather than the suite's policy override.
+            local rows = { { type = "user", data = "Plan the release.", metadata = {} },
+                { type = "assistant", data = "Release planned.", metadata = {} } }
+            local summary = "Private call PRIVATE-ARGUMENT returned PRIVATE-RESULT; public call HIDDEN-PUBLIC-ARGUMENT returned HIDDEN-PUBLIC-RESULT."
+            local query, contexts = {}, {}
+            function query:from_checkpoint() return self end
+            function query:all() return rows, nil end
+            function contexts:type(_kind) return self end
+            function contexts:all() return { { text = summary, time = "2026-12-07" } }, nil end
+            session.open = function()
+                return { messages = function() return query end, contexts = function() return contexts end }
+            end
+            local sent = {}
+            llm.generate = function(builder)
+                sent[#sent + 1] = masks.copy(builder:get_messages())
+                return { result = "Release planning" }, nil
+            end
+            for _, level in ipairs({ "none", "full" }) do
+                consts._details_param = function(id)
+                    if id == consts.PARAM_IDS.SESSION_SHOW_TOOL_DETAILS then return level end
+                    if original.details_param then return original.details_param(id) end
+                    return nil
+                end
+                test.eq(consts.session_show_tool_details(), level)
+                local result, err = title.handle({ session_id = "session-title" })
+                test.is_nil(err)
+                test.eq(result.title, "Release planning")
+            end
+            test.eq(#sent, 2)
+            equal(sent[1], sent[2])
+            local encoded = json.encode(sent[1])
+            test.contains(encoded, summary)
+            test.contains(encoded, "User: Plan the release.")
+            test.contains(encoded, "Assistant: Release planned.")
+        end)
+
+        it("T10-13 live call events and stream chunks exclude checkpoint summaries at none and full", function()
+            for _, level in ipairs({ "none", "full" }) do
+                policy._app = function() return level end
+                local row, config = stored("call_success_full_masked", fixture("call_success_full_masked"))
+                row.metadata.checkpoint_summary = "SECRET-CHECKPOINT"
+                row.checkpoint_summary = "SECRET-CHECKPOINT"
+                for _, kind in ipairs({ "function_call", "function_success", "function_error", "tool_approval" }) do
+                    local event = projection.event(kind, row, config)
+                    test.not_nil(event, kind)
+                    test.eq(event.details.result.level, level, kind)
+                    test.is_nil(event.checkpoint_summary, kind)
+                    local encoded = json.encode(event)
+                    test.is_nil((encoded:find("checkpoint_summary", 1, true)), kind)
+                    test.is_nil((encoded:find("SECRET-CHECKPOINT", 1, true)), kind)
+                end
+                for _, kind in ipairs({ "chunk", "done", "error" }) do
+                    local event = stream.project({ type = kind, content = "Visible answer", error = "Failure",
+                        checkpoint_summary = "SECRET-CHECKPOINT", metadata = { checkpoint_summary = "SECRET-CHECKPOINT" } })
+                    test.not_nil(event, kind)
+                    local encoded = json.encode(event)
+                    test.is_nil((encoded:find("checkpoint_summary", 1, true)), kind)
+                    test.is_nil((encoded:find("SECRET-CHECKPOINT", 1, true)), kind)
+                end
+            end
         end)
 
         it("starts an approval-only response before its card and denial without running the tool", function()
@@ -649,7 +853,9 @@ local function define_tests()
             test.eq(result.completed, true)
             test.eq(#ctx.config.active_traits, 0)
             local stamp = policy.stamp(ctx.config, ctx.config.agent_id, "tool", {})
-            for _, part in ipairs(policy.PARTS) do test.eq(stamp[part], "none", part) end
+            -- A tool stamp has no thinking part; thinking has its own assistant stamp.
+            for _, part in ipairs(policy.TOOL_PARTS) do test.eq(stamp[part], "none", part) end
+            test.is_nil(stamp.thinking)
         end)
 
         it("allows active traits only to lower the registry ceiling", function()
@@ -825,7 +1031,7 @@ local function define_tests()
         it("shares privacy and peer lookups across three HTTP history pages and pending inputs", function()
             local saved_http, saved_repo, saved_sessions = session_messages._http, session_messages._message_repo, session_messages._session_repo
             local saved_get, saved_schema = tool_meta._registry_get, tool_meta._schema
-            local pages, reads = 0, {}
+            local pages, scans, reads = 0, 0, {}
             local response: any = nil
             local private_id, peer_id = "app.details:private-peer-generated", "app.details:archive_invoice"
             local function call(id, index, kind, private)
@@ -855,23 +1061,28 @@ local function define_tests()
                 }
                 session_messages._session_repo = { get = function() return { user_id = security.actor():id(), config = {} } end }
                 session_messages._message_repo = {
-                    list_by_session = function(_, _, cursor)
-                        pages = pages + 1
-                        test.eq(cursor, pages == 1 and "" or "page-" .. (pages - 1))
-                        local rows = { call(private_id, pages .. "a"), call(private_id, pages .. "b"),
-                            call(private_id, pages .. "c", "private_function"), call(private_id, pages .. "d", "function", true) }
-                        if pages == 3 then
+                    list_by_session = function(_, _, cursor, _, privacy_only)
+                        local index = cursor == "" and 1 or (tonumber(cursor:match("%d+$")) or 0) + 1
+                        if privacy_only then scans = scans + 1
+                        else
+                            pages = pages + 1
+                            test.eq(cursor, pages == 1 and "" or "page-" .. (pages - 1))
+                        end
+                        local rows = { call(private_id, index .. "a"), call(private_id, index .. "b"),
+                            call(private_id, index .. "c", "private_function"), call(private_id, index .. "d", "function", true) }
+                        if index == 3 then
                             rows[#rows + 1] = call("public-tool", "public1")
                             rows[#rows + 1] = call("public-tool", "public2")
                             rows[#rows + 1] = call("delegated-agent", "delegate", "delegation")
                         end
-                        return { messages = rows, has_more = pages < 3, next_cursor = "page-" .. pages }
+                        return { messages = rows, has_more = index < 3, next_cursor = "page-" .. index }
                     end,
                     list_pending_inputs = function() return { call(private_id, "pending"), call("public-tool", "pending-public") } end,
                 }
                 session_messages.handler()
                 test.is_true(response.success)
                 test.eq(pages, 3)
+                test.eq(scans, 0)
                 test.eq(#response.messages, 3)
                 test.eq(#response.pending_inputs, 1)
                 test.eq(reads[private_id], 1, "one privacy lookup across all three pages")
@@ -883,7 +1094,7 @@ local function define_tests()
             if not ok then error(err) end
         end)
 
-        it("bounds invalid-switch and removed-agent history diagnostics and reports suppression counts", function()
+        it("bounds removed-agent history diagnostics and reports suppression counts", function()
             local saved_emit, saved_now = limited_log.emit, limited_log._now
             local lines, now = {}, 1000
             local sink = { warn = function(_, message, fields) lines[#lines + 1] = { message = message, fields = fields } end }
@@ -892,7 +1103,7 @@ local function define_tests()
                 limited_log._now = function() return now end
                 limited_log.emit = function(_, ...) return saved_emit(sink, ...) end
                 policy._agent = nil
-                policy._app = function() return "invalid-switch" end
+                policy._app = function() return "none" end
                 local rows = {}
                 for index = 1, 250 do rows[index] = { message_id = "m" .. index, type = "function", data = "{}",
                     metadata = { agent_id = "app.details:removed-agent", registry_id = "public-tool", result = "PRIVATE-RESULT", status = "success",
@@ -908,12 +1119,12 @@ local function define_tests()
                 -- A full history page still evaluates each projected row;
                 -- verify its repeated diagnostics use the shared limiter.
                 projection.rows(rows, {})
-                test.eq(#lines, 3, "one line each for the unreadable agent, invalid trait and invalid switch")
+                test.eq(#lines, 2, "one line each for the unreadable agent and invalid trait")
                 now = now + 60
                 projection.row(rows[1], {})
-                test.eq(#lines, 6)
+                test.eq(#lines, 4)
                 local reasons = {}
-                for index = 4, 6 do
+                for index = 3, 4 do
                     local fields = lines[index].fields
                     test.eq(fields.agent_id, "app.details:removed-agent")
                     test.eq(fields.tool_id, "public-tool")
@@ -922,7 +1133,6 @@ local function define_tests()
                 end
                 test.is_true(reasons.agent_unreadable)
                 test.is_true(reasons.invalid_trait)
-                test.is_true(reasons.invalid_switch)
             end)
             limited_log.emit, limited_log._now = saved_emit, saved_now
             limited_log.reset()
@@ -1097,6 +1307,20 @@ local function define_tests()
             test.is_true(#built.cut > 0)
         end)
 
+        it("U72-52 cuts data below the depth limit and records its JSON Pointer", function()
+            local deep = { a = { b = { c = { d = { e = { f = { g = "DEPTH_SENTINEL_52" } } } } } } }
+            local built = preview.build(deep)
+            test.eq(#built.cut, 1)
+            test.eq(built.cut[1], "/a/b/c/d/e/f")
+            local kept = built.arguments.a.b.c.d.e
+            test.eq(type(kept.f), "string")
+            test.eq(kept.f:sub(1, 6), "[cut, ")
+            test.is_nil((json.encode(built.arguments):find("DEPTH_SENTINEL_52", 1, true)))
+            local shallow = preview.build({ a = { b = { c = { d = { e = { f = "kept" } } } } } })
+            test.eq(#shallow.cut, 0)
+            test.eq(shallow.arguments.a.b.c.d.e.f, "kept")
+        end)
+
         it("FR-007 filters private calls and marked steps at the history HTTP boundary and disables caching", function()
             local old_http, old_security, old_sessions, old_messages =
                 session_messages._http, session_messages._security, session_messages._session_repo, session_messages._message_repo
@@ -1131,13 +1355,18 @@ local function define_tests()
             test.is_nil(body.messages[1].metadata.details)
         end)
 
-        it("projects capabilities_phase1 and session_read P1 fields", function()
+        it("retains capabilities_phase1 and session_read P1 fields alongside P2", function()
             local expected = fixture("capabilities_phase1").capabilities
             local original_consts = capabilities._consts
-            capabilities._consts = { session_show_tool_details = function() return "full" end }
+            capabilities._consts = { session_show_tool_details = function() return "full" end,
+                session_show_thinking = function() return "none" end, session_thinking_stream = function() return "live" end,
+                details_viewer_check = function() return false end }
             local actual = capabilities.describe()
             capabilities._consts = original_consts
             actual.attention = nil
+            test.eq(actual.details_viewer_check, false)
+            actual.details_viewer_check = nil
+            actual.session_show_thinking, actual.session_thinking_stream, actual.thinking_stream = nil, nil, nil
             equal(actual, expected)
             local session = fixture("session_read").session
             session.details.thinking = nil
@@ -1145,6 +1374,7 @@ local function define_tests()
             session.details, session.details_revision = nil, nil
             session.config = { details_revision = 4, call_details = wanted.details }
             projection.session(session)
+            session.details.thinking = nil
             session.config = nil
             equal(session, wanted)
         end)

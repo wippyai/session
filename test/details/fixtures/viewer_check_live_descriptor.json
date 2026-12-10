@@ -1,0 +1,166 @@
+{
+  "_case": "Viewer checking removes live content, text deltas and duration.",
+  "setup": {
+    "details_viewer_check": true,
+    "session_show_tool_details": "full",
+    "session_show_thinking": "full",
+    "session_thinking_stream": "live"
+  },
+  "input": {
+    "events": [
+      {
+        "type": "function_success",
+        "session_id": "019ad0ab-0000-7000-8000-000000000001",
+        "message_id": "019ad0ab-0000-7000-8000-000000000010",
+        "call_id": "call_invoice_42",
+        "function_name": "lookup_invoice",
+        "details": {
+          "arguments": {
+            "level": "full",
+            "availability": "available",
+            "summary": "\"invoice_id\": \"inv_42\"",
+            "preview": {
+              "value": {
+                "invoice_id": "inv_42"
+              },
+              "cut": [],
+              "numbers": []
+            },
+            "has_full": true,
+            "masked_paths": []
+          },
+          "result": {
+            "level": "full",
+            "availability": "available",
+            "summary": "\"status\": \"paid\"",
+            "preview": {
+              "value": {
+                "status": "paid"
+              },
+              "cut": [],
+              "numbers": []
+            },
+            "has_full": true,
+            "masked_paths": []
+          },
+          "error": {
+            "level": "full",
+            "availability": "not_captured",
+            "summary": null,
+            "preview": null,
+            "has_full": false,
+            "masked_paths": []
+          },
+          "timing": {
+            "level": "full",
+            "availability": "available",
+            "summary": "Ran for 2.1 s",
+            "preview": {
+              "value": 2100,
+              "cut": [],
+              "numbers": []
+            },
+            "has_full": true,
+            "masked_paths": []
+          }
+        },
+        "outcome": null,
+        "duration_ms": 2100,
+        "details_revision": 4
+      },
+      {
+        "type": "thinking",
+        "session_id": "019ad0ab-0000-7000-8000-000000000001",
+        "response_id": "019ad0ab-0000-7000-8000-000000000100",
+        "details_revision": 4,
+        "state": "started"
+      },
+      {
+        "type": "thinking",
+        "session_id": "019ad0ab-0000-7000-8000-000000000001",
+        "response_id": "019ad0ab-0000-7000-8000-000000000100",
+        "details_revision": 4,
+        "content": "Compare the invoice status.",
+        "kind": "summary"
+      },
+      {
+        "type": "thinking",
+        "session_id": "019ad0ab-0000-7000-8000-000000000001",
+        "response_id": "019ad0ab-0000-7000-8000-000000000100",
+        "details_revision": 4,
+        "state": "finished",
+        "duration_ms": 12000,
+        "outcome": "completed"
+      }
+    ]
+  },
+  "expected": {
+    "events": [
+      {
+        "type": "function_success",
+        "session_id": "019ad0ab-0000-7000-8000-000000000001",
+        "message_id": "019ad0ab-0000-7000-8000-000000000010",
+        "call_id": "call_invoice_42",
+        "function_name": "lookup_invoice",
+        "details": {
+          "arguments": {
+            "level": "full",
+            "availability": "available",
+            "summary": null,
+            "preview": null,
+            "has_full": false,
+            "masked_paths": []
+          },
+          "result": {
+            "level": "full",
+            "availability": "available",
+            "summary": null,
+            "preview": null,
+            "has_full": false,
+            "masked_paths": []
+          },
+          "error": {
+            "level": "full",
+            "availability": "not_captured",
+            "summary": null,
+            "preview": null,
+            "has_full": false,
+            "masked_paths": []
+          },
+          "timing": {
+            "level": "full",
+            "availability": "available",
+            "summary": null,
+            "preview": null,
+            "has_full": false,
+            "masked_paths": []
+          }
+        },
+        "outcome": null,
+        "duration_ms": null,
+        "details_revision": 4
+      },
+      {
+        "type": "thinking",
+        "session_id": "019ad0ab-0000-7000-8000-000000000001",
+        "response_id": "019ad0ab-0000-7000-8000-000000000100",
+        "details_revision": 4,
+        "state": "started"
+      },
+      {
+        "type": "thinking",
+        "session_id": "019ad0ab-0000-7000-8000-000000000001",
+        "response_id": "019ad0ab-0000-7000-8000-000000000100",
+        "details_revision": 4,
+        "state": "finished",
+        "duration_ms": null,
+        "outcome": "completed"
+      }
+    ],
+    "capabilities": {
+      "details_viewer_check": true,
+      "thinking_stream": false,
+      "session_thinking_stream": "live"
+    }
+  }
+}

@@ -7,11 +7,13 @@ local logger = require("logger"):named("session.details")
 local tool_meta = require("tool_meta")
 local limited_log = require("limited_log")
 
-local policy: any = { PARTS = { "arguments", "result", "error", "timing" }, TRAIT_ID = "wippy.session.traits:call_details" }
+local policy: any = { PARTS = { "arguments", "result", "error", "timing", "thinking" },
+    TOOL_PARTS = { "arguments", "result", "error", "timing" }, TRAIT_ID = "wippy.session.traits:call_details" }
 local rank = { none = 0, summary = 1, full = 2 }
 policy._app = nil :: any
 policy._tool = nil :: any
 policy._agent = nil :: any
+policy._thinking = nil :: any
 
 local function diagnostic(message: string, reason: string, agent_id: any, tool_id: any)
     limited_log.emit(logger, "warn", message, "call_details", reason,
@@ -157,7 +159,8 @@ function policy.resolve(app: any, agent: any, display: any, session: any, tool_i
     if not valid_agent then diagnostic("invalid call details agent trait", "invalid_trait", agent_id, tool_id) end
     local override = valid_agent and type(agent) == "table" and type(agent.tools) == "table" and agent.tools[tool_id] or nil
     for _, part in ipairs(policy.PARTS) do
-        local level = consts.normalize_tool_details(app, { config = { agent_id = agent_id } }, tool_id)
+        local value = type(app) == "table" and app[part] or app
+        local level = policy.level(value)
         if not valid_agent then level = "none" end
         for _, layer in ipairs({ agent == nil and {} or agent, override == nil and {} or override,
             display == nil and {} or display, session == nil and {} or session }) do
@@ -186,8 +189,10 @@ function policy.current(config: any, agent_id: any, tool_id: any, arguments: any
     local entry = policy.tool(tool_id, memo)
     local meta = type(entry.meta) == "table" and entry.meta or {}
     local display = meta.display
-    local app = policy._app and policy._app() or consts.session_show_tool_details(
+    local tool_level = policy._app and policy._app() or consts.session_show_tool_details(
         { config = { agent_id = agent_id } }, tool_id)
+    local app: any = { thinking = policy._thinking and policy._thinking() or consts.session_show_thinking() }
+    for _, part in ipairs(policy.TOOL_PARTS) do app[part] = tool_level end
     local traits = policy.agent(config, agent_id, tool_id)
     local levels = policy.resolve(app, policy.trait(traits), display, config.call_details, tool_id, agent_id)
     -- Runtime trait overlays can lower the registry ceiling, never replace it.
@@ -224,6 +229,7 @@ end
 
 function policy.stamp(config: any, agent_id: any, tool_id: any, arguments: any): any
     local stamp = policy.current(config, agent_id, tool_id, arguments)
+    stamp.thinking = nil
     stamp.v, stamp.policy_revision = 1, 1
     return stamp
 end
@@ -231,14 +237,14 @@ end
 function policy.valid_stamp(stamp: any): boolean
     if type(stamp) ~= "table" or stamp.v ~= 1 or type(stamp.policy_revision) ~= "number"
         or stamp.policy_revision < 1 or stamp.policy_revision % 1 ~= 0 or type(stamp.masks) ~= "table" then return false end
-    for _, part in ipairs(policy.PARTS) do if rank[stamp[part]] == nil then return false end end
+    for _, part in ipairs(policy.TOOL_PARTS) do if rank[stamp[part]] == nil then return false end end
     return masks.valid(stamp.masks.arguments) and masks.valid(stamp.masks.result)
 end
 
 function policy.read(stamp: any, current: any): any
     local out: any = { masks = { arguments = {}, result = {} } }
     local valid = policy.valid_stamp(stamp)
-    for _, part in ipairs(policy.PARTS) do
+    for _, part in ipairs(policy.TOOL_PARTS) do
         out[part] = valid and policy.lowest(stamp[part], current[part]) or "none"
     end
     if valid then
@@ -246,6 +252,21 @@ function policy.read(stamp: any, current: any): any
         out.masks.result = masks.union(stamp.masks.result, current.masks.result)
     end
     return out
+end
+
+function policy.thinking_stamp(config: any, agent_id: any): any
+    -- With the app switch at none no layer can raise thinking, so skip the
+    -- agent lookup and its diagnostics for every step of every session.
+    local app = policy._thinking and policy._thinking() or consts.session_show_thinking()
+    if policy.level(app) == "none" then return { v = 1, thinking = "none", policy_revision = 1 } end
+    return { v = 1, thinking = policy.current(config, agent_id, nil, nil).thinking, policy_revision = 1 }
+end
+
+function policy.read_thinking(stamp: any, current: any): string
+    if type(stamp) ~= "table" or stamp.v ~= 1 or rank[stamp.thinking] == nil
+        or type(stamp.policy_revision) ~= "number" or stamp.policy_revision < 1
+        or stamp.policy_revision % 1 ~= 0 then return "none" end
+    return policy.lowest(stamp.thinking, current)
 end
 
 return policy

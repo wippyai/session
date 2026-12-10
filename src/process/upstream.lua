@@ -262,7 +262,7 @@ function session_upstream:send_message_update(message_id, type, payload)
     if type == "tool_approval" then
         local row, session = self:_projection_inputs(payload and payload.message_id)
         if not row or not session then return nil, "Approval projection unavailable" end
-        local public = details_projection.row(row, session.config)
+        local public = details_projection.live(details_projection.row(row, session.config))
         if not public or not public.metadata.approval then return nil, "Approval projection unavailable" end
         if payload.approval and payload.approval.call_id == nil then public.metadata.approval.call_id = nil end
         payload.approval = public.metadata.approval

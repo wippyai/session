@@ -25,6 +25,11 @@ local message_repo = require("message_repo")
 local wait_for_boot = require("wait_for_boot")
 local activation = require("activation")
 local tool_meta = require("tool_meta")
+local details_stream = require("details_stream")
+local details_policy = require("details_policy")
+local details_masks = require("details_masks")
+local details_projection = require("details_projection")
+local service = require("service")
 
 local THRESHOLD = 100000
 local PROMPT_TOKENS_OVER_THRESHOLD = 150000
@@ -235,6 +240,348 @@ end
 
 local function define_tests()
 
+    describe("P2 thinking persistence", function()
+        local saved
+        before_all(function() wait_for_boot.run() end)
+        before_each(function()
+            saved = { now = details_stream._now, show = consts.session_show_thinking,
+                mode = consts.session_thinking_stream, thinking = details_policy._thinking,
+                agent = details_policy._agent, viewer = consts.details_viewer_check, upstream = service._upstream,
+                caller = tool_caller.new }
+            consts.session_show_thinking = function() return "full" end
+            consts.session_thinking_stream = function() return "after_step" end
+            consts.details_viewer_check = function() return false end
+            details_policy._thinking = function() return "full" end
+            details_policy._agent = function() return {} end
+        end)
+        after_each(function()
+            details_stream._now, consts.session_show_thinking, consts.session_thinking_stream = saved.now, saved.show, saved.mode
+            details_policy._thinking, details_policy._agent = saved.thinking, saved.agent
+            consts.details_viewer_check, service._upstream = saved.viewer, saved.upstream
+            tool_caller.new = saved.caller
+            notice_fixtures.cleanup()
+        end)
+
+        it("P2 after_step_50_answer_chunks_after_finish_skip_session_reads", function()
+            local agent = fake_agent(nil)
+            local ctx = mock_ctx(agent, { details_revision = 4 })
+            local reads = 0
+            ctx.writer._session_repo = { get = function() reads = reads + 1; return { config = ctx.config } end }
+            ctx.stream_target = { reply_to = process.pid(), topic = "p2.after_step." .. uuid.v7() }
+            agent.step = function(_, _, options)
+                for index = 1, 50 do
+                    assert(process.send(options.stream_target.reply_to, options.stream_target.topic,
+                        { type = "thinking", content = tostring(index) }))
+                end
+                assert(process.send(options.stream_target.reply_to, options.stream_target.topic, { type = "tool_call" }))
+                for index = 1, 50 do
+                    assert(process.send(options.stream_target.reply_to, options.stream_target.topic,
+                        { type = "chunk", content = tostring(index) }))
+                end
+                assert(process.send(options.stream_target.reply_to, options.stream_target.topic, { type = "done" }))
+                return { result = "answer", tool_calls = {} }
+            end
+            local result, err = user_step(ctx)
+            test.is_nil(err); test.not_nil(result)
+            test.eq(reads, 52, "one read for the step, one per thinking chunk, one at the finish; none for later answer chunks or done")
+        end)
+
+        it("P2 live_full_one_session_read_per_chunk", function()
+            consts.session_thinking_stream = function() return "live" end
+            local ctx = mock_ctx(fake_agent(nil), { details_revision = 4 })
+            local reads, chunks = 0, {}
+            ctx.writer._session_repo = { get = function(session_id, user_id)
+                reads = reads + 1
+                test.eq(session_id, ctx.session_id); test.eq(user_id, ctx.user_id)
+                return { config = { details_revision = 5, call_details = { thinking = "full" } } }
+            end }
+            local state = details_stream.step({ session_id = ctx.session_id, response_id = "step",
+                limits = function() return message_handlers.thinking_limits(ctx) end,
+                emit = function(chunk) chunks[#chunks + 1] = chunk end })
+            for index = 1, 50 do
+                state:consume({ type = "thinking", content = tostring(index) })
+                test.eq(reads, index)
+            end
+            state:consume({ type = "tool_call" })
+            test.eq(reads, 51)
+            for index = 1, 50 do
+                state:consume({ type = "chunk", content = tostring(index) })
+                test.eq(reads, 51, "answer chunks after the finish need no session read")
+            end
+            test.eq(state:close().thinking_kind, "text"); test.eq(reads, 51)
+            test.eq(#chunks, 52); test.eq(chunks[1].state, "started"); test.eq(chunks[52].state, "finished")
+            for _, chunk in ipairs(chunks) do test.eq(chunk.details_revision, 5) end
+        end)
+
+        it("P2 failed_limits_read_sends_only_markers", function()
+            consts.session_thinking_stream = function() return "live" end
+            local ctx = mock_ctx(fake_agent(nil), { details_revision = 4 })
+            local reads, chunks = 0, {}
+            ctx.writer._session_repo = { get = function() reads = reads + 1; return nil, "read failed" end }
+            local state = details_stream.step({ session_id = ctx.session_id, response_id = "step",
+                limits = function() return message_handlers.thinking_limits(ctx) end,
+                emit = function(chunk) chunks[#chunks + 1] = chunk end })
+            state:consume({ type = "thinking", content = "SECRET" })
+            test.eq(reads, 1)
+            state:close()
+            test.eq(#chunks, 2); test.eq(chunks[1].state, "started"); test.eq(chunks[2].state, "finished")
+            for _, chunk in ipairs(chunks) do test.is_nil(chunk.content); test.eq(chunk.details_revision, 4) end
+        end)
+
+        it("P2 summary_limits_refresh_revision", function()
+            consts.session_thinking_stream = function() return "live" end
+            local ctx = mock_ctx(fake_agent(nil), { details_revision = 4 })
+            local reads = 0
+            ctx.writer._session_repo = { get = function()
+                reads = reads + 1
+                return { config = { details_revision = 5 } }
+            end }
+            consts.session_show_thinking = function() return "summary" end
+            local limits = message_handlers.thinking_limits(ctx)
+            test.eq(limits.app, "summary"); test.eq(limits.revision, 5); test.eq(reads, 1)
+            consts.session_show_thinking = function() return "none" end
+            limits = message_handlers.thinking_limits(ctx)
+            test.eq(limits.app, "none"); test.eq(reads, 1, "disabled thinking sends no markers and needs no read")
+        end)
+
+        for _, level in ipairs({ "none", "full" }) do
+            it("P2 private_step_classification_snapshot_" .. level, function()
+                local agent = fake_agent(nil)
+                local write_level = level == "full" and "none" or "full"
+                -- The process config predates the classification snapshot.
+                local ctx, captured = mock_ctx(agent, { details_revision = 4, call_details = { thinking = write_level } })
+                local config = { agent_id = agent.id, details_revision = 5, call_details = { thinking = level } }
+                local reads, discarded = 0, 0
+                ctx.writer._session_repo = { get = function()
+                    reads = reads + 1
+                    return { config = config }
+                end }
+                ctx.upstream.discard_response = function() discarded = discarded + 1 end
+                tool_caller.new = function()
+                    return { set_tool_wrappers = function() end, set_wrapper_context = function() end,
+                        validate = function() return { ["call-1"] = { valid = true,
+                            registry_id = "app:pack_document", meta = { private = true } } } end }
+                end
+                agent.step = function()
+                    local result = fake_agent(nil):step()
+                    result.metadata = { thinking = "captured thinking", thinking_kind = "text" }
+                    return result
+                end
+                local add_response = ctx.writer.add_response
+                ctx.writer.add_response = function(self, content, metadata, calls, notes, trailing, options)
+                    test.is_nil(metadata.details, "the classification snapshot is not a storage stamp")
+                    test.eq(metadata.private_step, level == "none" and true or nil)
+                    -- Match the writer's fresh permission stamp at write time.
+                    config = { agent_id = agent.id, details_revision = 6, call_details = { thinking = write_level } }
+                    local stored = assert(self._session_repo.get(ctx.session_id, ctx.user_id))
+                    metadata.details = details_policy.thinking_stamp(stored.config, metadata.agent_id)
+                    return add_response(self, content, metadata, calls, notes, trailing, options)
+                end
+                local result, err = user_step(ctx)
+                test.is_nil(err); test.not_nil(result)
+                test.eq(reads, 2, "one classification read and one writer read; no streamed interval")
+                local rows = stored_of_type(captured, consts.MSG_TYPE.ASSISTANT)
+                test.eq(#rows, 1)
+                test.eq(rows[1].metadata.private_step, level == "none" and true or nil)
+                test.eq(discarded, level == "none" and 1 or 0)
+                test.eq(captured.response_batches[1].calls[1].type, consts.MSG_TYPE.PRIVATE_FUNCTION)
+                test.eq(rows[1].metadata.details.thinking, write_level)
+            end)
+        end
+
+        for _, mode in ipairs({ "after_step", "live", "viewer_check" }) do
+            it("P2 failed_read_keeps_step_revision_" .. mode, function()
+                consts.session_thinking_stream = function() return mode == "after_step" and mode or "live" end
+                consts.details_viewer_check = function() return mode == "viewer_check" end
+                local ctx = mock_ctx(fake_agent(nil), { details_revision = 4 })
+                local fail, chunks = false, {}
+                ctx.writer._session_repo = { get = function()
+                    if fail then return nil, "read failed" end
+                    return { config = { details_revision = 5, call_details = { thinking = "full" } } }
+                end }
+                local state = details_stream.step({ session_id = ctx.session_id, response_id = "step", revision = 5,
+                    limits = function() return message_handlers.thinking_limits(ctx) end,
+                    emit = function(chunk) chunks[#chunks + 1] = chunk end })
+                state:consume({ type = "thinking", content = "before failure" })
+                fail = true
+                state:consume({ type = "thinking", content = "after failure" })
+                state:close()
+                test.eq(chunks[1].state, "started"); test.eq(chunks[#chunks].state, "finished")
+                for _, chunk in ipairs(chunks) do
+                    test.eq(chunk.details_revision, 5, "a failed read never lowers the step revision")
+                    test.is_true(chunk.content ~= "after failure", "a failed read authorizes no text")
+                end
+                if mode == "live" then
+                    test.eq(#chunks, 3); test.eq(chunks[2].content, "before failure")
+                else
+                    test.eq(#chunks, 2)
+                end
+            end)
+        end
+
+        for _, mode in ipairs({ "after_step", "live", "viewer_check" }) do
+            it("P2 trusted_update_thinking_revision_" .. mode, function()
+                consts.session_thinking_stream = function() return mode == "after_step" and mode or "live" end
+                consts.details_viewer_check = function() return mode == "viewer_check" end
+                local ctx = notice_fixtures.new_ctx({ protected = false })
+                local old_revision = details_policy.revision(ctx.config)
+                local chunks, notified = {}, nil
+                service._upstream = { notify_external = function(id, changes)
+                    test.eq(id, ctx.session_id)
+                    notified = changes.config
+                    return true
+                end }
+                local state = details_stream.step({ session_id = ctx.session_id, response_id = "step",
+                    limits = function() return message_handlers.thinking_limits(ctx) end,
+                    emit = function(chunk) chunks[#chunks + 1] = chunk end })
+                state:consume({ type = "thinking", content = "before update" })
+                local updated, err = service.update({ session_id = ctx.session_id,
+                    updates = { config = { agent_id = ctx.config.agent_id, call_details = { thinking = "full" } } } })
+                test.is_nil(err); test.not_nil(updated); test.not_nil(notified)
+                local revision = details_policy.revision(updated.config)
+                test.is_true(revision > old_revision); test.eq(details_policy.revision(notified), revision)
+                test.eq(details_policy.revision(ctx.config), old_revision, "the process snapshot stays stale")
+                local before = #chunks
+                state:consume({ type = "thinking", content = "queued at update" })
+                state:queue_drained()
+                state:consume({ type = "thinking", content = "after update" })
+                state:close()
+                test.is_true(#chunks > before)
+                for index = before + 1, #chunks do test.eq(chunks[index].details_revision, revision) end
+                test.eq(chunks[#chunks].state, "finished")
+                if mode == "live" then
+                    test.eq(chunks[#chunks - 1].content, "after update")
+                else
+                    test.eq(#chunks, 2)
+                    for _, chunk in ipairs(chunks) do test.is_nil(chunk.content) end
+                end
+                local next_chunks = {}
+                local next_state = details_stream.step({ session_id = ctx.session_id, response_id = "next-step",
+                    limits = function() return message_handlers.thinking_limits(ctx) end,
+                    emit = function(chunk) next_chunks[#next_chunks + 1] = chunk end })
+                next_state:consume({ type = "thinking", content = "next step" })
+                next_state:close()
+                test.eq(next_chunks[1].state, "started"); test.eq(next_chunks[#next_chunks].state, "finished")
+                for _, chunk in ipairs(next_chunks) do test.eq(chunk.details_revision, revision) end
+            end)
+        end
+
+        -- The production path: no test stream target, chunks go to the client
+        -- connection. Stop while thinking with no answer invalidates the row
+        -- through the relay, so the stopped marker must take the relay too.
+        it("P2 stop_marker_precedes_invalidation_on_the_relay", function()
+            local agent = fake_agent(nil)
+            local ctx, captured = mock_ctx(agent, { details_revision = 4 })
+            local topic = "p2.relay." .. uuid.v7()
+            local input = assert(process.listen(topic))
+            local step_id
+            ctx.upstream.conn_pid = process.pid()
+            ctx.upstream.get_message_topic = function() return topic end
+            ctx.upstream.response_beginning = function(_, id) step_id = id end
+            ctx.upstream.invalidate_message = function(_, id)
+                table.insert(captured.message_updates, { id = id, type = consts.UPSTREAM_TYPES.INVALIDATE })
+            end
+            agent.step = function(_, _, options)
+                assert(process.send(options.stream_target.reply_to, options.stream_target.topic,
+                    { type = "thinking", content = "partial" }))
+                return { result = "", tool_calls = {}, stopped = true, metadata = {} }
+            end
+            local ok, result, err = pcall(user_step, ctx)
+            local direct = {}
+            while true do
+                local selected = channel.select({ input:case_receive(), default = true })
+                if selected.default then break end
+                direct[#direct + 1] = selected.value
+            end
+            process.unlisten(input)
+            test.is_true(ok, tostring(result)); test.is_nil(err)
+            test.eq(#stored_of_type(captured, consts.MSG_TYPE.ASSISTANT), 0)
+            test.eq(direct[1].state, "started")
+            for _, chunk in ipairs(direct) do test.is_true(chunk.state ~= "finished", "the closing marker is not sent directly") end
+            local order = {}
+            for _, update in ipairs(captured.message_updates) do
+                local name = update.type
+                if update.type == "thinking" then name = name .. ":" .. tostring(update.payload.state) .. ":" .. tostring(update.payload.outcome) end
+                order[#order + 1] = name
+                test.eq(update.id, step_id)
+            end
+            test.eq(table.concat(order, ","), "thinking:finished:stopped," .. consts.UPSTREAM_TYPES.INVALIDATE)
+        end)
+
+        for _, outcome in ipairs({ "stored", "stopped", "error", "exception", "only", "truncated" }) do
+            it("P2 persist_" .. outcome, function()
+                local agent = fake_agent(nil)
+                local ctx, captured = mock_ctx(agent, { details_revision = 4 })
+                local topic = "p2.persist." .. uuid.v7()
+                local add_response = ctx.writer.add_response
+                ctx.writer.add_response = function(self, content, metadata, calls, notes, trailing, options)
+                    metadata.details = details_policy.thinking_stamp(ctx.config, metadata.agent_id)
+                    return add_response(self, content, metadata, calls, notes, trailing, options)
+                end
+                local input = assert(process.listen(topic))
+                ctx.stream_target = { reply_to = process.pid(), topic = topic }
+                local invalidated = nil
+                ctx.upstream.invalidate_message = function(_, id) invalidated = id end
+                local step_id
+                ctx.upstream.response_beginning = function(_, id) step_id = id end
+                agent.step = function(_, _, options)
+                    assert(process.send(options.stream_target.reply_to, options.stream_target.topic,
+                        { type = "thinking", content = "streamed SECRET", kind = "summary" }))
+                    if outcome == "exception" then error("fake provider exception") end
+                    if outcome == "error" then return nil, "fake provider error" end
+                    return { result = outcome == "only" and "" or "answer", tool_calls = {},
+                        stopped = outcome == "stopped", truncated = outcome == "truncated",
+                        metadata = { thinking = "complete SECRET", thinking_kind = "summary",
+                            response_id = "provider cannot set identity", reasoning = { text = "SECRET" },
+                            thinking_blocks = { { signature = "original signed replay" } },
+                            details = { v = 1, thinking = "full", policy_revision = 999 } } }
+                end
+                local ok, result, err = pcall(user_step, ctx)
+                local chunks = {}
+                while true do
+                    local selected = channel.select({ input:case_receive(), default = true })
+                    if selected.default then break end
+                    chunks[#chunks + 1] = selected.value
+                end
+                process.unlisten(input)
+                if outcome == "exception" then test.is_false(ok)
+                -- A provider error ends the turn through fail_turn; the session stays open.
+                elseif outcome == "error" then test.is_true(ok); test.is_nil(err); test.not_nil(result.failed)
+                else test.is_true(ok, tostring(result)); test.is_nil(err) end
+                test.eq(#chunks, 2)
+                test.eq(chunks[1].state, "started"); test.eq(chunks[2].state, "finished")
+                test.eq(chunks[2].outcome, (outcome == "error" or outcome == "exception") and "error"
+                    or (outcome == "stopped" and "stopped" or "completed"))
+                for _, chunk in ipairs(chunks) do
+                    test.is_nil(chunk.content); test.eq(chunk.response_id, step_id); test.eq(chunk.session_id, ctx.session_id)
+                end
+                local rows = stored_of_type(captured, consts.MSG_TYPE.ASSISTANT)
+                if outcome == "only" or outcome == "error" or outcome == "exception" then
+                    test.eq(#rows, 0)
+                    if outcome == "only" then test.eq(invalidated, step_id) end
+                else
+                    test.eq(#rows, 1)
+                    local meta = rows[1].metadata
+                    test.eq(meta.response_id, step_id); test.eq(meta.details.policy_revision, 1)
+                    test.eq(meta.reasoning.duration_ms, chunks[2].duration_ms)
+                    if outcome == "stopped" then
+                        test.is_nil(meta.thinking); test.eq(meta.reasoning.kind, "none")
+                    else
+                        test.eq(meta.thinking, "complete SECRET"); test.eq(meta.thinking_kind, "summary")
+                        -- A truncated partial answer has never stored replay blocks.
+                        if outcome ~= "truncated" then
+                            test.eq(meta.thinking_blocks[1].signature, "original signed replay")
+                        end
+                    end
+                    test.is_nil(meta.reasoning.text)
+                end
+                for _, event in ipairs(captured.message_updates) do
+                    test.is_nil(details_masks.copy(event.payload).thinking)
+                end
+            end)
+        end
+    end)
+
     describe("Generic own UI tool launch availability", function()
         before_all(function() wait_for_boot.run() end)
         after_each(function() notice_fixtures.cleanup() end)
@@ -282,8 +629,13 @@ local function define_tests()
 
     describe("Private-only model steps", function()
         local original_new = tool_caller.new
+        local original_show = consts.session_show_thinking
+        local original_agent, original_thinking = details_policy._agent, details_policy._thinking
         before_all(function() wait_for_boot.run() end)
-        after_each(function() tool_caller.new = original_new end)
+        after_each(function()
+            tool_caller.new, consts.session_show_thinking = original_new, original_show
+            details_policy._agent, details_policy._thinking = original_agent, original_thinking
+        end)
 
         for _, case in ipairs({
             { name = "marks an empty step with only private calls", private = true, marked = true },
@@ -293,9 +645,17 @@ local function define_tests()
             { name = "keeps text from a step with private calls", private = true, text = "answer" },
             { name = "keeps visible thinking from a step with private calls", private = true, thinking = true },
             { name = "keeps visible streamed output from a step with private calls", private = true, stream = true },
+            { name = "captures thinking without a client", private = true, capture = true, show = "full" },
+            { name = "hides thinking when app is none", private = true, capture = true, show = "none", marked = true },
+            { name = "hides captured thinking when agent is none", private = true, capture = true, show = "full", agent_none = true, marked = true },
         }) do
             it("FR-007 " .. case.name, function()
                 local agent = fake_agent(nil)
+                if case.show then consts.session_show_thinking = function() return case.show end end
+                details_policy._thinking = function() return "full" end
+                details_policy._agent = function()
+                    return case.agent_none and { { id = details_policy.TRAIT_ID, context = { thinking = "none" } } } or {}
+                end
                 local ctx, captured = mock_ctx(agent, { delegation_func_id = "app:delegate" })
                 local response = { visible = false }
                 ctx.upstream.response_beginning = function() return response end
@@ -313,7 +673,8 @@ local function define_tests()
                         calls[2] = { id = "two", name = "two", arguments = "{}",
                             registry_id = case.delegation and "app:delegate" or "app:two" }
                     end
-                    return { result = case.text or "", tool_calls = calls, metadata = { private_step = true } }
+                    return { result = case.text or "", tool_calls = calls, metadata = { private_step = true,
+                        thinking = case.capture and "captured thinking" or nil, thinking_kind = case.capture and "text" or nil } }
                 end
                 tool_caller.new = function()
                     return {
@@ -335,6 +696,9 @@ local function define_tests()
                 test.not_nil(step)
                 local row = stored_of_type(captured, consts.MSG_TYPE.ASSISTANT)[1]
                 test.eq(row.metadata.private_step, case.marked)
+                if case.marked then
+                    test.is_nil(details_projection.row({ type = "assistant", data = row.content, metadata = row.metadata }, ctx.config))
+                end
                 test.eq(discarded, case.marked and 1 or 0)
                 test.eq(#captured.response_batches[1].calls, (case.mixed or case.delegation) and 2 or 1)
             end)

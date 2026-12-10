@@ -1,0 +1,24 @@
+{
+  "_case": "P2 session ceiling is summary despite thinking_capabilities.json advertising live support; no thinking text can stream",
+  "success": true,
+  "server_now": "2026-11-25T10:15:01Z",
+  "session": {
+    "session_id": "019ad0ab-0000-7000-8000-000000000001",
+    "user_id": "user_billing",
+    "title": "Invoice status",
+    "kind": "default",
+    "status": "idle",
+    "activity": null,
+    "activity_revision": 0,
+    "tool_approval": {"active": false, "revision": 0, "grants": []},
+    "details": {
+      "arguments": "full",
+      "result": "full",
+      "error": "full",
+      "timing": "full",
+      "thinking": "summary"
+    },
+    "details_revision": 4
+  },
+  "details_revision": 4
+}

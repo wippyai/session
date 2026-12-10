@@ -197,9 +197,36 @@ entries:
     meta:
       description: "Tool detail visibility: none, summary or full"
     targets:
-      - entry: wippy.session.env:session_show_tool_details
+      - entry: wippy.session:session_show_tool_details
         path: ".default"
     default: "none"
+
+  - name: session_show_thinking
+    kind: ns.requirement
+    meta:
+      description: "Thinking visibility: none, summary or full"
+    targets:
+      - entry: wippy.session:session_show_thinking
+        path: ".default"
+    default: "none"
+
+  - name: details_viewer_check
+    kind: ns.requirement
+    meta:
+      description: "Check detail access for each authenticated reader"
+    targets:
+      - entry: wippy.session:details_viewer_check
+        path: ".default"
+    default: "false"
+
+  - name: session_thinking_stream
+    kind: ns.requirement
+    meta:
+      description: "Thinking delivery: live or after_step"
+    targets:
+      - entry: wippy.session:session_thinking_stream
+        path: ".default"
+    default: "live"
 
   - name: tool_approval_enforcement
     kind: ns.requirement
@@ -259,8 +286,6 @@ entries:
         path: ".storage"
       - entry: wippy.session.env:tool_approval_enforcement
         path: ".storage"
-      - entry: wippy.session.env:session_show_tool_details
-        path: ".storage"
 
   # wippy.session:consts
   - name: consts
@@ -270,6 +295,7 @@ entries:
     source: file://consts.lua
     modules:
       - env
+      - registry
       - time
       - logger
     imports:

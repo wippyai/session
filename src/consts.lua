@@ -1,4 +1,5 @@
 local env = require("env")
+local registry = require("registry")
 local time = require("time")
 
 type SessionConfig = {
@@ -35,8 +36,15 @@ local consts = {
         ON_SESSION_END_FUNC_ID = "wippy.session.env:on_session_end_func_id",
         UI_ACTION_TTL_SECONDS = "wippy.session.env:ui_action_ttl_seconds",
         TOOL_APPROVAL_ENFORCEMENT = "wippy.session.env:tool_approval_enforcement",
-        SESSION_SHOW_TOOL_DETAILS = "wippy.session.env:session_show_tool_details",
         ENCRYPTION_KEY = "ENCRYPTION_KEY"
+    },
+
+    -- Package parameter IDs
+    PARAM_IDS = {
+        SESSION_SHOW_TOOL_DETAILS = "wippy.session:session_show_tool_details",
+        SESSION_SHOW_THINKING = "wippy.session:session_show_thinking",
+        DETAILS_VIEWER_CHECK = "wippy.session:details_viewer_check",
+        SESSION_THINKING_STREAM = "wippy.session:session_thinking_stream",
     },
 
     -- Context Keys
@@ -366,7 +374,7 @@ local consts = {
         " Tool call will be executed in a blocking mode and you will receive the result. Each delegation is isolated and does not have access to your current context. Ensure you pass all necessary context and information in your delegation message to the target agent."
     },
 
-    -- Defaults for environment variables
+    -- Defaults for environment variables and package parameters
     DEFAULTS = {
         MAX_TURN_ITERATIONS = 1000,
         MAX_REPEATED_TOOL_CALLS = 50,
@@ -375,6 +383,10 @@ local consts = {
         GC_INTERVAL = "300s",
         UI_ACTION_TTL_SECONDS = 120,
         TOOL_APPROVAL_ENFORCEMENT = "enforce",
+        SESSION_SHOW_TOOL_DETAILS = "none",
+        SESSION_SHOW_THINKING = "none",
+        DETAILS_VIEWER_CHECK = false,
+        SESSION_THINKING_STREAM = "live",
     }
 }
 
@@ -382,18 +394,90 @@ local consts = {
 -- gate off for every session, a documented security downgrade for rollback.
 -- Any other value, including a missing or misspelt one, reads as "enforce",
 -- so a typo never turns enforcement off.
-function consts.normalize_tool_details(value: any, ctx: any?, tool_id: any?): string
+consts._details_param = nil :: any
+consts._details_registry_get = nil :: any
+consts._details_warn = nil :: any
+local function details_warn(message: string)
+    if consts._details_warn then consts._details_warn(message)
+    else require("logger"):named("session.details"):warn(message) end
+end
+
+local function visibility(value: any, setting: string): string
     if value == true or value == "true" then return "full" end
-    if value == false or value == "false" or value == nil or value == "" then return "none" end
+    if value == false or value == "false" or value == nil then return "none" end
     if value == "none" or value == "summary" or value == "full" then return value end
-    require("limited_log").emit(require("logger"):named("session.details"), "warn",
-        "invalid session_show_tool_details; using none", "call_details", "invalid_switch", ctx, tool_id)
+    details_warn("invalid " .. setting .. "; using none")
     return "none"
 end
 
-function consts.session_show_tool_details(ctx: any?, tool_id: any?): string
-    local value = env.get(consts.ENV_IDS.SESSION_SHOW_TOOL_DETAILS)
-    return consts.normalize_tool_details(value, ctx, tool_id)
+function consts.normalize_tool_details(value: any, _ctx: any?, _tool_id: any?): string
+    return visibility(value, "session_show_tool_details")
+end
+
+function consts.normalize_thinking(value: any): string
+    return visibility(value, "session_show_thinking")
+end
+
+function consts.normalize_viewer_check(value: any): boolean
+    if value == nil or value == false or value == "false" then return false end
+    if value == true or value == "true" then return true end
+    details_warn("invalid details_viewer_check; using true")
+    return true
+end
+
+function consts.normalize_thinking_stream(value: any): string
+    if value == nil then return "live" end
+    if value == "live" or value == "after_step" then return value end
+    details_warn("invalid session_thinking_stream; using after_step")
+    return "after_step"
+end
+
+local registry_warnings: {[string]: boolean} = {}
+local function parameter(id: string): any
+    local entry, err = (consts._details_registry_get or registry.get)(id)
+    if err then
+        if not errors.is(err, errors.NOT_FOUND) and not registry_warnings[id] then
+            registry_warnings[id] = true
+            details_warn("details parameter unavailable: " .. id .. "; using default")
+        end
+        return nil
+    end
+    if entry and entry.data then return entry.data.default end
+    return nil
+end
+
+-- Parse each setting once per value, rather than warning on each row/chunk.
+-- registry.get returns a new table on each call, and every table is invalid,
+-- so all tables share one key. NaN is not equal to itself, so it gets a key
+-- too. The keys are private tables, so no other value is equal to them.
+local TABLE_KEY, NAN_KEY = {}, {}
+local parsed_details: any = {}
+local function setting(id: string, normalize: any): any
+    local value = (consts._details_param or parameter)(id)
+    local key = value
+    if type(value) == "table" then key = TABLE_KEY elseif value ~= value then key = NAN_KEY end
+    local saved = parsed_details[id]
+    if not saved or saved.key ~= key then
+        saved = { key = key, level = normalize(value) }
+        parsed_details[id] = saved
+    end
+    return saved.level
+end
+
+function consts.session_show_tool_details(_ctx: any?, _tool_id: any?): string
+    return setting(consts.PARAM_IDS.SESSION_SHOW_TOOL_DETAILS, consts.normalize_tool_details)
+end
+
+function consts.session_show_thinking(): string
+    return setting(consts.PARAM_IDS.SESSION_SHOW_THINKING, consts.normalize_thinking)
+end
+
+function consts.details_viewer_check(): boolean
+    return setting(consts.PARAM_IDS.DETAILS_VIEWER_CHECK, consts.normalize_viewer_check)
+end
+
+function consts.session_thinking_stream(): string
+    return setting(consts.PARAM_IDS.SESSION_THINKING_STREAM, consts.normalize_thinking_stream)
 end
 
 function consts.tool_approval_enforcement(): string

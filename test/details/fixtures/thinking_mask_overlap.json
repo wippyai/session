@@ -1,0 +1,32 @@
+{
+  "_case": "overlapping and touching marked values are merged into one span before replacement (section 9.3)",
+  "setup": {
+    "session_id": "019ad0ab-0000-7000-8000-000000000001",
+    "response_id": "019ad0ab-0000-7000-8000-000000000101",
+    "details_revision": 4,
+    "app_level": "full",
+    "session_thinking_stream": "after_step",
+    "sensitive_values": [
+      "ABCD",
+      "CDEF",
+      "WXYZ",
+      "1234"
+    ]
+  },
+  "input": {
+    "thinking_chunks": [
+      {
+        "type": "thinking",
+        "content": "xABCDEFy and WXYZ1234 and ABC"
+      }
+    ],
+    "answer": "Done.",
+    "answer_streamed": false,
+    "thinking_kind": "text"
+  },
+  "expected": {
+    "projected_thinking_text": "x[hidden: sensitive]y and [hidden: sensitive] and ABC",
+    "stored_metadata_thinking": "xABCDEFy and WXYZ1234 and ABC",
+    "_notes": "ABCD and CDEF overlap and become one span. WXYZ and 1234 touch and become one span. ABC is shorter than four code points and is not a marked value. The stored capture stays unmasked and is never copied into a projection."
+  }
+}

@@ -376,11 +376,13 @@ entries:
       router: app:api
     source: file://session_messages.lua
     modules:
+      - logger
       - http
       - json
       - security
       - time
     imports:
+      consts: wippy.session:consts
       details_projection: wippy.session.details:projection
       details_policy: wippy.session.details:policy
       message_repo: wippy.session.persist:message_repo

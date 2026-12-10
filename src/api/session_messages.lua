@@ -7,12 +7,16 @@ local time = require("time")
 local json = require("json")
 local details_projection = require("details_projection")
 local details_policy = require("details_policy")
+local consts = require("consts")
+local logger = require("logger")
 
 local api = {
     _http = http,
     _security = security,
     _session_repo = session_repo,
     _message_repo = message_repo,
+    _logger = logger,
+    _now = function() return time.now():utc():format_rfc3339() end,
 }
 
 type SessionMessagesResponse = {
@@ -115,8 +119,29 @@ function api.handler()
         res:write_json({ success = false, error = pending_err })
         return
     end
-    local privacy_memo = {}
-    messages = details_projection.rows(messages, session.config, privacy_memo)
+    local privacy_memo = details_projection.request(session, api._security)
+    local masks_loaded = false
+    local function project(rows: any): (any, string?)
+        if not masks_loaded and consts.session_show_thinking() == "full" then
+            for _, row in ipairs(rows) do
+                local meta = details_projection.metadata(row)
+                if row.type == "assistant" and type(meta.thinking) == "string" and meta.thinking ~= "" then
+                    local _, masks_memo = details_projection.sensitive_session(api._message_repo, session_id, session.config, privacy_memo)
+                    if not masks_memo then return nil, "Failed to read thinking masks" end
+                    masks_loaded = true
+                    break
+                end
+            end
+        end
+        return details_projection.rows(rows, session.config, privacy_memo), nil
+    end
+    local projection_err
+    messages, projection_err = project(messages)
+    if not messages then
+        res:set_status(http.STATUS.INTERNAL_ERROR)
+        res:write_json({ success = false, error = projection_err })
+        return
+    end
     -- An all-private page must not strand a client at an empty public cursor.
     local scanned_cursor = cursor
     while #messages == 0 and result.has_more do
@@ -134,7 +159,12 @@ function api.handler()
             return
         end
         result = page
-        messages = details_projection.rows(result.messages, session.config, privacy_memo)
+        messages, projection_err = project(result.messages)
+        if not messages then
+            res:set_status(http.STATUS.INTERNAL_ERROR)
+            res:write_json({ success = false, error = projection_err })
+            return
+        end
     end
     pending_inputs = details_projection.rows(pending_inputs, session.config, privacy_memo)
     -- Never expose a private row ID through a pagination cursor.
@@ -142,6 +172,14 @@ function api.handler()
     result.prev_cursor = messages[#messages] and messages[#messages].message_id or nil
 
     -- Return JSON response
+    if consts.details_viewer_check() then
+        pcall(function()
+            api._logger:named("session.details.audit"):info("history read", {
+                reader_id = user_id, session_id = session_id,
+                details_revision = details_policy.revision(session.config), rows = #messages, at = api._now(),
+            })
+        end)
+    end
     res:set_content_type(http.CONTENT.JSON)
     res:set_status(http.STATUS.OK)
     res:write_json({

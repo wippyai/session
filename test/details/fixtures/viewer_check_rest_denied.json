@@ -1,0 +1,240 @@
+{
+  "_case": "Owner history: arguments allowed; result and thinking denied.",
+  "setup": {
+    "details_viewer_check": true,
+    "reader_id": "user-1",
+    "reader_scope": "authenticated-request",
+    "session_user_id": "user-1",
+    "session_id": "019ad0ab-0000-7000-8000-000000000001",
+    "details_revision": 4,
+    "server_now": "2026-12-07T10:15:30Z",
+    "app_levels": {
+      "arguments": "full",
+      "result": "full",
+      "error": "full",
+      "timing": "full",
+      "thinking": "full"
+    },
+    "agent_limits": {},
+    "session_limits": {},
+    "tool_limits": {}
+  },
+  "input": {
+    "history_page": {
+      "messages": [
+        {
+          "message_id": "019ad0ab-0000-7000-8000-000000000010",
+          "session_id": "019ad0ab-0000-7000-8000-000000000001",
+          "type": "function",
+          "date": "2026-12-07T10:15:00Z",
+          "data": "{\"invoice_id\":\"inv_42\"}",
+          "metadata": {
+            "call_id": "call_invoice_42",
+            "function_name": "lookup_invoice",
+            "registry_id": "app.tools:lookup_invoice",
+            "agent_id": "app.agents:billing",
+            "status": "success",
+            "outcome": null,
+            "result": {
+              "status": "paid"
+            },
+            "duration_ms": 2100,
+            "details": {
+              "v": 1,
+              "arguments": "full",
+              "result": "full",
+              "error": "full",
+              "timing": "summary",
+              "masks": {
+                "arguments": [],
+                "result": []
+              },
+              "policy_revision": 1
+            }
+          }
+        },
+        {
+          "message_id": "019ad0ab-0000-7000-8000-000000000020",
+          "session_id": "019ad0ab-0000-7000-8000-000000000001",
+          "type": "assistant",
+          "date": "2026-12-07T10:15:00Z",
+          "data": "The invoice is paid.",
+          "metadata": {
+            "agent_id": "app.agents:billing",
+            "response_id": "019ad0ab-0000-7000-8000-000000000100",
+            "thinking": "Compare the invoice status.",
+            "thinking_kind": "summary",
+            "reasoning": {
+              "duration_ms": 12000,
+              "kind": "summary"
+            },
+            "details": {
+              "v": 1,
+              "thinking": "full",
+              "policy_revision": 1
+            }
+          }
+        }
+      ],
+      "has_more": false
+    },
+    "security_can": [
+      {
+        "action": "session.details.read",
+        "resource": "session:019ad0ab-0000-7000-8000-000000000001",
+        "meta": {
+          "part": "arguments",
+          "agent_id": "app.agents:billing",
+          "tool_id": "app.tools:lookup_invoice",
+          "viewer_is_owner": true
+        },
+        "returns": true
+      },
+      {
+        "action": "session.details.read",
+        "resource": "session:019ad0ab-0000-7000-8000-000000000001",
+        "meta": {
+          "part": "result",
+          "agent_id": "app.agents:billing",
+          "tool_id": "app.tools:lookup_invoice",
+          "viewer_is_owner": true
+        },
+        "returns": false
+      },
+      {
+        "action": "session.details.read",
+        "resource": "session:019ad0ab-0000-7000-8000-000000000001",
+        "meta": {
+          "part": "error",
+          "agent_id": "app.agents:billing",
+          "tool_id": "app.tools:lookup_invoice",
+          "viewer_is_owner": true
+        },
+        "returns": true
+      },
+      {
+        "action": "session.details.read",
+        "resource": "session:019ad0ab-0000-7000-8000-000000000001",
+        "meta": {
+          "part": "timing",
+          "agent_id": "app.agents:billing",
+          "tool_id": "app.tools:lookup_invoice",
+          "viewer_is_owner": true
+        },
+        "returns": true
+      },
+      {
+        "action": "session.details.read",
+        "resource": "session:019ad0ab-0000-7000-8000-000000000001",
+        "meta": {
+          "part": "thinking",
+          "agent_id": "app.agents:billing",
+          "viewer_is_owner": true
+        },
+        "returns": false
+      }
+    ]
+  },
+  "expected": {
+    "history": {
+      "success": true,
+      "server_now": "2026-12-07T10:15:30Z",
+      "details_revision": 4,
+      "count": 2,
+      "session_id": "019ad0ab-0000-7000-8000-000000000001",
+      "messages": [
+        {
+          "message_id": "019ad0ab-0000-7000-8000-000000000010",
+          "session_id": "019ad0ab-0000-7000-8000-000000000001",
+          "type": "function",
+          "date": "2026-12-07T10:15:00Z",
+          "data": "{\"invoice_id\":\"inv_42\"}",
+          "metadata": {
+            "call_id": "call_invoice_42",
+            "function_name": "lookup_invoice",
+            "registry_id": "app.tools:lookup_invoice",
+            "agent_id": "app.agents:billing",
+            "status": "success",
+            "outcome": null,
+            "result": null,
+            "duration_ms": 2100
+          },
+          "details": {
+            "arguments": {
+              "level": "full",
+              "availability": "available",
+              "summary": "\"invoice_id\": \"inv_42\"",
+              "preview": {
+                "value": {
+                  "invoice_id": "inv_42"
+                },
+                "cut": [],
+                "numbers": []
+              },
+              "has_full": true,
+              "masked_paths": []
+            },
+            "result": {
+              "level": "none",
+              "availability": "restricted",
+              "summary": null,
+              "preview": null,
+              "has_full": false,
+              "masked_paths": []
+            },
+            "error": {
+              "level": "full",
+              "availability": "not_captured",
+              "summary": null,
+              "preview": null,
+              "has_full": false,
+              "masked_paths": []
+            },
+            "timing": {
+              "level": "summary",
+              "availability": "available",
+              "summary": "Ran for 2.1 s",
+              "preview": null,
+              "has_full": false,
+              "masked_paths": []
+            }
+          },
+          "details_revision": 4
+        },
+        {
+          "message_id": "019ad0ab-0000-7000-8000-000000000020",
+          "session_id": "019ad0ab-0000-7000-8000-000000000001",
+          "type": "assistant",
+          "date": "2026-12-07T10:15:00Z",
+          "data": "The invoice is paid.",
+          "metadata": {
+            "agent_id": "app.agents:billing",
+            "reasoning": {
+              "duration_ms": 12000,
+              "kind": "summary"
+            }
+          },
+          "response_id": "019ad0ab-0000-7000-8000-000000000100",
+          "details": {
+            "thinking": {
+              "level": "none",
+              "availability": "restricted",
+              "summary": null,
+              "preview": null,
+              "has_full": false,
+              "masked_paths": []
+            }
+          },
+          "details_revision": 4
+        }
+      ],
+      "pending_inputs": [],
+      "pagination": {
+        "has_more": false,
+        "next_cursor": "019ad0ab-0000-7000-8000-000000000010",
+        "prev_cursor": "019ad0ab-0000-7000-8000-000000000020"
+      }
+    },
+    "security_can_calls": 5
+  }
+}

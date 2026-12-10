@@ -118,6 +118,28 @@ function masks.apply(value: any, paths: any): (any, any)
     return out, masks.union(matched, {})
 end
 
+-- Read originals at marked paths, including string descendants of containers.
+function masks.strings(value: any, paths: any, values: any)
+    local function collect(child: any)
+        if type(child) == "string" then
+            local _, points = child:gsub("[^\128-\191]", "")
+            if points >= 4 then values[child] = true end
+        elseif type(child) == "table" and child ~= json.null then
+            for _, member in pairs(child) do collect(member) end
+        end
+    end
+    for _, path in ipairs(paths or {}) do
+        local child, tokens = value, masks.tokens(path)
+        if tokens then
+            for _, token in ipairs(tokens) do
+                if type(child) ~= "table" or child == json.null then child = nil; break end
+                child = child[key_of(child, token)]
+            end
+            collect(child)
+        end
+    end
+end
+
 -- Expand schema marks into concrete captured paths before storing them.
 function masks.schema(schema: any, value: any): (any, boolean)
     if type(schema) == "string" then

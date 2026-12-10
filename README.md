@@ -27,11 +27,35 @@ so stored offset timestamps and new UTC timestamps retain chronological order.
 
 ## Tool call details
 
-Phase 1 (P1) of the [call details protocol](docs/call-details-protocol.md)
-filters history, session reads and live tool events on the server. Set the Session dependency
-requirement `session_show_tool_details`, or `SESSION_SHOW_TOOL_DETAILS`, to
+The [call details protocol](docs/call-details-protocol.md)
+filters history, session reads and live tool events on the server. Configure
+the settings below as package parameters in the app's Session `ns.dependency`
+under `parameters:`, or use `-o wippy.session:<name>:default=<value>` on the
+command line. Session reads them from the registry like the facade parameters.
+They have no environment variable.
+
+Set `session_show_tool_details` to
 `none` (default), `summary` or `full`. Boolean `true` and the string
 `"true"` mean full; false means none. Invalid values mean none and log a warning.
+
+Set `session_show_thinking` to `none` (default),
+`summary` or `full`. Boolean `true` and string `"true"` mean full; boolean
+`false` and string `"false"` mean none. Invalid values mean none and log a warning.
+Set `session_thinking_stream` to `live`
+(default) or `after_step`. Invalid values, including booleans, select
+`after_step` and log a warning. Live text requires full app and effective
+thinking permission. `after_step` sends only markers during the step and
+delivers masked thinking through history.
+
+Set `details_viewer_check` to boolean
+`true`/`false` or string `"true"`/`"false"`. The default is false. Invalid
+values enable the check and log a warning. All setting strings are case-sensitive;
+each invalid value logs once when parsed. The check can only lower REST detail
+levels and forces live events to carry descriptors without detail content.
+It also disables live thinking text and writes a content-free audit record
+for each history read. Enable it only with a Web Host release that loads checked
+details. Web Host 1.0.74 and older show permitted live tool content as unavailable
+until a history read when the check is on.
 
 The chat UI shows nothing new or less for apps that do not use the new
 features. An app that displays stored tool values outside the chat, for
@@ -40,7 +64,7 @@ example an admin message view that prints REST history `data` or
 those values. Private tools and fields marked sensitive stay hidden.
 
 The `wippy.session.traits:call_details` agent trait accepts `arguments`,
-`result`, `error` and `timing` levels in its context. Optional
+`result`, `error`, `timing` and `thinking` levels in its context. Optional
 `tools: { "<registry_id>": { result: summary } }` entries lower individual
 tools further. Tool `meta.display` and session `config.call_details` can also
 lower each part. The lowest level wins. Unknown agent contexts hide every part;
@@ -58,12 +82,13 @@ Trusted app code can update `config.call_details` through the Session service
 `update` method. Preserve the other config fields. The server assigns
 `details_revision` under the session lock and publishes it in an update.
 Model controls cannot change these settings. There is no owner command for
-changing call details in P1.
+changing call details.
 
 Capabilities advertise `call_details: 1`, the normalized app switch and preview
 limits. Session reads expose effective default levels; row descriptors remain
-authoritative. Detail responses use `Cache-Control: no-store`. P1 drops provider
-tool-call and thinking stream chunks while forwarding visible answer chunks.
+authoritative. Detail responses use `Cache-Control: no-store`. Provider tool-call
+stream chunks are dropped. Thinking markers and text follow the settings above;
+visible answer chunks are forwarded.
 
 Run `make.ps1 test` with `TEST_FILTER=app.details:` for the protocol and security
 suite. The Unix bootstrap tests require Bash, jq, make and sqlite3 in their

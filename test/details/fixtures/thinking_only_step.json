@@ -1,0 +1,45 @@
+{
+  "_case": "P2 retains the base storage limit: thinking alone does not qualify an ordinary assistant row for persistence",
+  "setup": {
+    "session_id": "019ad0ab-0000-7000-8000-000000000001",
+    "response_id": "019ad0ab-0000-7000-8000-000000000100",
+    "details_revision": 4,
+    "app_level": "full",
+    "session_thinking_stream": "after_step",
+    "behavior_round": false,
+    "terminal_presentation": null
+  },
+  "input": {
+    "thinking_chunks": [{"type": "thinking", "content": "I will compare the records."}],
+    "result": {
+      "result": "",
+      "tool_calls": [],
+      "metadata": {"thinking": "I will compare the records.", "thinking_kind": "text"}
+    },
+    "first_thinking_monotonic_ms": 1000,
+    "filter_closed_monotonic_ms": 4000
+  },
+  "expected": {
+    "thinking_chunks": [
+      {
+        "type": "thinking",
+        "session_id": "019ad0ab-0000-7000-8000-000000000001",
+        "response_id": "019ad0ab-0000-7000-8000-000000000100",
+        "details_revision": 4,
+        "state": "started"
+      },
+      {
+        "type": "thinking",
+        "session_id": "019ad0ab-0000-7000-8000-000000000001",
+        "response_id": "019ad0ab-0000-7000-8000-000000000100",
+        "details_revision": 4,
+        "state": "finished",
+        "duration_ms": 3000,
+        "outcome": "completed"
+      }
+    ],
+    "stored_messages": [],
+    "history_messages": [],
+    "invalidated_response_id": "019ad0ab-0000-7000-8000-000000000100"
+  }
+}

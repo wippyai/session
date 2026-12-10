@@ -11,6 +11,8 @@ local details_projection = require("details_projection")
 local api = {
     _http = http,
     _security = security,
+    _session_repo = session_repo,
+    _message_repo = message_repo,
     _approval_projection = approval_projection,
 }
 
@@ -55,7 +57,7 @@ local function handler()
 
     local user_id = actor:id()
 
-    local session, err = session_repo.get(session_id, user_id)
+    local session, err = api._session_repo.get(session_id, user_id)
     if err then
         res:set_status(http.STATUS.NOT_FOUND)
         res:write_json({
@@ -74,13 +76,14 @@ local function handler()
         return
     end
 
-    local latest_message, message_count, history_err = details_projection.history_summary(message_repo, session_id, session.config)
+    local memo = details_projection.request(session, api._security)
+    local latest_message, message_count, history_err = details_projection.history_summary(api._message_repo, session_id, session.config, memo)
     if history_err then
         res:set_status(http.STATUS.INTERNAL_ERROR)
         res:write_json({ success = false, error = "Failed to read the session" })
         return
     end
-    details_projection.session(session)
+    details_projection.session(session, memo)
 
     -- A turn the runtime stopped reads as idle (session_status).
     session.status, session.interaction = session_status.effective(session)

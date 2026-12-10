@@ -1,0 +1,13 @@
+{
+  "_case": "One INFO record after projection and before the history response.",
+  "logger": "session.details.audit",
+  "level": "INFO",
+  "message": "history read",
+  "fields": {
+    "reader_id": "user-1",
+    "session_id": "019ad0ab-0000-7000-8000-000000000001",
+    "details_revision": 4,
+    "rows": 2,
+    "at": "2026-12-07T10:15:30Z"
+  }
+}
