@@ -116,6 +116,31 @@ local function define_tests()
             test.is_true(latest.details.thinking.has_full)
         end)
 
+        test.it("full history summary skips the mask scan without captured thinking", function()
+            for _, case in ipairs({
+                { thinking = nil, kind = nil, availability = "not_captured" },
+                { thinking = "", kind = "none", availability = "not_captured" },
+                { thinking = "", kind = "withheld", availability = "provider_withheld" },
+            }) do
+                local rows, reads = history(), 0
+                rows[1].metadata.thinking, rows[1].metadata.thinking_kind = case.thinking, case.kind
+                local repo = {
+                    list_by_session = function()
+                        reads = reads + 1
+                        return { messages = { rows[2], rows[1] }, has_more = false }
+                    end,
+                    remember_thinking_masks = function() error("no mask may be stored") end,
+                }
+                local latest, count, err = projection.history_summary(repo, "session", {})
+                test.is_nil(err)
+                test.eq(count, 1)
+                test.eq(reads, 1, "no session mask scan without captured thinking")
+                test.eq(latest.details.thinking.level, "full")
+                test.eq(latest.details.thinking.availability, case.availability)
+                test.is_nil(latest.details.thinking.text)
+            end
+        end)
+
         test.it("full row without mask values exposes no text or preview", function()
             local row = history()[1]
             for _, out in ipairs({ projection.row(row, {}), projection.row(row, {}, nil, {}) }) do
