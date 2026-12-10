@@ -173,12 +173,17 @@ function api.handler()
 
     -- Return JSON response
     if consts.details_viewer_check() then
-        pcall(function()
+        local audited = pcall(function()
             api._logger:named("session.details.audit"):info("history read", {
                 reader_id = user_id, session_id = session_id,
                 details_revision = details_policy.revision(session.config), rows = #messages, at = api._now(),
             })
         end)
+        if not audited then
+            res:set_status(http.STATUS.INTERNAL_ERROR)
+            res:write_json({ success = false, error = "Failed to write the history-read audit record" })
+            return
+        end
     end
     res:set_content_type(http.CONTENT.JSON)
     res:set_status(http.STATUS.OK)

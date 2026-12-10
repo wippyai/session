@@ -92,7 +92,9 @@ function thinking.descriptor(meta: any, level: string, values: any): any
         local labels = { summary = "Reasoning summary", text = "Model reasoning. It may be wrong.", progress = "Progress notes" }
         out.summary = labels[reasoning.kind]
     end
-    if level == "full" then
+    -- A direct row read may not have collected masks. Never expose text or
+    -- its preview without a complete value set, even with full permission.
+    if level == "full" and type(values) == "table" then
         local text = thinking.mask(meta.thinking, values)
         local built = preview.build(text, nil, 72, true)
         out.text, out.has_full = text, true

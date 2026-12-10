@@ -959,7 +959,9 @@ The record has exactly these fields (spec 6.6):
 Write the record after projection and before the response, including for
 an empty history page. Count returned rows after private-row filtering.
 Do not log content, part names or a claim about which detail was opened.
-A logging failure does not fail the read. With the check off, write no
+If the record cannot be written, the read fails with HTTP 500 and the error
+`Failed to write the history-read audit record`, and returns no history
+(Session 0.9.1 and later). With the check off, write no
 audit record. A projected latest row alone is not a history-read audit.
 
 ## 11. Compatibility

@@ -72,6 +72,10 @@ local function define_tests()
                 now = stream._now, param = consts._details_param, warn = consts._details_warn }
             policy._app, policy._thinking = function() return "full" end, function() return "full" end
             policy._agent, policy._tool = function() return {} end, function() return {} end
+            consts._details_param = function(id)
+                if id == consts.PARAM_IDS.SESSION_SHOW_THINKING then return "full" end
+                return nil
+            end
         end)
         test.after_each(function()
             policy._app, policy._agent, policy._tool, policy._thinking = saved.app, saved.agent, saved.tool, saved.thinking

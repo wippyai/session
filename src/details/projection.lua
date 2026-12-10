@@ -261,7 +261,9 @@ end
 
 function projection.rows(rows: any, config: any, memo: any?): any
     memo = memo or {}
-    thinking.collect(rows, config, memo, projection.metadata)
+    if consts.session_show_thinking() ~= "none" then
+        thinking.collect(rows, config, memo, projection.metadata)
+    end
     local names, out = {}, {}
     for _, row in ipairs(rows or {}) do
         local meta = projection.metadata(row)
@@ -327,7 +329,7 @@ function projection.history_summary(repo: any, session_id: string, config: any, 
     local latest = projection.row(latest_row, config, names, memo)
     -- Only full thinking text needs the session masks, so load them only then.
     local shown = latest and latest.details and latest.details.thinking
-    if shown and shown.has_full then
+    if shown and shown.level == "full" and shown.availability == "available" then
         local rows, _, mask_err = projection.sensitive_session(repo, session_id, config, memo)
         if not rows then return nil, nil, mask_err end
         latest = projection.row(latest_row, config, names, memo)
