@@ -205,7 +205,9 @@ entries:
       - logger
       - funcs
     imports:
+      attention_availability: wippy.session.process:attention_availability
       ui_action_broker: wippy.session.process:ui_action_broker
+      limited_log: wippy.session.approval:limited_log
       agent_context: wippy.agent:context
       consts: wippy.session:consts
       context_repo: wippy.session.persist:context_repo
@@ -416,7 +418,13 @@ entries:
       type: test
       suite: session
     source: file://attention_control_runtime_test.lua
+    modules: [security, uuid]
     imports:
+      session: wippy.session.process:session
+      session_repo: wippy.session.persist:session_repo
+      context_repo: wippy.session.persist:context_repo
+      attention_availability: wippy.session.process:attention_availability
+      wait_for_boot: app:wait_for_boot
       attention_control_runtime: wippy.session.process:attention_control_runtime
       test: wippy.test:test
     method: run
@@ -448,6 +456,8 @@ entries:
       - hash
       - json
     imports:
+      plugin: wippy.session.process:plugin
+      limited_log: wippy.session.approval:limited_log
       ui_action_broker: wippy.session.process:ui_action_broker
       test: wippy.test:test
     method: run
@@ -467,5 +477,23 @@ entries:
       command_bus: wippy.session.process:command_bus
       context_repo: wippy.session.persist:context_repo
       session_repo: wippy.session.persist:session_repo
+      wait_for_boot: app:wait_for_boot
+    method: run_tests
+
+  - name: session_attention_wiring_test
+    kind: function.lua
+    meta:
+      name: Session Attention control commit wiring
+      type: test
+      suite: session
+    source: file://session_attention_wiring_test.lua
+    modules: [security, uuid, hash]
+    imports:
+      test: wippy.test:test
+      session: wippy.session.process:session
+      command_bus: wippy.session.process:command_bus
+      context_repo: wippy.session.persist:context_repo
+      session_repo: wippy.session.persist:session_repo
+      attention_availability: wippy.session.process:attention_availability
       wait_for_boot: app:wait_for_boot
     method: run_tests

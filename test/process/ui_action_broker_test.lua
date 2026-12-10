@@ -1,6 +1,8 @@
 local test = require("test")
 local ui_action_broker = require("ui_action_broker")
 local json = require("json")
+local plugin = require("plugin")
+local limited_log = require("limited_log")
 
 local function reply_topic(call_id)
     return "session_ui_action_result:" .. hash.sha256(call_id)
@@ -154,6 +156,54 @@ local function inspected_result(action)
 end
 
 local function define_tests()
+    describe("Attention terminal delivery warnings", function()
+        it("bounds WARN lines across sweeps while delivery and termination keep retrying", function()
+            local now, warnings, deliveries, terminations = 1000, {}, 0, 0
+            local original_logger = plugin._logger
+            limited_log.reset()
+            limited_log._now = function() return now end
+            plugin._logger = { warn = function(_, _, fields) warnings[#warnings + 1] = fields end }
+            local ok, err = pcall(function()
+                local broker = harness(nil, { send = function(_, _, payload)
+                    if payload.message_type == "result" then deliveries = deliveries + 1; return false, "injected" end
+                    return true
+                end })
+                broker.deps.warn = plugin.warn_terminal_delivery
+                broker.deps.terminate_receiver = function() terminations = terminations + 1; return false end
+                local runtime = bind(broker, "s1", "conn-1", "host-1")
+                request(broker, runtime, "worker", "call", target("host-1", "one"))
+                broker:handle_disconnect("conn-1")
+                for sweep = 1, 200 do now = 1000 + sweep / 4; broker:expire() end
+                test.eq(#warnings, 1)
+                test.eq(deliveries, 402)
+                test.eq(terminations, 201)
+                test.not_nil(broker.pending.s1)
+                now = 1060
+                broker:expire()
+                test.eq(#warnings, 2)
+                test.eq(warnings[2].suppressed, 200)
+                test.eq(warnings[2].call_id, "call")
+                broker.deps.send = function() return true end
+                broker:expire()
+                test.is_nil(broker.pending.s1)
+                -- Another stuck action of the same tool shares the tool's key.
+                broker.deps.send = function(_, _, payload) return payload.message_type ~= "result", "injected" end
+                local next_runtime = bind(broker, "s2", "conn-2", "host-2")
+                request(broker, next_runtime, "worker-2", "call", target("host-2", "two"))
+                broker:handle_disconnect("conn-2")
+                test.eq(#warnings, 2)
+                now = 1120
+                broker:expire()
+                test.eq(#warnings, 3)
+                test.eq(warnings[3].session_id, "s2")
+                test.is_true(warnings[3].suppressed >= 1)
+            end)
+            plugin._logger = original_logger
+            limited_log._now = nil
+            limited_log.reset()
+            test.is_true(ok, tostring(err))
+        end)
+    end)
     describe("Attention UI action broker", function()
         it("FR-029 retains the terminal claim until confirmed receiver death after two send failures", function()
             local broker = harness(nil, { send = function(_, _, payload)

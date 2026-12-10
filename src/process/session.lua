@@ -417,6 +417,28 @@ local function run_in_background(work: any)
     coroutine.spawn(work)
 end
 
+local function reserve_attention_control(pending)
+    if pending.terminal or not pending.snapshot.groups.context_control.available then return false end
+    -- No yield separates the final availability check from reserving the
+    -- outcome. Once commit starts, only its result may settle the caller.
+    pending.committing = true
+    return true
+end
+
+local function withdraw_attention_controls(controls, session_id, send_result)
+    for _, pending in pairs(controls) do
+        local state = pending.snapshot.groups.context_control
+        if not state.available and not pending.terminal and not pending.committing and not pending.committed then
+            pending.terminal = true
+            send_result(pending.sender, pending.reply_topic, {
+                schema = ATTENTION_CONTROL_RESULT_SCHEMA, request_id = pending.request_id,
+                session_id = session_id, error = "ATTENTION_CONTEXT_UNAVAILABLE", reason = "unavailable",
+                forced_reason = state.reason,
+            })
+        end
+    end
+end
+
 -- The turn boundary, run by the session inbox once the command bus is empty
 -- (turn_boundary_callback). The turn continues for steering that is due, or
 -- ends: the rest of the held queue and the pending answers are settled, and
@@ -1152,17 +1174,7 @@ local function run(args: SessionArgs)
                 local update = msg:payload():data()
                 if msg:from() == args.parent_pid and type(update) == "table" and update.session_id == args.session_id then
                     attention_availability.update(context, update)
-                    for _, pending in pairs(pending_attention_controls) do
-                        local state = pending.snapshot.groups.context_control
-                        if not state.available and not pending.terminal and not pending.committed then
-                            pending.terminal = true
-                            send_attention_control_result(pending.sender, pending.reply_topic, {
-                                schema = ATTENTION_CONTROL_RESULT_SCHEMA, request_id = pending.request_id,
-                                session_id = args.session_id, error = "ATTENTION_CONTEXT_UNAVAILABLE", reason = "unavailable",
-                                forced_reason = state.reason,
-                            })
-                        end
-                    end
+                    withdraw_attention_controls(pending_attention_controls, args.session_id, send_attention_control_result)
                 end
             elseif topic == ATTENTION_CONTROL_REQUEST_TOPIC then
                 local request = msg:payload():data() or {}
@@ -1191,7 +1203,7 @@ local function run(args: SessionArgs)
                                     reply_topic = reply_topic,
                                 }, function(enabled, revision, agent_id)
                                     return context.set_attention_context(enabled, revision, agent_id,
-                                        function() return not pending.terminal and snapshot.groups.context_control.available end,
+                                        function() return reserve_attention_control(pending) end,
                                         function() pending.committed = true end)
                                 end)
                             end
@@ -1353,6 +1365,8 @@ return { run = run, route_input = route_input, flush_held = flush_held,
     settle_exit = settle_exit, turn_boundary = turn_boundary, run_in_background = run_in_background,
     _recovery_hooks = recovery_hooks,
     accept_surfaces = accept_surfaces,
+    reserve_attention_control = reserve_attention_control,
+    withdraw_attention_controls = withdraw_attention_controls,
     write_held_before_form = write_held_before_form,
     commit_held_before_form = commit_held_before_form,
     reference_artifact = reference_artifact, _commit_stop = commit_stop,
