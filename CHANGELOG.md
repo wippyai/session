@@ -28,6 +28,22 @@
 * When this fix and Agent's background-memory recall clarification are published and installed, affected users can remove their local checkpoint-task and memory-label patches. These changes are not included in Session 0.6.8.
 * PostgreSQL also requires the Runtime SQL timestamp-precision fix ([runtime #983](https://github.com/wippyai/runtime/pull/983)) so checkpoint cursors retain fractional seconds.
 
+## [0.9.0](https://github.com/wippyai/session/compare/v0.8.2...v0.9.0) (2026-12-10)
+
+
+### ⚠ BREAKING CHANGES
+
+* **details:** SESSION_SHOW_TOOL_DETAILS is no longer read. Set the package parameter session_show_tool_details on the Session dependency instead. The four details settings are package parameters only.
+
+### Features
+
+* **details:** show provider thinking and check readers of call details ([#138](https://github.com/wippyai/session/issues/138)) ([05d1b36](https://github.com/wippyai/session/commit/05d1b36933ec35ac543661a580c79765999a41ff))
+
+
+### Bug Fixes
+
+* **attention:** settle context controls by commit, limit delivery warnings, prune availability ([#135](https://github.com/wippyai/session/issues/135)) ([ca96965](https://github.com/wippyai/session/commit/ca969654aa6a2632983b45014f2d41574e33dcf3))
+
 ## [0.8.2](https://github.com/wippyai/session/compare/v0.8.1...v0.8.2) (2026-12-09)
 
 
