@@ -770,6 +770,27 @@ local function define_tests()
             end
         end)
 
+        it("keeps the reply, source and error code of a stored turn failure and drops its internal fields", function()
+            local meta = { system_action = "turn_failed", response_id = "reply-1", source_id = "ask-1",
+                error_code = "PROVIDER_ERROR", error_details = { internal = "SECRET-DETAIL" },
+                memory_recall_error = "SECRET-RECALL" }
+            local projected = projection.row({ type = "system", data = "Turn failed: Provider unavailable",
+                metadata = masks.copy(meta) }, {})
+            test.eq(projected.metadata.system_action, "turn_failed")
+            test.eq(projected.metadata.response_id, "reply-1")
+            test.eq(projected.metadata.source_id, "ask-1")
+            test.eq(projected.metadata.error_code, "PROVIDER_ERROR")
+            test.is_nil((json.encode(projected):find("SECRET-", 1, true)))
+            for _, case in ipairs({ { type = "user", action = "turn_failed" }, { type = "system", action = "turn_limit" } }) do
+                local other = masks.copy(meta)
+                other.system_action = case.action
+                local row = projection.row({ type = case.type, data = "text", metadata = other }, {})
+                test.is_nil(row.metadata.response_id, case.type .. ":" .. case.action)
+                test.is_nil(row.metadata.source_id, case.type .. ":" .. case.action)
+                test.is_nil(row.metadata.error_code, case.type .. ":" .. case.action)
+            end
+        end)
+
         it("redacts both legacy repeat-stop notices in messages and latest_message without rewriting storage", function()
             local session_id = fx.new_session({ config = {} })
             local saved_messages_http, saved_session_http = session_messages._http, get_session._http

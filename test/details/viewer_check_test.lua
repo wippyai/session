@@ -196,12 +196,13 @@ local function define_tests()
             consts._details_warn = function(message) warnings[#warnings + 1] = message end
             for name, default in pairs({ session_show_tool_details = "none", session_show_thinking = "none",
                 session_thinking_stream = "live", details_viewer_check = false }) do
-                for _, missing in ipairs({ "not_found", "no_entry", "null_default" }) do
+                for _, missing in ipairs({ "not_found", "no_entry", "no_data", "null_default" }) do
                     consts._details_registry_get = function(id)
                         test.eq(id, "wippy.session:" .. name)
                         if missing == "not_found" then return nil, errors.new({ kind = errors.NOT_FOUND, message = "missing parameter" }) end
                         -- A YAML `default: null` reaches Lua as an entry with no default.
                         if missing == "null_default" then return { data = {} }, nil end
+                        if missing == "no_data" then return {}, nil end
                         return nil, nil
                     end
                     for _ = 1, 3 do test.eq(consts[name](), default, name) end
@@ -260,23 +261,36 @@ local function define_tests()
             for name, default in pairs({ session_show_tool_details = "none", session_show_thinking = "none",
                 session_thinking_stream = "live", details_viewer_check = false }) do
                 local before = #warnings
-                local failed = true
+                local failed, not_found = false, false
+                local value: any = default
+                local unavailable = name == "details_viewer_check" and true or default
                 consts._details_registry_get = function(id)
                     test.eq(id, "wippy.session:" .. name)
+                    if not_found then return nil, errors.new({ kind = errors.NOT_FOUND, message = "missing parameter" }) end
                     if failed then
                         -- An error makes even a returned entry unavailable.
                         return { data = { default = "full" } }, errors.new("registry unavailable")
                     end
-                    return { data = { default = default } }, nil
+                    return { data = { default = value } }, nil
                 end
-                for _ = 1, 3 do test.eq(consts[name](), default, name) end
+                test.eq(consts[name](), default, name .. " before registry error")
+                failed = true
+                for _ = 1, 3 do test.eq(consts[name](), unavailable, name) end
                 test.eq(#warnings, before + 1, name)
                 test.eq(warnings[#warnings], "details parameter unavailable: wippy.session:" .. name .. "; using default")
                 failed = false
                 test.eq(consts[name](), default, name)
                 failed = true
-                test.eq(consts[name](), default, name)
+                test.eq(consts[name](), unavailable, name)
                 test.eq(#warnings, before + 1, name .. " does not warn again after recovery")
+                not_found = true
+                test.eq(consts[name](), default, name .. " NOT_FOUND remains unset")
+                test.eq(#warnings, before + 1, name .. " NOT_FOUND does not warn")
+                not_found = false
+                test.eq(consts[name](), unavailable, name)
+                failed, value = false, {}
+                test.eq(consts[name](), name == "session_thinking_stream" and "after_step" or unavailable, name)
+                test.eq(#warnings, before + 2, name .. " registry error does not share the table cache key")
             end
         end)
 

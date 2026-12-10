@@ -115,6 +115,18 @@ entries:
       wait_for_boot: app:wait_for_boot
     method: run
 
+  - name: api_projection_imports_test
+    kind: function.lua
+    meta:
+      type: test
+      suite: session
+    source: file://api_projection_imports_test.lua
+    modules: [registry]
+    imports:
+      test: wippy.test:test
+      wait_for_boot: app:wait_for_boot
+    method: run
+
   - name: thinking_test
     kind: function.lua
     meta:
