@@ -113,6 +113,76 @@ local function define_tests()
             equal(chunks[2], fixture("thinking_text"))
         end)
 
+        for _, initial in ipairs({ true, false }) do
+            local name = initial and "P2 step_limits_initial_snapshot" or "P2 step_limits_first_chunk_snapshot"
+            it(name, function()
+                local config = { app = "full", level = "full", mode = "live", revision = 4 }
+                local reads, chunks = 0, {}
+                local state = stream.step({ initial_limits = initial and masks.copy(config) or nil,
+                    limits = function() reads = reads + 1; return masks.copy(config) end,
+                    emit = function(chunk) chunks[#chunks + 1] = chunk end })
+                test.eq(reads, 0)
+                for index = 1, 50 do
+                    state:consume({ type = "thinking", content = tostring(index) })
+                    test.eq(reads, initial and 0 or 1)
+                end
+                test.eq(#chunks, 51); test.eq(chunks[1].state, "started")
+                for index = 1, 50 do test.eq(chunks[index + 1].content, tostring(index)) end
+                for _, chunk in ipairs(chunks) do test.eq(chunk.details_revision, 4) end
+                config.revision = 5
+                state:close()
+                test.eq(reads, initial and 1 or 2)
+                test.eq(#chunks, 52); test.eq(chunks[52].state, "finished"); test.eq(chunks[52].details_revision, 5)
+                state:consume({ type = "thinking", content = "late" })
+                state:close()
+                test.eq(chunks[53].content, "late"); test.eq(chunks[53].details_revision, 4)
+                test.eq(reads, initial and 1 or 2, "late chunks and repeated close reuse the snapshot")
+            end)
+        end
+
+        it("P2 initial_limits_normalization", function()
+            for _, value in ipairs({ { app = "summary", level = "full" }, { app = "full", level = "bad" }, {} }) do
+                local chunks = {}
+                local state = stream.step({ initial_limits = value,
+                    emit = function(chunk) chunks[#chunks + 1] = chunk end })
+                state:consume({ type = "thinking", content = "SECRET" })
+                test.eq(#chunks, 1); test.eq(chunks[1].state, "started"); test.eq(chunks[1].details_revision, 0)
+            end
+            -- Without app and mode, the snapshot takes the process defaults (full and live here).
+            local chunks = {}
+            local state = stream.step({ initial_limits = { level = "full" },
+                emit = function(chunk) chunks[#chunks + 1] = chunk end })
+            state:consume({ type = "thinking", content = "visible" })
+            test.eq(#chunks, 2, "the app and mode defaults allow live text")
+            test.eq(chunks[2].content, "visible"); test.eq(chunks[2].details_revision, 0)
+        end)
+
+        it("P2 step_limits_snapshot_is_detached", function()
+            local config = { app = "full", level = "full", mode = "live", revision = 4 }
+            local chunks = {}
+            local state = stream.step({ initial_limits = config, limits = function() return config end,
+                emit = function(chunk) chunks[#chunks + 1] = chunk end })
+            config.level, config.revision = "none", 5
+            state:consume({ type = "thinking", content = "before finish" })
+            state:close()
+            state:consume({ type = "thinking", content = "late" })
+            test.eq(#chunks, 4); test.eq(chunks[1].state, "started"); test.eq(chunks[1].details_revision, 4)
+            test.eq(chunks[2].content, "before finish"); test.eq(chunks[2].details_revision, 4)
+            test.eq(chunks[3].state, "finished"); test.eq(chunks[3].details_revision, 5)
+            test.eq(chunks[4].content, "late"); test.eq(chunks[4].details_revision, 4)
+        end)
+
+        it("P2 finish_keeps_snapshot_revision", function()
+            local chunks, reads = {}, 0
+            local state = stream.step({ initial_limits = { app = "full", level = "full", mode = "live", revision = 4 },
+                limits = function() reads = reads + 1; return { app = "full", level = "full", mode = "live", revision = 3 } end,
+                emit = function(chunk) chunks[#chunks + 1] = chunk end })
+            state:consume({ type = "thinking", content = "text" })
+            state:close()
+            test.eq(reads, 1); test.eq(#chunks, 3); test.eq(chunks[3].state, "finished")
+            for _, chunk in ipairs(chunks) do test.eq(chunk.details_revision, 4) end
+        end)
+
         for _, outcome in ipairs({ "completed", "stopped", "error" }) do
             local name = outcome == "completed" and "thinking_finished" or "thinking_finished_" .. outcome
             it("P2 " .. name, function()
@@ -410,10 +480,17 @@ local function define_tests()
         it("P2 permission_lowering", function()
             for _, level in ipairs({ "none", "summary" }) do
                 policy._agent = function() return {} end
-                local state, chunks = step({ level = level })
-                state:consume({ type = "thinking", content = "SECRET" }); state:close()
-                test.eq(#chunks, 2)
-                for _, chunk in ipairs(chunks) do test.is_nil(chunk.content) end
+                local state, chunks, _, limits = step()
+                state:consume({ type = "thinking", content = "before lowering" })
+                limits.level, limits.revision = level, 5
+                state:consume({ type = "thinking", content = "after lowering" }); state:close()
+                test.eq(#chunks, 4); test.eq(chunks[2].content, "before lowering"); test.eq(chunks[3].content, "after lowering")
+                for index = 1, 3 do test.eq(chunks[index].details_revision, 4) end
+                test.eq(chunks[4].state, "finished"); test.eq(chunks[4].details_revision, 5)
+                local next_state, next_chunks = step({ level = level, revision = 5 })
+                next_state:consume({ type = "thinking", content = "SECRET" }); next_state:close()
+                test.eq(#next_chunks, 2)
+                for _, chunk in ipairs(next_chunks) do test.is_nil(chunk.content); test.eq(chunk.details_revision, 5) end
                 local config = { call_details = { thinking = level } }
                 test.eq(policy.current(config, nil, nil, nil).thinking, level)
                 policy._agent = function() return { { id = policy.TRAIT_ID, context = { thinking = level } } } end
@@ -426,9 +503,17 @@ local function define_tests()
         end)
 
         it("P2 app_none", function()
-            local state, chunks = step({ app = "none" })
-            state:consume({ type = "thinking", content = "SECRET" }); local capture = state:close()
-            test.eq(#chunks, 0); test.eq(capture.thinking, "SECRET")
+            local reads, chunks, clock = 0, {}, 1000
+            stream._now = function() return clock end
+            local state = stream.step({ initial_limits = { app = "none", level = "full", mode = "live", revision = 4 },
+                limits = function() reads = reads + 1; return { app = "full", level = "full", mode = "live", revision = 5 } end,
+                emit = function(chunk) chunks[#chunks + 1] = chunk end,
+                emit_final = function(chunk) chunks[#chunks + 1] = chunk end })
+            state:consume({ type = "thinking", content = "SECRET" })
+            clock = 2000
+            local capture = state:close()
+            test.eq(reads, 0); test.eq(#chunks, 0); test.eq(capture.thinking, "SECRET")
+            test.eq(capture.reasoning.duration_ms, 1000)
         end)
 
         it("P2 revision_queue", function()
@@ -438,11 +523,13 @@ local function define_tests()
             state:consume({ type = "thinking", content = "queued SECRET" })
             config.level = "full"
             state:consume({ type = "thinking", content = "older queue" })
-            state:queue_drained()
             state:consume({ type = "thinking", content = "new receipt" })
             state:close()
-            test.eq(#chunks, 4); test.eq(chunks[3].content, "new receipt"); test.eq(chunks[3].details_revision, 5)
-            test.eq(chunks[4].state, "finished"); test.eq(chunks[4].details_revision, 5)
+            test.eq(#chunks, 6)
+            test.eq(chunks[3].content, "queued SECRET"); test.eq(chunks[4].content, "older queue")
+            test.eq(chunks[5].content, "new receipt")
+            for index = 1, 5 do test.eq(chunks[index].details_revision, 4) end
+            test.eq(chunks[6].state, "finished"); test.eq(chunks[6].details_revision, 5)
         end)
 
         it("P2 unicode_spans", function()
