@@ -84,7 +84,7 @@ local function define_tests()
                 collected = collected + 1
                 return saved.collect(...)
             end
-            local memo = {}
+            local memo: any = {}
             local actual = projection.rows(rows, {}, memo)
             equal(actual, expected)
             test.eq(collected, 1)
