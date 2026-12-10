@@ -1,4 +1,4 @@
-version: "0.8.1" # x-release-please-version
+version: "0.8.2" # x-release-please-version
 namespace: wippy.session
 
 entries:
@@ -596,6 +596,7 @@ entries:
       comment: Prompt construction and formatting library for session messages
     source: file://prompt_builder.lua
     modules:
+      - base64
       - json
       - contract
       - fs

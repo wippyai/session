@@ -1,6 +1,8 @@
 local test = require("test")
 local ui_action_broker = require("ui_action_broker")
 local json = require("json")
+local plugin = require("plugin")
+local limited_log = require("limited_log")
 
 local function reply_topic(call_id)
     return "session_ui_action_result:" .. hash.sha256(call_id)
@@ -154,6 +156,54 @@ local function inspected_result(action)
 end
 
 local function define_tests()
+    describe("Attention terminal delivery warnings", function()
+        it("bounds WARN lines across sweeps while delivery and termination keep retrying", function()
+            local now, warnings, deliveries, terminations = 1000, {}, 0, 0
+            local original_logger = plugin._logger
+            limited_log.reset()
+            limited_log._now = function() return now end
+            plugin._logger = { warn = function(_, _, fields) warnings[#warnings + 1] = fields end }
+            local ok, err = pcall(function()
+                local broker = harness(nil, { send = function(_, _, payload)
+                    if payload.message_type == "result" then deliveries = deliveries + 1; return false, "injected" end
+                    return true
+                end })
+                broker.deps.warn = plugin.warn_terminal_delivery
+                broker.deps.terminate_receiver = function() terminations = terminations + 1; return false end
+                local runtime = bind(broker, "s1", "conn-1", "host-1")
+                request(broker, runtime, "worker", "call", target("host-1", "one"))
+                broker:handle_disconnect("conn-1")
+                for sweep = 1, 200 do now = 1000 + sweep / 4; broker:expire() end
+                test.eq(#warnings, 1)
+                test.eq(deliveries, 402)
+                test.eq(terminations, 201)
+                test.not_nil(broker.pending.s1)
+                now = 1060
+                broker:expire()
+                test.eq(#warnings, 2)
+                test.eq(warnings[2].suppressed, 200)
+                test.eq(warnings[2].call_id, "call")
+                broker.deps.send = function() return true end
+                broker:expire()
+                test.is_nil(broker.pending.s1)
+                -- Another stuck action of the same tool shares the tool's key.
+                broker.deps.send = function(_, _, payload) return payload.message_type ~= "result", "injected" end
+                local next_runtime = bind(broker, "s2", "conn-2", "host-2")
+                request(broker, next_runtime, "worker-2", "call", target("host-2", "two"))
+                broker:handle_disconnect("conn-2")
+                test.eq(#warnings, 2)
+                now = 1120
+                broker:expire()
+                test.eq(#warnings, 3)
+                test.eq(warnings[3].session_id, "s2")
+                test.is_true(warnings[3].suppressed >= 1)
+            end)
+            plugin._logger = original_logger
+            limited_log._now = nil
+            limited_log.reset()
+            test.is_true(ok, tostring(err))
+        end)
+    end)
     describe("Attention UI action broker", function()
         it("FR-029 retains the terminal claim until confirmed receiver death after two send failures", function()
             local broker = harness(nil, { send = function(_, _, payload)
@@ -866,7 +916,7 @@ local function define_tests()
             test.eq(sends[2].payload.status, "confirmed")
         end)
 
-        it("validates a prepared visual before returning it to the tool worker", function()
+        local function check_prepared_delivery(delivery, rejected)
             local validated_file, validated_actor, validated_session
             local broker, sends = harness(nil, {
                 validate_prepared_file = function(prepared_file, actor_id, session_id)
@@ -896,10 +946,19 @@ local function define_tests()
                     byte_size = 128,
                     sha256 = "sha256:" .. string.rep("b", 64),
                     scope = "target",
+                    delivery = delivery,
                 },
             }
 
-            test.is_true(broker:result("user-hub-pid", "conn-1", "s1", result))
+            local accepted, err = broker:result("user-hub-pid", "conn-1", "s1", result)
+            if rejected then
+                test.is_false(accepted)
+                test.eq(err, "prepared file is required for terminal status")
+                test.is_nil(validated_file)
+                test.eq(#sends, 1)
+                return
+            end
+            test.is_true(accepted)
             test.eq(validated_file.uuid, "file-1")
             test.eq(validated_actor, "user-1")
             test.eq(validated_session, "s1")
@@ -908,7 +967,33 @@ local function define_tests()
             test.eq(sends[2].topic, reply_topic("call-visual"))
             test.eq(sends[2].payload.status, "prepared")
             test.eq(sends[2].payload.prepared_file.sha256, result.prepared_file.sha256)
+            test.eq(sends[2].payload.prepared_file.delivery, delivery)
+        end
+
+        it("keeps tool result delivery after visual validation", function()
+            check_prepared_delivery("tool_result")
         end)
+
+        it("keeps composer delivery after visual validation", function()
+            check_prepared_delivery("composer")
+        end)
+
+        it("accepts a prepared visual without delivery", function()
+            check_prepared_delivery(nil)
+        end)
+
+        for _, case in ipairs({
+            { name = "unsupported string", value = "unsupported" },
+            { name = "empty string", value = "" },
+            { name = "boolean", value = true },
+            { name = "number", value = 1 },
+            { name = "table", value = {} },
+            { name = "mixed case", value = "Tool_Result" },
+        }) do
+            it("rejects prepared visual delivery with " .. case.name, function()
+                check_prepared_delivery(case.value, true)
+            end)
+        end
 
         it("returns one terminal error when prepared visual integrity validation fails", function()
             local broker, sends = harness(nil, {

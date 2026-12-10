@@ -1,5 +1,12 @@
 local test = require("test")
 local attention_control_runtime = require("attention_control_runtime")
+local session = require("session")
+local session_repo = require("session_repo")
+local context_repo = require("context_repo")
+local availability = require("attention_availability")
+local wait_for_boot = require("wait_for_boot")
+local security = require("security")
+local uuid = require("uuid")
 
 local function harness()
     local now = 1000
@@ -62,6 +69,60 @@ end
 
 local function define_tests()
     describe("Attention Session control authority", function()
+        for _, loss_at in ipairs({ "before guard", "after guard" }) do
+            it("keeps availability loss " .. loss_at .. " consistent with the committed setting", function()
+                wait_for_boot.run()
+                local actor = security.actor()
+                local sid, cid = uuid.v7(), uuid.v7()
+                test.is_nil(select(2, context_repo.create(cid, "primary", "{}")))
+                test.is_nil(select(2, session_repo.create(sid, actor:id(), cid, "Attention commit race", "test",
+                    {}, { attention_context = { enabled = true } })))
+                local ok, err = pcall(function()
+                    local pending = { sender = "worker", reply_topic = "reply", request_id = "call",
+                        snapshot = { conn_pid = "conn", groups = {} } }
+                    for _, group in ipairs(availability.GROUPS) do pending.snapshot.groups[group] = { available = true } end
+                    local replies, guard_called = {}, false
+                    local function send(_, _, response) replies[#replies + 1] = response end
+                    local function withdraw()
+                        availability.reduce(pending.snapshot, "conn", availability.off("config_off"))
+                        session.withdraw_attention_controls({ pending }, sid, send)
+                    end
+                    if loss_at == "before guard" then withdraw() end
+                    local value, update_err = session_repo.update_attention_context(sid, false, 1, "agent:agent", nil,
+                        function()
+                            guard_called = true
+                            local allowed = session.reserve_attention_control(pending)
+                            -- Inject the inbox event after its final check, before
+                            -- the real commit and the committed callback.
+                            if loss_at == "after guard" then withdraw() end
+                            return allowed
+                        end,
+                        function() pending.committed = true end)
+                    if not pending.terminal then
+                        pending.terminal = true
+                        send(nil, nil, { attention_context = value, error = update_err })
+                    end
+                    test.is_true(guard_called)
+                    test.eq(#replies, 1)
+                    local stored = assert(session_repo.get(sid, actor:id()))
+                    if loss_at == "before guard" then
+                        test.eq(replies[1].error, "ATTENTION_CONTEXT_UNAVAILABLE")
+                        test.is_true(stored.attention_context.enabled)
+                        test.eq(stored.attention_context.revision, 1)
+                        test.is_nil(pending.committed)
+                    else
+                        test.is_false(stored.attention_context.enabled)
+                        test.eq(stored.attention_context.revision, 2)
+                        test.is_nil(replies[1].error)
+                        test.eq(replies[1].attention_context.revision, 2)
+                        test.is_true(pending.committed)
+                    end
+                end)
+                session_repo.delete(sid)
+                context_repo.delete(cid)
+                test.is_true(ok, tostring(err))
+            end)
+        end
         it("consumes one grant and replays an exact duplicate once without another update", function()
             local runtime, update, _, update_count = harness()
             local capability = attention_control_runtime.issue(runtime, {
