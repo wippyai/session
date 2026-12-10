@@ -518,7 +518,7 @@ entries:
     meta:
       description: LLM module, the session builds its prompts through it
     component: "wippy/llm"
-    version: ">=0.5.22"
+    version: ">=0.5.31"
     parameters:
       - name: process_host
         value: app:processes
@@ -764,4 +764,20 @@ entries:
       prompt_builder: wippy.session:prompt_builder
       context_attachments: wippy.session:context_attachments
       test: wippy.test:test
+    method: run
+
+  - name: thinking_projection_test
+    kind: function.lua
+    meta:
+      type: test
+      suite: session
+    source: file://details/thinking_projection_test.lua
+    modules: [json]
+    imports:
+      test: wippy.test:test
+      consts: wippy.session:consts
+      policy: wippy.session.details:policy
+      masks: wippy.session.details:masks
+      thinking: wippy.session.details:thinking
+      projection: wippy.session.details:projection
     method: run

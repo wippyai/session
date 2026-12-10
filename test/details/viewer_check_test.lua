@@ -602,20 +602,28 @@ local function define_tests()
             test.eq(#result.logs, 1); equal(result.logs[1], expected)
             equal(result.order, { "audit", "response" })
             test.eq(result.body.count, expected.fields.rows)
+            session_messages.handler()
+            test.eq(#result.logs, 2); equal(result.logs[2], expected)
+            equal(result.order, { "audit", "response", "audit", "response" })
             test.not_nil(saved.history._now():match("^%d%d%d%d%-%d%d%-%d%dT%d%d:%d%d:%d%dZ$"))
         end)
 
-        it("audit_empty_and_failure", function()
+        it("audit_empty", function()
             local case = scenario()
             case.input.history_page.messages = {}
             local result = install(case)
             session_messages.handler()
             test.eq(result.status, 200); test.eq(#result.logs, 1)
             test.eq(result.logs[1].fields.rows, 0); test.eq(#result.body.messages, 0)
-            case = scenario()
-            result = install(case, { log_error = true })
+        end)
+
+        it("audit_failure_returns_500_without_history", function()
+            local result = install(scenario(), { log_error = true })
             session_messages.handler()
-            test.eq(result.status, 200); equal(result.body, case.expected.history)
+            test.eq(result.status, 500)
+            equal(result.body, { success = false, error = "Failed to write the history-read audit record" })
+            test.eq(#result.logs, 0)
+            equal(result.order, { "audit", "response" })
         end)
 
         it("audit_off", function()
@@ -644,7 +652,7 @@ local function define_tests()
             stored.metadata.thinking = assistant.details.thinking.text
             stored.metadata.thinking_kind = assistant.metadata.reasoning.kind
             stored.metadata.details = { v = 1, thinking = "full", policy_revision = 1 }
-            equal(projection.row(stored, config), assistant)
+            equal(projection.row(stored, config, nil, { thinking_values = {} }), assistant)
             local value = capabilities.describe()
             test.eq(value.details_viewer_check, false)
             value.details_viewer_check, value.attention, value.message_receipt, value.steering, value.tool_approval = nil, nil, nil, nil, nil

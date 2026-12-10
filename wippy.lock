@@ -9,8 +9,8 @@ modules:
       version: 0.3.18
       hash: c7e71b358539b450b49b55e725f60f2dac8218e1c596cf3a473ce71e36b10a9b
     - name: wippy/llm
-      version: 0.5.22
-      hash: 71e896fb8594df1817be96f4b999e8d7a27afab25648a05c5b5e01b6d361c906
+      version: 0.5.31
+      hash: ba35ac8157c34c31ec6157098d356bb31de0739a6a6f49f8ca3ddc9af29b9085
     - name: wippy/migration
       version: 0.3.26
       hash: cf4848ad3f8ba8d31d944b2f3a7274bc2b7cf2888dd80f0db63b2c71a85f89c1
