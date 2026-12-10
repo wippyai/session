@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.9.1](https://github.com/wippyai/session/compare/v0.9.0...v0.9.1) (2026-12-10)
+
+
+### Bug Fixes
+
+* **details:** release-review fixes for Session 0.9.1 ([#141](https://github.com/wippyai/session/issues/141)) ([80b4a8a](https://github.com/wippyai/session/commit/80b4a8a19d318e55887f93ad080ffd5c98f54226))
+
 ## [0.9.0](https://github.com/wippyai/session/compare/v0.8.2...v0.9.0) (2026-12-10)
 
 
