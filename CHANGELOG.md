@@ -1,33 +1,5 @@
 # Changelog
 
-## Unreleased
-
-### ⚠ BREAKING CHANGES
-
-* `SESSION_SHOW_TOOL_DETAILS` is no longer read; set the package parameter `session_show_tool_details` on the Session dependency instead.
-* The new `session_show_thinking`, `session_thinking_stream` and `details_viewer_check` settings are package parameters only. Set them in the Session dependency's `parameters:`, or use `-o wippy.session:<name>:default=<value>` on the command line.
-
-### Documentation
-
-* Finalize the Phase 3 viewer-check and history-read audit contract in
-  `docs/call-details-protocol.md`. Add fixtures for descriptor-only live
-  events, REST denials, failed checks, audit fields and setting parsing.
-
-### Features
-
-* Add the package parameter `details_viewer_check`, disabled by default. Invalid set values enable the check and log one warning when parsed. A null value counts as absent. Checked REST reads can only lower detail levels. Live events carry descriptors without detail content, and each history read writes a content-free `session.details.audit` record.
-* Enable the viewer check only with the Web Host release that loads checked details. Web Host 1.0.74 and older have no checked loader, so permitted live tool content appears unavailable until a history read when the check is on.
-* Add the package parameter `session_show_thinking`, with `none`, `summary` and `full` levels. Its default is `none`, which sends no thinking stream chunks.
-* Add the package parameter `session_thinking_stream`, with `live` and `after_step` modes. Its default is `live`. Live text requires full app and step permission; after_step sends markers and delivers masked text through history.
-* Add the assistant `thinking` detail part and content-free `metadata.reasoning`, containing only `duration_ms` and `kind`. History uses saved and current permissions and masks, and exposes the step ID as `response_id`.
-
-### Bug Fixes
-
-* Preserve manual session names during automatic title generation. Running sessions publish both title paths through the existing owner using the stored title; renaming a stopped session persists without starting it.
-* Keep the originating user-request text in prompts after a mid-turn checkpoint, alongside the summary and newest tool results. Preserve user authority, avoid reloading summarized attachments, and keep later user turns distinct from the checkpointed request. Bound restored excerpts to 6000 UTF-8 bytes while retaining both ends, and place the original task before retained steering even when its anchor is unavailable. The resume note preserves later corrections and completed progress.
-* When this fix and Agent's background-memory recall clarification are published and installed, affected users can remove their local checkpoint-task and memory-label patches. These changes are not included in Session 0.6.8.
-* PostgreSQL also requires the Runtime SQL timestamp-precision fix ([runtime #983](https://github.com/wippyai/runtime/pull/983)) so checkpoint cursors retain fractional seconds.
-
 ## [0.9.0](https://github.com/wippyai/session/compare/v0.8.2...v0.9.0) (2026-12-10)
 
 
