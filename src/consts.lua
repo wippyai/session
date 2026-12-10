@@ -432,13 +432,17 @@ function consts.normalize_thinking_stream(value: any): string
     return "after_step"
 end
 
+local ERROR_KEY: any = {}
 local registry_warnings: {[string]: boolean} = {}
 local function parameter(id: string): any
     local entry, err = (consts._details_registry_get or registry.get)(id)
     if err then
-        if not errors.is(err, errors.NOT_FOUND) and not registry_warnings[id] then
-            registry_warnings[id] = true
-            details_warn("details parameter unavailable: " .. id .. "; using default")
+        if not errors.is(err, errors.NOT_FOUND) then
+            if not registry_warnings[id] then
+                registry_warnings[id] = true
+                details_warn("details parameter unavailable: " .. id .. "; using default")
+            end
+            return ERROR_KEY
         end
         return nil
     end
@@ -449,13 +453,16 @@ end
 -- Parse each setting once per value, rather than warning on each row/chunk.
 -- registry.get returns a new table on each call, and every table is invalid,
 -- so all tables share one key. NaN is not equal to itself, so it gets a key
--- too. The keys are private tables, so no other value is equal to them.
+-- too. Registry errors have a separate key from real values, including nil.
+-- The keys are private tables, so no other value is equal to them.
 local TABLE_KEY, NAN_KEY = {}, {}
 local parsed_details: any = {}
 local function setting(id: string, normalize: any): any
     local value = (consts._details_param or parameter)(id)
     local key = value
-    if type(value) == "table" then key = TABLE_KEY elseif value ~= value then key = NAN_KEY end
+    if value == ERROR_KEY then
+        value = id == consts.PARAM_IDS.DETAILS_VIEWER_CHECK and true or nil
+    elseif type(value) == "table" then key = TABLE_KEY elseif value ~= value then key = NAN_KEY end
     local saved = parsed_details[id]
     if not saved or saved.key ~= key then
         saved = { key = key, level = normalize(value) }

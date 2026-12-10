@@ -73,8 +73,10 @@ target. For example, the P1 requirement is:
 ```
 
 A missing registry entry reads as an unset parameter without a warning.
-Other registry errors read as unset and log one WARN per setting, even across
-repeated reads.
+Other registry errors turn `details_viewer_check` on (fail closed). The other
+settings read as unset. Each setting logs one WARN for registry errors, even
+across repeated reads and recoveries. After recovery, reads use the current
+registry value again.
 
 An absent stream mode uses `live` without a warning. An empty or invalid stream
 mode, including a boolean, uses `after_step` and logs one WARN for that setting
@@ -347,6 +349,10 @@ metadata. Non-call and non-assistant rows keep only `context_attachments`,
 `input`, `session_form`, `file_uuids`, `artifact_id`, `system_action`,
 `to_model`, `to_agent`, `from_agent` and `model`. These fields support the
 Web Host's attachment, input, form, artifact and agent/model change readers.
+A `system` row with `system_action = "turn_failed"` also keeps the scalar
+values of `response_id`, `source_id` and `error_code`, so a client can match
+the stored failure to the live error of the same reply. Its `error_details`
+and `memory_recall_error` are not returned.
 Internal checkpoint fields are excluded even when their anchor is a user
 row or the session read returns it as `latest_message`. The complete
 allow list for call and assistant rows is:

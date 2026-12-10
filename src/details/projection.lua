@@ -18,6 +18,7 @@ local DISPLAY_KEYS = { "title", "description", "agent", "target_agent" }
 -- system agent/model changes. Internal checkpoint/provider fields never pass.
 local MESSAGE_KEYS = { "file_uuids", "context_attachments", "input", "session_form",
     "artifact_id", "system_action", "to_model", "to_agent", "from_agent", "model" }
+local TURN_FAILED_KEYS = { "response_id", "source_id", "error_code" }
 
 local function select_keys(value: any, keys: any): any
     local out: any = {}
@@ -188,6 +189,11 @@ function projection.row(row: any, config: any, private_names: any, memo: any?): 
     if not call and row.type ~= "assistant" then
         out.metadata = {}
         for _, key in ipairs(MESSAGE_KEYS) do out.metadata[key] = masks.copy(meta[key]) end
+        -- A stored turn failure names its reply, its user message and its error code, so a
+        -- client can match it to the live error. error_details and memory_recall_error stay internal.
+        if row.type == "system" and meta.system_action == "turn_failed" then
+            for key, value in pairs(select_keys(meta, TURN_FAILED_KEYS)) do out.metadata[key] = value end
+        end
         if meta.file_uuids then out.file_uuids = masks.copy(meta.file_uuids) end
         return out
     end
