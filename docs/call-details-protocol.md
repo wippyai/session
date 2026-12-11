@@ -632,9 +632,13 @@ reasoning. The preview uses section 5.2; full `text` has no truncation.
 Use the lowest saved and current thinking levels from section 3. The session
 ceiling is `session.details.thinking` (section 8); each row can be lower.
 History envelopes, rows and session reads use the same `details_revision`.
-Thinking chunks carry the revision used to filter them. Recheck current
-limits before sending a chunk, and discard queued content on a newer
-revision. `thinking_stream: true` never raises a row or step below full.
+Session reads thinking limits once at the start of each model step. Changes
+during a step apply from the next step. The start marker and text chunks keep
+the step's start revision; the closing marker carries the newest revision,
+never an older revision than the step snapshot. A client that knows a newer
+revision drops older chunks. When the step starts with app thinking `none`,
+Session makes no further limits read and emits no thinking events.
+`thinking_stream: true` never raises a row or step below full.
 Revision changes invalidate content by section 7, not by changing a kind.
 
 ### 9.2 Stream ownership, identity and timing

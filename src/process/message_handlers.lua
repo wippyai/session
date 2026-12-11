@@ -1614,10 +1614,12 @@ function message_handlers.thinking_limits(ctx: any): any
     local app, mode = consts.session_show_thinking(), consts.session_thinking_stream()
     if consts.details_viewer_check() then mode = "after_step" end
     local config = ctx.config
+    if app == "none" then return { app = app, level = "none", mode = mode,
+        revision = details_policy.revision(config), config = config } end
     local repo = ctx.writer._session_repo
     -- Trusted service updates commit outside this process, before its mailbox
-    -- receives the new revision. Markers need the same fresh read as live text.
-    if app ~= "none" and repo and type(repo.get) == "function" then
+    -- receives the new revision. Read at step start and for the closing marker.
+    if repo and type(repo.get) == "function" then
         local session = repo.get(ctx.session_id, ctx.user_id)
         -- A failed policy read cannot authorize live content.
         if not session then return { app = app, level = "none", mode = mode,
@@ -1947,7 +1949,7 @@ function message_handlers.agent_step(ctx, op)
 
     local visible_stream = false
     -- Use a fresh classification snapshot for the private-step decision and
-    -- the first stream revision. The writer stamps details at write time.
+    -- all thinking text. The writer stamps details at write time.
     local step_limits = message_handlers.thinking_limits(ctx)
     local thinking_classification = details_policy.thinking_stamp(step_limits.config, ctx.config.agent_id)
     local filtered_target, close_stream, stream_err = details_stream.open(runtime_options.stream_target, response_id, function()
@@ -1957,6 +1959,7 @@ function message_handlers.agent_step(ctx, op)
     end, {
         session_id = ctx.session_id,
         revision = step_limits.revision,
+        initial_limits = step_limits,
         limits = function() return message_handlers.thinking_limits(ctx) end,
         relay = relay_final,
     })

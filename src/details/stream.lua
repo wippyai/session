@@ -26,9 +26,10 @@ function stream.step(options: any): any
     options = options or {}
     local state: any = { chunks = {}, kinds = {}, duration_ms = json.null, finished = false, discarded = false }
     local first, revision = nil, options.revision
-    local obsolete = false
-    local function limits(): any
-        local value = options.limits and options.limits() or {}
+    local function limits(initial: any?): any
+        local source = initial or (options.limits and options.limits()) or {}
+        local value: any = {}
+        for key, item in pairs(source) do value[key] = item end
         value.app = value.app or consts.session_show_thinking()
         value.mode = value.mode or consts.session_thinking_stream()
         value.viewer_check = consts.details_viewer_check()
@@ -39,15 +40,15 @@ function stream.step(options: any): any
         -- goes back to an older revision: a Host that has seen the newer one
         -- would drop the finish marker.
         if revision ~= nil and value.revision < revision then value.revision = revision end
-        if revision ~= nil and value.revision > revision then obsolete = true end
         revision = value.revision
         return value
     end
+    local snapshot = options.initial_limits and limits(options.initial_limits) or nil
     -- final: the marker closes the step. It goes through options.emit_final
     -- when the caller gives one, because the turn's own end follows it there.
     local function emit(fields: any, current: any, text: boolean?, final: boolean?)
         if current.app == "none" then return end
-        if text and (state.suppress_text or obsolete or current.level ~= "full" or current.app ~= "full" or current.mode ~= "live") then return end
+        if text and (state.suppress_text or current.level ~= "full" or current.app ~= "full" or current.mode ~= "live") then return end
         fields.type, fields.session_id, fields.response_id = "thinking", options.session_id, options.response_id
         fields.details_revision = current.revision
         local deliver = (final and options.emit_final) or options.emit
@@ -56,17 +57,15 @@ function stream.step(options: any): any
     function state:finish(outcome: string, current: any?, final: boolean?)
         if first == nil or self.finished then return end
         self.duration_ms, self.finished = elapsed(first), true
-        current = current or limits()
+        current = current or (snapshot.app == "none" and snapshot or limits())
         emit({ state = "finished", duration_ms = current.viewer_check and json.null or self.duration_ms, outcome = outcome }, current, nil, final)
-    end
-    function state:queue_drained()
-        obsolete = false
     end
     function state:consume(chunk: any)
         if type(chunk) ~= "table" then return end
         if self.discarded and chunk.type == "thinking" then return end
         if chunk.type == "thinking" then
-            local current = limits()
+            snapshot = snapshot or limits()
+            local current = snapshot
             if first == nil then
                 first = now()
                 emit({ state = "started" }, current)
@@ -166,14 +165,6 @@ function stream.open(target: any, id: string, before_visible: any?, options: any
             local selected = channel.select({ input:case_receive(), stop:case_receive() })
             if selected.channel == stop or not selected.ok then break end
             forward(selected.value)
-            -- A revision change invalidates all content already queued. Only
-            -- receipts after that queue is empty can start sending text again.
-            while true do
-                local queued = channel.select({ input:case_receive(), default = true })
-                if queued.default or not queued.ok then break end
-                forward(queued.value)
-            end
-            state:queue_drained()
         end
         -- Drain chunks already delivered before the completed step.
         while true do

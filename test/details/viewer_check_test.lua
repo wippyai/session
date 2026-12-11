@@ -558,17 +558,20 @@ local function define_tests()
         end)
 
         it("thinking_no_late_delta", function()
-            local chunks, clock = {}, 0
+            local chunks, clock, reads = {}, 0, 0
             stream._now = function() return clock end
-            local state = stream.step({ limits = function() return { app = "full", level = "full", mode = "live" } end,
+            local state = stream.step({ initial_limits = { app = "full", level = "full", mode = "live", revision = 4 },
+                limits = function() reads = reads + 1; return { app = "full", level = "full", mode = "live", revision = 5 } end,
                 emit = function(chunk) chunks[#chunks + 1] = chunk end })
             state:consume({ type = "thinking", content = "first" })
+            test.eq(reads, 0, "viewer checking normalizes the supplied snapshot without a lookup")
             clock = 12
             state:consume({ type = "tool_call" })
-            state:queue_drained()
             state:consume({ type = "thinking", content = "late" })
             local capture = state:close()
             test.eq(#chunks, 2); test.eq(chunks[2].duration_ms, NULL)
+            test.eq(reads, 1, "only the finish refreshes limits, including after a late delta")
+            test.eq(chunks[1].details_revision, 4); test.eq(chunks[2].details_revision, 5)
             for _, chunk in ipairs(chunks) do test.is_nil(chunk.content); test.is_nil(chunk.text) end
             test.eq(capture.thinking, "firstlate"); test.eq(capture.reasoning.duration_ms, 12)
         end)

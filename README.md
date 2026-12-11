@@ -47,6 +47,9 @@ Set `session_thinking_stream` to `live`
 thinking permission. `after_step` sends only markers during the step and
 delivers masked thinking through history.
 
+Changes to these thinking settings or a session's thinking level apply from
+the next model step.
+
 Set `details_viewer_check` to boolean
 `true`/`false` or string `"true"`/`"false"`. The default is false. Invalid
 values enable the check and log a warning. All setting strings are case-sensitive;
