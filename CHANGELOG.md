@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.9.3](https://github.com/wippyai/session/compare/v0.9.2...v0.9.3) (2026-12-11)
+
+
+### Performance Improvements
+
+* **details:** read thinking limits once per model step ([#146](https://github.com/wippyai/session/issues/146)) ([d7fc5ec](https://github.com/wippyai/session/commit/d7fc5eca3d45736772e5ca1c6d39614af91ad5f5))
+
 ## [0.9.2](https://github.com/wippyai/session/compare/v0.9.1...v0.9.2) (2026-12-10)
 
 
