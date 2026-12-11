@@ -283,8 +283,8 @@ Sessions started on Session 0.7.x keep working after the upgrade, and any privat
 
 - No product uses tool approval yet (Kickside, the consumer app and the framework were checked on 2026-12-01). Only the Demo uses it. So no migration of user data is planned beyond FR-032.
 - Defaults for Attention changes that the owner has not decided, taken from the source review of 2026-12-01: a hidden chat panel removes UI actions and visual capture but keeps reads; switching off does not interrupt an answer that is already streaming; a reconnect needs a new turn to get Attention back; a turn that no browser started runs without Attention.
-- Today the Host sends only its identity and the UI action switch with each message, and an app configuration change reaches the Session only with the next message. FR-024 needs a new declaration and a live update from the Host.
-- Today the Host ends a waiting UI action as stale when its chat is hidden. FR-029 changes this: the action keeps waiting while the chat is hidden, up to its timeout, like an approval card.
+- Before Web Host 1.0.74 and Session 0.8.0, the Host sent only its identity and the UI action switch with each message, and an app configuration change reached the Session only with the next message. FR-024 added a declaration and a live update from the Host.
+- Before Web Host 1.0.74, the Host ended a waiting UI action as stale when its chat was hidden. FR-029 changes this: the action keeps waiting while the chat is hidden, up to its timeout, like an approval card.
 - Owner decision 2026-12-01: Attention is on only with `attention.enabled: true` (FR-028). An app that uses the Attention trait without this flag loses reads and UI actions after the upgrade. On 2026-12-01 the consumer app and Kickside set no Attention configuration and use no Attention trait. The Demo uses the Attention trait (agent "Ask Wippy") and already sets `enabled: true`. So the change affects none of them. The release notes name the change and the fix.
 - Owner decision 2026-12-01: a grant made under Session 0.7.4 that also covered a private tool is left as it is. After the upgrade it disappears from the user's grants list but still covers the public tools. This is a known limit, named in the release notes.
 - A chat that is mounted but hidden still counts as a place where the user can answer; the Session may wait up to the card timeout. This is known since Host 1.0.72.
@@ -294,12 +294,10 @@ Sessions started on Session 0.7.x keep working after the upgrade, and any privat
 - Masks and `display` levels limit what clients see. Stored data and the model's context keep the original values.
 - Under `require: all_strict`, Attention reads, the context setting and highlight are not available. This follows from the rule and was accepted by the owner.
 
-## Delivery status (2026-12-01)
+## Delivery status (2026-12-11)
 
 | Requirements | Status |
 |---|---|
-| FR-001, FR-004, FR-005, FR-007 to FR-022, FR-032 | Built and tested in Session PR #130 (not merged, not released). |
-| FR-002, FR-003 | Built, except the `tool_asks_user` type and its table column. |
-| FR-033 | Checked with Host 1.0.73 and 1.0.74. Host 1.0.72 was not checked again after the private tool rule. |
+| FR-001 to FR-032 | Released in Session 0.8.0 (2026-12-07), with Web Host 1.0.74. Later fixes are in Session 0.8.1 to 0.9.2. |
+| FR-033 | Checked on the published Session 0.8.0 with Hosts 1.0.72, 1.0.73 and 1.0.74 on Chromium, Firefox and WebKit, after the private tool rule. |
 | FR-034 | Met by Session 0.7.4 as released. |
-| FR-006, FR-023 to FR-031 | Not built. Approved design. |

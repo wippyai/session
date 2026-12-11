@@ -136,8 +136,9 @@ The app default is always a limit.
 | Viewer | A denial lowers the part to `none` | P3 |
 | Host | Browser preferences, and P2 `data-thinking-permission`, can hide more locally | P1 tools, P2 thinking |
 
-The lowest level wins. Only trusted app code or the owner through an
-authenticated command can change session configuration. Model output never
+The lowest level wins. Only trusted app code can change
+`config.call_details`. There is no authenticated owner command for this
+setting. Model output never
 raises a level. An invalid agent trait hides every part for that agent and
 logs a warning. An unknown tool display level reads as `none`.
 
@@ -203,6 +204,11 @@ The result mask list also applies to a structured failure stored in
 `metadata.result`, but error visibility still controls that failure.
 There is no secret-name or pattern detector in version 1. A scalar error
 containing a secret must be hidden or masked at the root.
+
+A tool cannot mark fields that an approval reviewer must always see. A
+sensitive field stays masked on the approval card too, and the preview
+limits of section 5.2 can cut a long value that the reviewer needs. Keep
+consent information short and outside the sensitive paths.
 
 Storage and provider replay retain full original values. Signatures,
 encrypted or redacted reasoning payloads, provider metadata and internal
