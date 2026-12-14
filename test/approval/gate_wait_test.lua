@@ -1109,11 +1109,14 @@ local function define_tests()
                 and at["stop:blocked"] < at["release:committed"], observed)
             test.is_true(at["stop:locked"] ~= nil and at["stop:locked"] < at["stop:committed"]
                 and at["stop:committed"] < at["execute"], observed)
-            -- The release had committed when Stop got the lock. The list
-            -- order of "release:committed" and "stop:locked" does not show
-            -- this: on PostgreSQL the commit frees the row lock, and the Stop
-            -- coroutine can record before the release coroutine does.
-            test.eq(at["stop:saw_released"], at["stop:locked"] + 1, observed)
+            -- The release had committed when Stop got the lock: the batch that
+            -- Stop read while it held the lock is released. The list order of
+            -- "release:committed" and "stop:locked" does not show this: on
+            -- PostgreSQL the commit frees the row lock, and the Stop coroutine
+            -- can record before the release coroutine does. Stop's read can
+            -- yield, so other records can come between "stop:locked" and it.
+            test.is_true(at["stop:saw_released"] ~= nil and at["stop:locked"] < at["stop:saw_released"]
+                and at["stop:saw_released"] < at["stop:committed"], observed)
             test.eq(order[#order], "execute", observed)
             test.eq(caller.cancel, ctx.coordinator.cancel, "the caller got the turn's cancellation channel")
             test.is_false(channel.select({ ctx.coordinator.cancel:case_receive(), default = true }).default == true,
