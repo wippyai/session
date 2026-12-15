@@ -309,6 +309,68 @@ local function define_tests()
             test.eq(saved[1].metadata.artifact_id, "artifact-1")
         end)
 
+        it("refuses user packaged artifacts in protected sessions and stores them otherwise", function()
+            local content = '{"name":"@app/report","version":"1.0.0","specification":"wippy-component-1.0",'
+                .. '"wippy":{"type":"page","path":"index.html"}}'
+            local command = { command = consts.COMMANDS.ARTIFACT, request_id = "artifact-request", artifacts = {
+                { title = "Report", content = content, content_type = consts.CONTENT_TYPES.JSON,
+                    instructions = false },
+            } }
+            for _, protected in ipairs({ true, false }) do
+                local ctx, bus, saved, _, errors = fixture()
+                local artifacts = {} :: {any}
+                local updates = {} :: {any}
+                if protected then
+                    ctx.config.tool_approval = { active = true, require = "all", approve_all = "off",
+                        timeout_seconds = 900, max_requests_per_turn = 10, revision = 1 }
+                end
+                ctx.writer.create_artifact = function(_self, id, kind, title, body, meta)
+                    table.insert(artifacts, { artifact_id = id, kind = kind, title = title,
+                        content = body, meta = meta })
+                    return id
+                end
+                ctx.upstream.update_session = function(_self, update)
+                    table.insert(updates, update)
+                end
+                ctx.queue_empty_callback = function()
+                    command_bus.stop(bus)
+                    return true
+                end
+                bus:mount_op_handler(consts.OP_TYPE.CONTROL_ARTIFACTS, control_handlers.control_artifacts)
+
+                local routed, route_err = session.route_input(ctx, bus, consts.TOPICS.COMMAND, command, {})
+
+                test.is_nil(route_err)
+                test.is_true(routed)
+                test.eq(#bus.ops, 1)
+                test.eq(bus.ops[1].type, consts.OP_TYPE.CONTROL_ARTIFACTS)
+                test.is_true(bus.ops[1].user_command)
+                local ok, err = bus:run()
+
+                test.is_nil(err)
+                test.is_true(ok)
+                if protected then
+                    test.eq(#errors, 1)
+                    test.eq(errors[1].id, "artifact-request")
+                    test.eq(errors[1].code, "isolation_required")
+                    test.eq(#artifacts, 0)
+                    test.eq(#saved, 0)
+                    test.eq(#updates, 0)
+                else
+                    test.eq(#errors, 0)
+                    test.eq(#artifacts, 1)
+                    test.eq(artifacts[1].kind, consts.ARTIFACT_TYPES.INLINE)
+                    test.eq(artifacts[1].title, "Report")
+                    test.eq(artifacts[1].content, content)
+                    test.eq(artifacts[1].meta.content_type, consts.CONTENT_TYPES.JSON)
+                    test.eq(saved[1].type, consts.MSG_TYPE.ARTIFACT)
+                    test.eq(saved[1].metadata.artifact_id, artifacts[1].artifact_id)
+                    test.eq(#updates, 1)
+                    test.eq(updates[1].artifact_added, artifacts[1].artifact_id)
+                end
+            end
+        end)
+
         it("stores artifact references while a stopped turn drains", function()
             local ctx, bus, saved = fixture()
             bus.state = "running"

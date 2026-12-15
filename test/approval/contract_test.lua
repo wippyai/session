@@ -166,6 +166,17 @@ local function find_last(sent: {any}, pred: any): any
     return found
 end
 
+-- The gate publishes its events after the commit that `fx.pending` waits
+-- for, so a message can reach `sent` a moment after the requests exist.
+local function await_sent(sent: {any}, pred: any, last: boolean?): any
+    for _ = 1, 250 do
+        local found = last and find_last(sent, pred) or find(sent, pred)
+        if found ~= nil then return found end
+        time.sleep("20ms")
+    end
+    return nil
+end
+
 local function command(ctx: any, data: any): any
     local payload: any = { request_id = "req-" .. uuid.v7(), sender_user_id = ctx.user_id, conn_pid = "conn-1" }
     for key, value in pairs(data) do payload[key] = value end
@@ -216,12 +227,12 @@ local function define_tests()
             })
             local handle = fx.start(ctx, op)
             fx.pending(ctx, batch.batch_id, 2)
-            local pending_event = find(sent, function(m)
+            local pending_event = await_sent(sent, function(m)
                 return m.type == "tool_approval" and m.call_id == "call-a" and m.approval.state == "pending"
             end)
             check(pending_event, "tool_approval_event_pending.json", { opaque = { "approval.display.arguments" } })
             local records = fx.records_by_call(ctx.session_id, batch.batch_id)
-            check(find_last(sent, function(m) return m.type == "update" and m.activity ~= nil end),
+            check(await_sent(sent, function(m) return m.type == "update" and m.activity ~= nil end, true),
                 "session_update_activity.json", { optional = { "tool_approval" } })
 
             -- Approve the first; the second's competing decision is refused
