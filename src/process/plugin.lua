@@ -394,10 +394,13 @@ local function run(args)
         local current = (availability.sessions[session_id] or {})[conn_pid]
         if not current then return ok, code end
         if not current.monitored then
-            local monitored = broker:retain_monitor(conn_pid)
+            local monitored, monitor_err = broker:retain_monitor(conn_pid)
             if not monitored then
                 current.invalid = "disconnected"
-                return false, "invalid_attention_availability"
+                local log = plugin._logger or logger
+                log:warn("Attention availability not recorded: connection monitor failed",
+                    { session_id = session_id, error = tostring(monitor_err) })
+                return false, "attention_connection_unmonitorable"
             end
             current.monitored = true
         end
@@ -1268,6 +1271,7 @@ local function run(args)
                 invalid_attention_availability = "attention_availability needs a valid session_id and availability declaration",
                 stale_attention_availability = "Attention availability revision must increase",
                 attention_surface_mismatch = "Attention surface belongs to a different connection binding",
+                attention_connection_unmonitorable = "The session could not monitor the connection that sent the declaration",
             }
             if payload_data.request_id then process.send(payload_data.conn_pid, "session:" .. tostring(sid or ""), {
                 type = "command_response", session_id = sid, request_id = payload_data.request_id,

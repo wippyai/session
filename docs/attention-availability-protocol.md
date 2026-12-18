@@ -312,6 +312,9 @@ A stale command uses `code: "stale_attention_availability"` and
 `message: "Attention availability revision must increase"`.
 A changed surface id uses `code: "attention_surface_mismatch"` and
 `message: "Attention surface belongs to a different connection binding"`.
+A connection the session cannot monitor uses
+`code: "attention_connection_unmonitorable"` and
+`message: "The session could not monitor the connection that sent the declaration"`.
 Non-relay commands are refused without a reply, matching the current boundary.
 
 Monitor the sending connection. Its close invalidates every declaration it
