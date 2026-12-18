@@ -17,7 +17,7 @@ local function fake_ctx(opts: any?): any
     local ctx = {
         session_id = "sess-activation",
         config = { agent_id = opts.agent_id or "app:agent", tool_approval = opts.stored },
-        agent_ctx = { active_traits = opts.traits },
+        agent_ctx = { get_current_traits = function() return opts.traits end },
         approval_surfaces = opts.surfaces,
         writer = {
             update_tool_approval = function(_self, mutate)
@@ -42,12 +42,10 @@ local function define_tests()
         before_each(function()
             activation._now = function() return NOW_UNIX end
             activation._enforcement = nil
-            activation._agent_registry = nil
         end)
         after_each(function()
             activation._now = nil
             activation._enforcement = nil
-            activation._agent_registry = nil
         end)
 
         it("finds the trait in string and object form and refuses a double listing", function()
@@ -98,39 +96,26 @@ local function define_tests()
             test.is_nil(err)
         end)
 
-        it("reads the session trait overlay before the registry entry", function()
-            local looked_up = false
-            activation._agent_registry = {
-                get_by_id = function() looked_up = true; return { traits = { TRAIT } } end,
-                get_by_name = function() return nil, "not found" end,
-            }
-            local ctx = fake_ctx({ traits = { "other:trait" } })
+        it("reads the trait list of the agent that was loaded", function()
+            local ctx = fake_ctx({ traits = { "other:trait", TRAIT } })
             local traits = activation.raw_traits(ctx)
-            test.eq(#traits, 1)
-            test.eq(traits[1], "other:trait")
-            test.is_false(looked_up, "the overlay replaces the agent's own list")
-
-            local plain = fake_ctx({})
-            local from_registry = activation.raw_traits(plain)
-            test.is_true(looked_up)
-            test.eq(from_registry[1], TRAIT)
+            test.eq(#traits, 2)
+            test.eq(traits[2], TRAIT)
         end)
 
-        it("falls back to the lookup by name and returns nil for an unknown agent", function()
-            local names = {}
-            activation._agent_registry = {
-                get_by_id = function() return nil, "no agent" end,
-                get_by_name = function(name)
-                    table.insert(names, name)
-                    if name == "named" then return { traits = { TRAIT } } end
-                    return nil, "no agent"
-                end,
-            }
-            local ctx = fake_ctx({ agent_id = "named" })
-            test.eq(activation.raw_traits(ctx)[1], TRAIT)
-            local unknown = fake_ctx({ agent_id = "app:missing" })
-            test.is_nil(activation.raw_traits(unknown))
-            test.eq(#names, 2)
+        it("accepts an agent supplied by the resolver contract that no registry entry names", function()
+            local ctx = fake_ctx({ agent_id = "user:resolver-agent", traits = { { id = TRAIT, context = {} } } })
+            local settings, listed, err = activation.check(activation.raw_traits(ctx),
+                agent({ tool_approval = { require = "marked" } }).agent_options)
+            test.is_nil(err)
+            test.is_true(listed)
+            test.not_nil(settings)
+        end)
+
+        it("returns nil when no agent is loaded", function()
+            test.is_nil(activation.raw_traits(fake_ctx({})))
+            test.is_nil(activation.raw_traits({ config = { agent_id = "app:agent" } }))
+            test.is_nil(activation.raw_traits(nil))
         end)
     end)
 
@@ -208,7 +193,7 @@ local function define_tests()
         it("disables native approval without the trait and restores the stricter stored requirement when it returns", function()
             local ctx, writes = fake_ctx({ traits = { { id = TRAIT, context = { require = "all" } } } })
             assert(activation.apply(ctx, agent(MARKER)))
-            ctx.agent_ctx.active_traits = { "other:trait" }
+            ctx.agent_ctx.get_current_traits = function() return { "other:trait" } end
             local result, err = activation.apply(ctx, agent({}))
             test.is_nil(err)
             test.is_true(result)
@@ -216,7 +201,7 @@ local function define_tests()
             test.is_false(ctx.tool_approval_policy.agent_opted_in)
             test.eq(ctx.tool_approval_policy.require, "all")
             test.is_nil(approval_gate.response_options(ctx), "no approval batch or card without the trait")
-            ctx.agent_ctx.active_traits = { TRAIT }
+            ctx.agent_ctx.get_current_traits = function() return { TRAIT } end
             assert(activation.apply(ctx, agent(MARKER)))
             test.is_true(ctx.tool_approval_policy.agent_opted_in)
             test.eq(ctx.tool_approval_policy.require, "all", "stored all beats the returning trait's default marked")

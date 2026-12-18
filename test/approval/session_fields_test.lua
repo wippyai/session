@@ -276,7 +276,7 @@ local function define_tests()
             ctx.config.tool_approval = nil
             ctx.tool_approval_published_revision = 0
             local agent = { id = fx.AGENT, agent_options = { tool_approval = { schema = 1 } } }
-            ctx.agent_ctx = { active_traits = { { id = TRAIT, context = { approve_all = "tool" } } } }
+            ctx.agent_ctx = { get_current_traits = function() return { { id = TRAIT, context = { approve_all = "tool" } } } end }
             assert(activation.apply(ctx, agent))
             local published = tool_approval_updates(captured)
             test.eq(#published, 1, "one update when the session becomes protected")
@@ -362,7 +362,7 @@ local function define_tests()
             -- The activation step: a switch to an agent without the trait.
             local ctx, captured = new_ctx({ live = 1, declared = "2026-11-19T10:00:00Z" })
             local grant = fx.create_tool_grant(ctx, fx.GRANTED)
-            ctx.agent_ctx = { active_traits = { "other:trait" } }
+            ctx.agent_ctx = { get_current_traits = function() return { "other:trait" } end }
             assert(activation.apply(ctx, { id = fx.AGENT, agent_options = {} }))
             local published = tool_approval_updates(captured)
             test.eq(#published, 1)

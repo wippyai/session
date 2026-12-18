@@ -19,13 +19,12 @@ entries:
   - name: activation
     kind: library.lua
     meta:
-      comment: Fail-closed, sticky activation at every agent step - reads the effective agent's raw trait list, validates the trait context and compiled options, stores config.tool_approval with the row locked
+      comment: Fail-closed, sticky activation at every agent step - reads the loaded agent's raw trait list, validates the trait context and compiled options, stores config.tool_approval with the row locked
     source: file://activation.lua
     modules:
       - time
     imports:
       trait_config: wippy.session.approval:trait_config
-      agent_registry: wippy.agent.discovery:registry
       policy: wippy.session.approval:policy
       tool_meta: wippy.session.approval:tool_meta
       approval_repo: wippy.session.persist:approval_repo

@@ -33,7 +33,7 @@ local function define_tests()
                 session_id = session_id,
                 config = clone(stored_config(session_id)),
                 writer = persistence,
-                agent_ctx = { active_traits = { { id = TRAIT, context = context or {} } } },
+                agent_ctx = { get_current_traits = function() return { { id = TRAIT, context = context or {} } } end },
             }
             local result, err = activation.apply(ctx, { id = "app:approval_agent",
                 agent_options = { tool_approval = { schema = 1 } } })
