@@ -184,8 +184,8 @@ local function mock_ctx(agent: any, config_overrides: any?): (any, any)
                 table.insert(captured.message_updates, { id = id, type = event_type, payload = payload })
             end,
             invalidate_message = function() end,
-            message_error = function(_self, id, code, message)
-                table.insert(captured.message_errors, { id = id, code = code, message = message })
+            message_error = function(_self, id, code, message, details)
+                table.insert(captured.message_errors, { id = id, code = code, message = message, details = details })
             end,
             update_session = function() return true end,
             session_error = function(_self, code, message)
@@ -1303,6 +1303,46 @@ local function define_tests()
             test.eq(#captured.response_batches, 0)
             test.eq(#stored_of_type(captured, consts.MSG_TYPE.FUNCTION), 0)
             test.eq(#captured.message_errors, 0)
+        end)
+
+        it("carries the structured agent load error beside the unchanged failure text", function()
+            local agent = fake_agent(nil)
+            local ctx, captured = mock_ctx(agent)
+            local message = 'No model is set up for the "premium" class.'
+            ctx.agent_ctx.load_agent = function()
+                return nil, errors.new({
+                    kind = errors.NOT_FOUND,
+                    retryable = false,
+                    message = "failed to resolve agent: " .. message,
+                    details = { code = "model_class_empty", class = "premium" },
+                })
+            end
+
+            local result, err = user_step(ctx)
+
+            test.is_nil(err)
+            local text = "Failed to load agent: failed to resolve agent: " .. message
+            test.eq(result.failed, text)
+            test.eq(captured.message_errors[1].message, text)
+            test.eq(captured.message_errors[1].details.kind, errors.NOT_FOUND)
+            test.eq(captured.message_errors[1].details.details.code, "model_class_empty")
+            test.eq(captured.message_errors[1].details.details.class, "premium")
+            local notices = stored_of_type(captured, consts.MSG_TYPE.SYSTEM)
+            test.eq(notices[1].content, "Turn failed: " .. text)
+            test.eq(notices[1].metadata.error_data.kind, errors.NOT_FOUND)
+            test.eq(notices[1].metadata.error_data.details.code, "model_class_empty")
+        end)
+
+        it("publishes no details for a text agent load error", function()
+            local agent = fake_agent(nil)
+            local ctx, captured = mock_ctx(agent)
+            ctx.agent_ctx.load_agent = function() return nil, "agent missing" end
+
+            local result = user_step(ctx)
+
+            test.eq(result.failed, "Failed to load agent: agent missing")
+            test.is_nil(captured.message_errors[1].details)
+            test.is_nil(stored_of_type(captured, consts.MSG_TYPE.SYSTEM)[1].metadata.error_data)
         end)
 
         it("ends only the turn on a provider failure and returns to idle at the queue boundary", function()

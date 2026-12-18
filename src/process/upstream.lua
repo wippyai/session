@@ -162,11 +162,12 @@ function session_upstream:message_received(message_id, text, file_uuids, input, 
 end
 
 -- Report message-level error
-function session_upstream:message_error(message_id, code, message)
+function session_upstream:message_error(message_id, code, message, details)
     self:send_message_update(message_id, consts.UPSTREAM_TYPES.ERROR, {
         message_id = message_id,
         code = code,
-        message = message
+        message = message,
+        details = details
     })
 end
 
