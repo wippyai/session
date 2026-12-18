@@ -1,7 +1,7 @@
 local consts = require("consts")
 local masks = require("masks")
 local registry = require("registry")
-local agent_registry = require("agent_registry")
+local agent_spec = require("agent_spec")
 local tools = require("tools")
 local logger = require("logger"):named("session.details")
 local tool_meta = require("tool_meta")
@@ -110,7 +110,7 @@ end
 function policy.agent(config: any, agent_id: any, tool_id: any?): any
     if policy._agent then return policy._agent(config, agent_id) end
     if type(agent_id) ~= "string" or agent_id == "" then return {} end
-    local spec = agent_registry.get_by_id(agent_id) or agent_registry.get_by_name(agent_id)
+    local spec = agent_spec.get(agent_id)
     if type(spec) ~= "table" then
         diagnostic("call details agent could not be read", "agent_unreadable", agent_id, tool_id)
         return false

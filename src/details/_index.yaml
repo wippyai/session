@@ -21,7 +21,7 @@ entries:
     imports:
       consts: wippy.session:consts
       masks: wippy.session.details:masks
-      agent_registry: wippy.agent.discovery:registry
+      agent_spec: wippy.session.approval:agent_spec
       tools: wippy.agent.discovery:tools
       tool_meta: wippy.session.approval:tool_meta
       limited_log: wippy.session.approval:limited_log

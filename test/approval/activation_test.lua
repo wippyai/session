@@ -1,5 +1,6 @@
 local test = require("test")
 local activation = require("activation")
+local agent_spec = require("agent_spec")
 local trait_config = require("trait_config")
 local approval_gate = require("approval_gate")
 
@@ -42,12 +43,16 @@ local function define_tests()
         before_each(function()
             activation._now = function() return NOW_UNIX end
             activation._enforcement = nil
-            activation._agent_registry = nil
+            agent_spec._agent_registry = nil
+            agent_spec._contract = nil
+            agent_spec._security = nil
         end)
         after_each(function()
             activation._now = nil
             activation._enforcement = nil
-            activation._agent_registry = nil
+            agent_spec._agent_registry = nil
+            agent_spec._contract = nil
+            agent_spec._security = nil
         end)
 
         it("finds the trait in string and object form and refuses a double listing", function()
@@ -100,7 +105,7 @@ local function define_tests()
 
         it("reads the session trait overlay before the registry entry", function()
             local looked_up = false
-            activation._agent_registry = {
+            agent_spec._agent_registry = {
                 get_by_id = function() looked_up = true; return { traits = { TRAIT } } end,
                 get_by_name = function() return nil, "not found" end,
             }
@@ -116,9 +121,53 @@ local function define_tests()
             test.eq(from_registry[1], TRAIT)
         end)
 
+        it("reads the trait list of an agent supplied by the agent resolver contract", function()
+            local resolved = {}
+            local opened = { actor = false, scope = false }
+            local instance = {
+                resolve = function(_, request)
+                    table.insert(resolved, request.agent_id)
+                    return { id = request.agent_id, traits = { { id = TRAIT, context = { require = "all" } } } }, nil
+                end,
+            }
+            local opener = {}
+            opener.with_actor = function(self) opened.actor = true; return self end
+            opener.with_scope = function(self) opened.scope = true; return self end
+            opener.open = function() return instance, nil end
+            opener.implementations = function() return { "app:resolver" }, nil end
+            agent_spec._contract = { get = function(id) test.eq(id, "wippy.agent:resolver"); return opener, nil end }
+            agent_spec._security = { actor = function() return {} end, scope = function() return {} end }
+            agent_spec._agent_registry = {
+                get_by_id = function() error("the registry is not consulted for a resolved agent") end,
+                get_by_name = function() error("the registry is not consulted for a resolved agent") end,
+            }
+            local traits = activation.raw_traits(fake_ctx({ agent_id = "user:agent" }))
+            test.eq(resolved[1], "user:agent")
+            test.is_true(opened.actor and opened.scope)
+            local settings, listed, err = activation.check(traits, MARKER)
+            test.is_nil(err)
+            test.is_true(listed)
+            test.eq(settings.require, "all")
+        end)
+
+        it("falls back to the registry when the resolver contract has no binding or no spec", function()
+            agent_spec._security = { actor = function() return nil end, scope = function() return nil end }
+            agent_spec._agent_registry = {
+                get_by_id = function() return { traits = { TRAIT } } end,
+                get_by_name = function() return nil, "no agent" end,
+            }
+            agent_spec._contract = { get = function() return nil, "no contract" end }
+            test.eq(activation.raw_traits(fake_ctx({ agent_id = "app:agent" }))[1], TRAIT)
+            agent_spec._contract = { get = function() return {
+                implementations = function() return { "app:resolver" }, nil end,
+                open = function() return { resolve = function() return nil, nil end }, nil end,
+            }, nil end }
+            test.eq(activation.raw_traits(fake_ctx({ agent_id = "app:agent" }))[1], TRAIT)
+        end)
+
         it("falls back to the lookup by name and returns nil for an unknown agent", function()
             local names = {}
-            activation._agent_registry = {
+            agent_spec._agent_registry = {
                 get_by_id = function() return nil, "no agent" end,
                 get_by_name = function(name)
                     table.insert(names, name)

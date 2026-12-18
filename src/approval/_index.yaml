@@ -15,6 +15,18 @@ entries:
       comment: Validates the tool_approval trait context and combines the sticky stored activation with the current agent into the effective policy
     source: file://trait_config.lua
 
+  # wippy.session.approval:agent_spec
+  - name: agent_spec
+    kind: library.lua
+    meta:
+      comment: Raw agent spec lookup in the order agent_context:load_agent uses - the agent resolver contract, then the registry by ID and name
+    source: file://agent_spec.lua
+    modules:
+      - contract
+      - security
+    imports:
+      agent_registry: wippy.agent.discovery:registry
+
   # wippy.session.approval:activation
   - name: activation
     kind: library.lua
@@ -25,7 +37,7 @@ entries:
       - time
     imports:
       trait_config: wippy.session.approval:trait_config
-      agent_registry: wippy.agent.discovery:registry
+      agent_spec: wippy.session.approval:agent_spec
       policy: wippy.session.approval:policy
       tool_meta: wippy.session.approval:tool_meta
       approval_repo: wippy.session.persist:approval_repo

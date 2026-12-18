@@ -145,6 +145,7 @@ entries:
       approval_gate: wippy.session.approval:gate
       test: wippy.test:test
       activation: wippy.session.approval:activation
+      agent_spec: wippy.session.approval:agent_spec
       trait_config: wippy.session.approval:trait_config
     method: run
 
