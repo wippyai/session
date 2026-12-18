@@ -424,6 +424,7 @@ entries:
       consts: wippy.session:consts
       approval_commands: wippy.session.approval:commands
       limited_log: wippy.session.approval:limited_log
+      log_capture: app.approval:log_capture
       approval_repo: wippy.session.persist:approval_repo
       session_repo: wippy.session.persist:session_repo
       fingerprint: wippy.session.approval:fingerprint

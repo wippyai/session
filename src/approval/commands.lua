@@ -31,6 +31,9 @@ local limited_log = require("limited_log")
 -- and the waiting gate woken.
 local commands = {}
 
+-- Test seam.
+commands._logger = nil :: any
+
 -- The cap on the client fields of a command (body_of), encoded as JSON. A
 -- maximal valid body fits: a reason of MAX_REASON_CHARS characters that the
 -- encoder escapes to six bytes each (`\u0001`, or `<` when it escapes HTML;
@@ -368,7 +371,12 @@ local function revoke(dbtx: any, ctx: any, data: any, sender: string): (any, any
 end
 
 -- Replies with an error code and the committed records that go with it.
+-- Answers a refused command and logs it with its code, so a decision the
+-- session turned away is visible in the product log.
 local function refuse(ctx: any, request_id: any, code: string, outcome: any?)
+    local approval = type(outcome) == "table" and outcome.approval or nil
+    (commands._logger or logger):warn("tool approval command refused", { session_id = ctx.session_id, code = code,
+        request_id = request_id, approval_id = approval and approval.approval_id or nil })
     local extra = nil
     if type(outcome) == "table" and (outcome.approval or outcome.grant) then
         extra = {

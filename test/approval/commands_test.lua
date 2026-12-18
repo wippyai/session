@@ -14,6 +14,7 @@ local tool_meta = require("tool_meta")
 local wait_for_boot = require("wait_for_boot")
 local fx = require("gate_fixtures")
 local limited_log = require("limited_log")
+local capture = require("log_capture")
 
 -- The tool approval commands of the session inbox: decisions and grant
 -- revocations through approval_commands.handle, as the session inbox calls
@@ -349,6 +350,26 @@ local function define_tests()
             test.eq(record_of(ctx, batch, "call-a").reason, control)
             finish(handle)
             test.eq(launches(op.caller), 0)
+        end)
+
+        it("logs a refused decision at warn with its code", function()
+            local ctx, captured = new_ctx({ live = 1 })
+            local op, batch = round(ctx, { { id = "call-a", registry_id = MARKED, args = { n = 1 } } })
+            local handle = start(ctx, op)
+            pending(ctx, batch.batch_id, 1)
+            local record = record_of(ctx, batch, "call-a")
+            capture.reset()
+            approval_commands._logger = capture:named("session.approval.commands")
+            local reply = send(ctx, captured, decision(record, { decision = "deny" }), { request_id = "req-refused" })
+            approval_commands._logger = nil
+            test.eq(reply.code, "invalid_decision")
+            local line = capture.lines[#capture.lines]
+            test.eq(line.level, "warn")
+            test.eq(line.fields.code, "invalid_decision")
+            test.eq(line.fields.session_id, ctx.session_id)
+            test.eq(line.fields.request_id, "req-refused")
+            test.is_true(send(ctx, captured, decision(record, { decision = "approve" })).success)
+            finish(handle)
         end)
 
         it("answers approval_not_found, approval_expired, invalid_decision and approval_stale and changes nothing", function()
