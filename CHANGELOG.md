@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.9.4](https://github.com/wippyai/session/compare/v0.9.3...v0.9.4) (2026-12-19)
+
+
+### Bug Fixes
+
+* **approval:** read the loaded agent's traits for tool approval activation ([#151](https://github.com/wippyai/session/issues/151)) ([c0035c2](https://github.com/wippyai/session/commit/c0035c2a8933bfa4b019ec5e98aaa2ce8b1b1305))
+* **session:** carry the structured agent load error with the turn failure ([#152](https://github.com/wippyai/session/issues/152)) ([747dd9d](https://github.com/wippyai/session/commit/747dd9deb9392528513f7828874385f9d79d5483))
+
 ## [0.9.3](https://github.com/wippyai/session/compare/v0.9.2...v0.9.3) (2026-12-11)
 
 
