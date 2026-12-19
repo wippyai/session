@@ -1115,6 +1115,24 @@ local function define_tests()
             if not ok then error(err) end
         end)
 
+        it("reads the trait list of an agent supplied by the resolver contract", function()
+            local saved_agent, saved_spec = policy._agent, policy._get_raw_spec
+            policy._agent = nil
+            policy._get_raw_spec = function(agent_id)
+                if agent_id == "user_agent:resolver" then
+                    return { id = agent_id, traits = { { id = policy.TRAIT_ID, context = { level = "full" } } } }, nil
+                end
+                return nil, "not found"
+            end
+            local ok, err = pcall(function()
+                local traits = policy.agent({}, "user_agent:resolver")
+                test.eq(traits[1].id, policy.TRAIT_ID)
+                test.is_false(policy.agent({}, "user_agent:missing"))
+            end)
+            policy._agent, policy._get_raw_spec = saved_agent, saved_spec
+            if not ok then error(err) end
+        end)
+
         it("bounds removed-agent history diagnostics and reports suppression counts", function()
             local saved_emit, saved_now = limited_log.emit, limited_log._now
             local lines, now = {}, 1000

@@ -539,10 +539,10 @@ local function define_tests()
             -- calls, switch back: the old grant must not match again.
             local ctx = new_ctx({ live = 1, declared = "2026-11-19T10:00:00Z" })
             local grant = create_tool_grant(ctx, GRANTED)
-            ctx.agent_ctx = { active_traits = { "other:trait" } }
+            ctx.agent_ctx = { get_current_traits = function() return { "other:trait" } end }
             assert(activation.apply(ctx, { id = fx.AGENT, agent_options = {} }))
             test.is_false(ctx.tool_approval_policy.agent_opted_in)
-            ctx.agent_ctx = { active_traits = { activation.TRAIT_ID } }
+            ctx.agent_ctx = { get_current_traits = function() return { activation.TRAIT_ID } end }
             assert(activation.apply(ctx, { id = fx.AGENT, agent_options = { tool_approval = { schema = 1 } } }))
             test.is_true(ctx.tool_approval_policy.agent_opted_in)
             local stored = assert(approval_repo.get_grant(nil, grant.grant_id))
@@ -559,11 +559,11 @@ local function define_tests()
             local grant = create_tool_grant(ctx, GRANTED)
             local saved_get = tool_meta._registry_get
             tool_meta._registry_get = function() error("registry unavailable") end
-            ctx.agent_ctx = { active_traits = { "other:trait" } }
+            ctx.agent_ctx = { get_current_traits = function() return { "other:trait" } end }
             local switched, switch_err = pcall(activation.apply, ctx, { id = fx.AGENT, agent_options = {} })
             tool_meta._registry_get = saved_get
             if not switched then error(switch_err) end
-            ctx.agent_ctx = { active_traits = { activation.TRAIT_ID } }
+            ctx.agent_ctx = { get_current_traits = function() return { activation.TRAIT_ID } end }
             assert(activation.apply(ctx, { id = fx.AGENT, agent_options = { tool_approval = { schema = 1 } } }))
             local stored = assert(approval_repo.get_grant(nil, grant.grant_id))
             test.eq(stored.status, "suspended")
@@ -581,7 +581,7 @@ local function define_tests()
                 local saved_get = tool_meta._registry_get
                 tool_meta._registry_get = failing_get
                 -- A switch to an opted-in agent whose Approve-all mode is narrower.
-                ctx.agent_ctx = { active_traits = { { id = activation.TRAIT_ID, context = { approve_all = "off" } } } }
+                ctx.agent_ctx = { get_current_traits = function() return { { id = activation.TRAIT_ID, context = { approve_all = "off" } } } end }
                 local applied, result, err, kind = pcall(activation.apply, ctx,
                     { id = fx.AGENT, agent_options = { tool_approval = { schema = 1 } } })
                 tool_meta._registry_get = saved_get
@@ -645,7 +645,7 @@ local function define_tests()
                         created_by = ctx.user_id,
                     })
                 end))
-                ctx.agent_ctx = { active_traits = { { id = activation.TRAIT_ID, context = { approve_all = mode } } } }
+                ctx.agent_ctx = { get_current_traits = function() return { { id = activation.TRAIT_ID, context = { approve_all = mode } } } end }
                 -- The real registry (not found), then a registry that returns nothing.
                 local saved_get = tool_meta._registry_get
                 local ok, failure = pcall(function()
@@ -668,7 +668,7 @@ local function define_tests()
             local ctx = new_ctx({ live = 1, declared = "2026-11-19T10:00:00Z", policy = { approve_all = "tool" } })
             local grant = create_tool_grant(ctx, MARKED)
             local function switch(mode: string)
-                ctx.agent_ctx = { active_traits = { { id = activation.TRAIT_ID, context = { approve_all = mode } } } }
+                ctx.agent_ctx = { get_current_traits = function() return { { id = activation.TRAIT_ID, context = { approve_all = mode } } } end }
                 assert(activation.apply(ctx, { id = fx.AGENT, agent_options = { tool_approval = { schema = 1 } } }))
             end
             -- The tool leaves the registry while the mode narrows to "off".

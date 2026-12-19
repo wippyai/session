@@ -195,6 +195,7 @@ local function mock_ctx(agent: any, config_overrides: any?): (any, any)
         agent_ctx = {
             load_agent = function(_self, _agent_id, _opts) return agent, nil end,
             get_current_agent = function(_self) return agent end,
+            get_current_traits = function(self) return self.active_traits end,
         },
     }
 

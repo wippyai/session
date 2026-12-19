@@ -26,7 +26,6 @@
 -- stored value (writer:update_meta), and control_handlers.control_config
 -- refuses a whole `_control` that names tool_approval.
 local trait_config = require("trait_config")
-local agent_registry = require("agent_registry")
 local policy = require("policy")
 local tool_meta = require("tool_meta")
 local approval_repo = require("approval_repo")
@@ -44,7 +43,6 @@ activation.COMPILED_OPTION = "tool_approval"
 activation.FAILURE = { INVALID = "invalid", STORAGE = "storage" }
 
 -- Test seams.
-activation._agent_registry = nil :: any
 activation._now = nil :: any
 activation._enforcement = nil :: any
 
@@ -103,22 +101,14 @@ function activation.find_listing(raw_traits: any): (boolean, any, string?)
     return count == 1, context, nil
 end
 
--- The raw trait list of the effective agent, or nil when it can't be read.
--- The session's trait overlay replaces the agent's own list at compile time
--- (agent_context.load_agent), so it is the list when set; else the agent's
--- registry entry, looked up by ID and then by name as load_agent does.
+-- The raw trait list of the agent that was loaded, or nil when none is.
+-- agent_context:load_agent resolves the agent (resolver contract first,
+-- registry second) and applies the session's trait overlay, so this is the
+-- list the compiled agent came from.
 function activation.raw_traits(ctx: any): any
     local agent_ctx = ctx and ctx.agent_ctx
-    if type(agent_ctx) == "table" and type(agent_ctx.active_traits) == "table" then
-        return agent_ctx.active_traits
-    end
-    local agent_id = ctx and ctx.config and ctx.config.agent_id
-    if type(agent_id) ~= "string" or agent_id == "" then return nil end
-    local registry_module = activation._agent_registry or agent_registry
-    local spec = registry_module.get_by_id(agent_id)
-    if not spec then spec = registry_module.get_by_name(agent_id) end
-    if type(spec) ~= "table" then return nil end
-    return spec.traits or {}
+    if type(agent_ctx) ~= "table" or type(agent_ctx.get_current_traits) ~= "function" then return nil end
+    return agent_ctx:get_current_traits()
 end
 
 -- Decides the current agent's opt-in from its raw trait list and its

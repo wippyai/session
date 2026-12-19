@@ -834,18 +834,18 @@ local function define_tests()
             local without_trait = { id = fx.AGENT, agent_options = {} }
             -- A model-originated switch away and back: activation runs at
             -- the next steps, and nothing restores the grant.
-            ctx.agent_ctx = { active_traits = { "other:trait" } }
+            ctx.agent_ctx = { get_current_traits = function() return { "other:trait" } end }
             assert(activation.apply(ctx, without_trait))
             test.eq(status_of(granted), "suspended")
-            ctx.agent_ctx = { active_traits = { activation.TRAIT_ID } }
+            ctx.agent_ctx = { get_current_traits = function() return { activation.TRAIT_ID } end }
             assert(activation.apply(ctx, with_trait))
             test.eq(status_of(granted), "suspended", "nothing model-originated restores it")
             -- A user switch to an agent that does not permit it restores nothing.
-            ctx.agent_ctx = { active_traits = { "other:trait" } }
+            ctx.agent_ctx = { get_current_traits = function() return { "other:trait" } end }
             assert(activation.restore_grants(ctx, without_trait))
             test.eq(status_of(granted), "suspended")
             -- A user switch to an agent that permits it.
-            ctx.agent_ctx = { active_traits = { activation.TRAIT_ID } }
+            ctx.agent_ctx = { get_current_traits = function() return { activation.TRAIT_ID } end }
             assert(activation.restore_grants(ctx, with_trait))
             local restored = assert(approval_repo.get_grant(nil, granted.grant_id))
             test.eq(restored.status, "active")
