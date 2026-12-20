@@ -861,7 +861,7 @@ local function define_wait_tests()
                 test.eq(launch_count(session_id), 0, case .. ": nothing of the batch ran")
                 test.eq(summary(session_id, { "call-a", "call-b" }), string.format(
                     "call-a=superseded/error/not_run:superseded_by_user_message call-b=%s/error/not_run:superseded_by_user_message"
-                        .. " batch=closed:steering:cancelled activity=nil",
+                        .. " batch=released:nil:kept activity=nil",
                     case == "peer approved first" and "approved" or "superseded"), case)
                 -- Exactly one superseded result per call ID, each before the
                 -- steering message.
