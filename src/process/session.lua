@@ -1139,6 +1139,11 @@ local function run(args: SessionArgs)
                     finish_check_sent = false
                     cancel_approvals_finish(context)
                 end
+            elseif topic == consts.TOPICS.APPROVAL_CHANGED then
+                -- A decision committed through wippy.session.approval:decide.
+                -- The message carries no authority: the waiting gate rereads
+                -- the committed state.
+                context.approval_wake:notify(wake.KIND.DECISION)
             elseif topic == consts.TOPICS.APPROVAL_SURFACES then
                 if not accept_surfaces(context, msg:from(), msg:payload():data()) then
                     logger:warn("approval surface update refused",

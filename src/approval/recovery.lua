@@ -244,10 +244,8 @@ function recovery.reconcile(session_id: string, protected: boolean?, upstream: a
             if not changed_private then return { records = {}, settled_private = 0 }, nil end
             local pending, pending_err = approval_repo.list_pending(dbtx, session_id)
             if not pending then return nil, pending_err end
-            local ids = {}
-            for _, record in ipairs(pending) do ids[#ids + 1] = record.approval_id end
             local activity, activity_err = approval_repo.write_activity(dbtx, session_id,
-                #ids > 0 and { kind = "awaiting_tool_approval", approval_ids = ids } or nil)
+                events.awaiting_activity(pending))
             if activity_err then return nil, activity_err end
             return { records = {}, activity = activity, settled_private = repaired }, nil
         end

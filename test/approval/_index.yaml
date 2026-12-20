@@ -411,6 +411,32 @@ entries:
       gate_fixtures: app.approval:gate_fixtures
     method: run
 
+  - name: delivery_test
+    kind: function.lua
+    meta:
+      name: Tool approval delivery outside a chat window
+      type: test
+      suite: session
+      comment: approval_delivery empty keeps today's behaviour; a delivered request is decided by the session owner through wippy.session.approval:decide and runs; a stranger is refused; denial, expiry and an undeliverable request end the turn with a plain notice; the deliverer learns how a request settled
+    source: file://delivery_test.lua
+    imports:
+      test: wippy.test:test
+      consts: wippy.session:consts
+      approval_gate: wippy.session.approval:gate
+      approval_repo: wippy.session.persist:approval_repo
+      approval_events: wippy.session.approval:events
+      approval_commands: wippy.session.approval:commands
+      activation: wippy.session.approval:activation
+      wait_for_boot: app:wait_for_boot
+      gate_fixtures: app.approval:gate_fixtures
+    modules:
+      - time
+      - json
+      - funcs
+      - security
+      - process
+    method: run
+
   - name: gate_wait_test
     kind: function.lua
     meta:

@@ -171,6 +171,7 @@ entries:
       - uuid
       - time
       - logger
+      - funcs
     imports:
       approval_meta: wippy.agent:approval_meta
       consts: wippy.session:consts
@@ -233,3 +234,32 @@ entries:
       private_tools: wippy.session.approval:private_tools
       approval_events: wippy.session.approval:events
       approval_projection: wippy.session.approval:projection
+
+  # wippy.session.approval:decide
+  - name: decide
+    kind: function.lua
+    meta:
+      comment: Decides one pending tool approval request outside a chat window (approve or deny), as the session owner, through the chat's own decision path; wakes the waiting session
+    source: file://decide.lua
+    method: run
+    modules:
+      - security
+      - process
+    imports:
+      consts: wippy.session:consts
+      approval_repo: wippy.session.persist:approval_repo
+      fingerprint: wippy.session.approval:fingerprint
+      approval_commands: wippy.session.approval:commands
+    security:
+      policies:
+        - wippy.session.approval:decide_wake
+
+  # wippy.session.approval:decide_wake
+  - name: decide_wake
+    kind: security.policy
+    meta:
+      comment: Lets wippy.session.approval:decide find a running session process by its registry name and wake it; the decision itself runs as the caller
+    policy:
+      actions: [process.registry.lookup, process.send]
+      resources: '*'
+      effect: allow
