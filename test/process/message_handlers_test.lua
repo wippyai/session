@@ -4354,6 +4354,49 @@ local function define_tests()
             test.eq(events[2].payload.call_id, "function")
         end)
 
+        it("stores the artifacts a delegated agent created in the person's chat and takes nothing else from the delegation's control", function()
+            local ctx, captured, calls, ids, validated = call_fixture()
+            local created = {} :: { any }
+            ctx.writer.create_artifact = function(_self, artifact_id, kind, title)
+                table.insert(created, { artifact_id = artifact_id, kind = kind, title = title })
+                return true
+            end
+            local caller = {
+                set_strategy = function() end,
+                execute = function(_self, _context, tools)
+                    return { ["delegation"] = { tool_call = tools["delegation"], result = {
+                        answer = "Report ready.",
+                        _control = {
+                            artifacts = {{ title = "Delegated report", content = "# Report", content_type = "text/markdown",
+                                instructions = false }},
+                            config = { agent = "app:other" },
+                        },
+                    } } }
+                end
+            }
+            local result, err = message_handlers.process_tools(ctx, {
+                tool_calls = { calls[3] }, call_message_ids = ids, caller = caller,
+                validated_tools = { ["delegation"] = validated["delegation"] },
+                message_id = "user", agent = { id = "agent:documents" }
+            })
+            test.is_nil(err)
+            test.not_nil(result)
+            local row = nil
+            for _, stored in ipairs(captured.stored) do
+                if stored.id == ids["delegation"] then row = stored end
+            end
+            test.not_nil(row)
+            test.eq((row :: any).metadata.status, consts.FUNC_STATUS.SUCCESS)
+            local control = (row :: any).metadata.control_operations
+            test.not_nil(control)
+            test.eq(control.artifacts[1].title, "Delegated report")
+            test.is_nil(control.config)
+            test.is_nil(((row :: any).metadata.result or {})._control)
+            test.eq(#created, 1)
+            test.eq(created[1].title, "Delegated report")
+            test.eq(#stored_of_type(captured, consts.MSG_TYPE.ARTIFACT), 1)
+        end)
+
         it("correlates public tool errors after persistence without exposing private or delegation calls", function()
             local ctx, captured, calls, ids, validated = call_fixture()
             local events: { PublicToolEvent } = {}

@@ -2972,8 +2972,15 @@ function message_handlers.process_tools(ctx, op)
         else
             local tool_result = result_data.result
 
-            local control = not is_delegation and type(tool_result) == "table"
-                and tool_result._control or nil
+            local control = type(tool_result) == "table" and tool_result._control or nil
+            if is_delegation and type(control) == "table" then
+                -- A delegation's result carries the artifacts its delegated agent created, so
+                -- they reach this chat under this chat's rules; nothing else of a delegation's
+                -- control applies here.
+                local artifacts = control.artifacts
+                control = type(artifacts) == "table" and #artifacts > 0 and { artifacts = artifacts } or nil
+                if control then tool_result._control = nil end
+            end
             if control then
                 local _, control_err = write_row(message_id, {
                     control_operations = control,

@@ -791,7 +791,10 @@ Only the owner’s connected clients receive these events.
 ### Limitations
 
 - `kind` is stored verbatim from `type` with no enum check.
-- A delegated tool call produces no artifact; the control payload is ignored.
+- A delegation's result may carry `_control.artifacts`: the artifacts its delegated
+  agent created. They are stored in the chat that delegated, under its rules (a
+  protected chat refuses package content). Every other control field of a
+  delegation's result is ignored.
 - SQLite does not cascade artifact deletion with its session. Orphaned rows
   remain listable, and fetching one returns HTTP 404.
 
