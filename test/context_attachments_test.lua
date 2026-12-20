@@ -245,7 +245,7 @@ local function define_tests()
             test.is_false(context_attachments.supports('example.unknown', 1))
             test.is_false(context_attachments.supports(nil, 2))
             local attachment = compact()
-            local messages = { { type = 'user', data = 'Required compact context', metadata = { context_attachments = { attachment } } } }
+            local messages = { { message_id = 'user-1', type = 'user', data = 'Required compact context', metadata = { context_attachments = { attachment } } } }
             local builder, err = prompt_builder.build(messages, {}, {}, { include_files = false })
             test.is_nil(err)
             test.eq(#builder:get_messages()[1].content, 2)

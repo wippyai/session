@@ -384,10 +384,11 @@ The Session checks, in this order: body size, that the sender owns the
 session, the stored receipt for `request_id`, that the request exists, that it
 is still pending, the deadline, the decision fields, the digest and the
 revision, and finally, in the commit, that the batch is still open and that the
-current agent policy still allows a grant of the offered scope. A batch that a
-message sent meanwhile has superseded is closed by that check: the decision
-gets `approval_not_pending` with the request in state `superseded`, and no
-grant is created.
+current agent policy still allows a grant of the offered scope. A steering
+message sent meanwhile supersedes the batch's waiting requests in that check:
+the decision gets `approval_not_pending` with the request in state
+`superseded`, and no grant is created. The batch stays open, and the gate
+releases the calls that asked nobody.
 
 Authority comes only from the connection. The session plugin forwards these
 commands only when they arrive through the user's authenticated relay, and it
@@ -633,7 +634,7 @@ approval IDs, digests or grant IDs.
 | `not_run_batch_stopped` | a peer was stopped, or the batch was otherwise closed | ends |
 | `expired` | deadline | ends |
 | `stopped` | Stop | ends |
-| `superseded_by_user_message` | a steering message | continues with the message |
+| `superseded_by_user_message` | a steering message, for a call that asked the user (waiting or approved); calls that needed no approval or ran under a grant still run | continues with the message |
 | `interrupted` | finish, crash, process exit, handoff, deletion | ends |
 | `approval_ui_unavailable` | no live surface after the grace period, or never declared | ends, with a notice |
 | `limit` | per-turn cap | ends, with a notice |

@@ -651,7 +651,12 @@ local function define_tests()
                 test.eq(reply.code, "approval_not_pending", case)
                 test.eq(reply.details.approval.state, case == "steering" and "superseded" or "cancelled", case)
                 test.eq(grants_of(ctx.session_id), 0, case .. ": no grant")
-                test.eq(assert(approval_repo.get_batch(nil, batch.batch_id)).close_reason, case, case)
+                local stored = assert(approval_repo.get_batch(nil, batch.batch_id))
+                if case == "steering" then
+                    test.eq(stored.state, "open", "steering supersedes the request and closes no batch")
+                else
+                    test.eq(stored.close_reason, case, case)
+                end
                 finish(handle)
                 test.eq(launches(op.caller), 0, case)
             end
