@@ -1242,9 +1242,10 @@ local POINTS = { "commit", "projection", "ack", "wake", "dispatch" }
 local SIGNALS = { "stop", "revoke", "steering", "finish", "cancel", "deadline" }
 
 -- Calls that must run (true) or not (false) for a point and signal; nil:
--- only the invariant holds (either order is correct).
-local EXPECTED_RUNS: {[string]: {[string]: boolean}} = {
-    wake = { stop = false, steering = false, finish = false, cancel = false, deadline = true, revoke = true },
+-- only the invariant holds (either order is correct). "peer": steering
+-- supersedes the call that asked, and the call that needed no approval runs.
+local EXPECTED_RUNS: {[string]: {[string]: any}} = {
+    wake = { stop = false, steering = "peer", finish = false, cancel = false, deadline = true, revoke = true },
     -- Stop commits after the release and before caller:execute: the real tool
     -- caller gets the closed cancellation channel and launches nothing.
     dispatch = { stop = false, steering = true, finish = true, deadline = true, revoke = true },
@@ -1339,6 +1340,10 @@ local function run_injection(point: string, signal: string)
         end
     elseif expected == false then
         test.eq(launch_count(session_id), 0, label .. ": no call of the batch runs")
+    elseif expected == "peer" then
+        test.is_nil(ran[1], label .. ": the call that asked is superseded")
+        test.is_true(ran[3] ~= nil, label .. ": the call that needed no approval runs")
+        test.eq(record_of(session_id, "call-a").disposition_reason, "superseded", label)
     end
 end
 
