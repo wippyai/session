@@ -117,6 +117,7 @@ entries:
     modules:
       - json
     imports:
+      masks: wippy.session.details:masks
       approval_meta: wippy.agent:approval_meta
       fingerprint: wippy.session.approval:fingerprint
       tool_meta: wippy.session.approval:tool_meta

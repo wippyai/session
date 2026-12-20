@@ -190,22 +190,23 @@ local function define_tests()
             local function frozen_for(args)
                 return frozen_of(validated({ args = args }), env({ entry = action_entry }))
             end
-            test.is_true(frozen_for({ action = "delete_issue", id = "7" }).approval.required, "listed action asks")
-            test.is_false(frozen_for({ action = "list_issues" }).approval.required, "unlisted declared action runs")
-            test.is_false(frozen_for({ action = "create_issue", id = "7" }).approval.required)
+            test.is_true(frozen_for({ action = "delete_issue", id = "7" }).approval.asks, "listed action asks")
+            test.is_false(frozen_for({ action = "list_issues" }).approval.asks, "unlisted declared action runs")
+            test.is_false(frozen_for({ action = "create_issue", id = "7" }).approval.asks)
             for _, value in ipairs({ "Delete_issue", "delete_issue ", "purge" }) do
-                test.is_true(frozen_for({ action = value }).approval.required, "undeclared value asks: " .. value)
+                test.is_true(frozen_for({ action = value }).approval.asks, "undeclared value asks: " .. value)
             end
-            test.is_true(frozen_for({ id = "7" }).approval.required, "a missing action asks")
+            test.is_true(frozen_for({ id = "7" }).approval.asks, "a missing action asks")
             local schemaless_entry = entry({ meta = { type = "tool", title = "Issues",
                 approval = { required = true, when = { action = { "delete_issue" } } } } })
             local no_schema = frozen_of(validated({ args = { action = "list_issues" } }), env({ entry = schemaless_entry }))
-            test.is_true(no_schema.approval.required, "a when without a schema enum asks")
+            test.is_true(no_schema.approval.asks, "a when without a schema enum asks")
             test.is_true(#no_schema.approval.warnings > 0)
+            test.is_true(no_schema.approval.required, "the declaration itself stays required")
             local text_entry = entry({ meta = { type = "tool", title = "Issues", input_schema = json.encode(schema),
                 approval = { required = true, when = { action = { "delete_issue" } } } } })
             local from_text = frozen_of(validated({ args = { action = "list_issues" } }), env({ entry = text_entry }))
-            test.is_false(from_text.approval.required, "a schema stored as JSON text backs the when too")
+            test.is_false(from_text.approval.asks, "a schema stored as JSON text backs the when too")
         end)
 
         it("shows the author's note as the description and keeps the call's sentence template", function()
@@ -221,6 +222,31 @@ local function define_tests()
                 approval = { required = true, summary = "Send mail to {to}", note = "Another reason." } } })
             local changed = frozen_of(validated({ args = { to = "ana@example.com" } }), env({ entry = renoted }))
             test.neq(changed.intent_digest, frozen.intent_digest, "the note is part of the intent the person sees")
+        end)
+
+        it("shows an action tool's sentence and note only for a listed action", function()
+            local schema = json.decode([[{"type":"object","properties":{
+                "action":{"type":"string","enum":["list_issues","delete_issue"]},"id":{"type":"string"}}}]])
+            local action_entry = entry({ meta = { type = "tool", title = "Issues", description = "Lists and deletes issues.",
+                input_schema = schema, approval = { required = true, when = { action = { "delete_issue" } },
+                    summary = "Delete issue {id}", note = "Deleting cannot be undone." } } })
+            local listed = frozen_of(validated({ args = { action = "delete_issue", id = "7" } }), env({ entry = action_entry }))
+            test.eq(listed.summary_template, "Delete issue {id}")
+            test.eq(listed.description, "Deleting cannot be undone.")
+            for _, value in ipairs({ "list_issues", "archive_all", "list_issues " }) do
+                local other = frozen_of(validated({ args = { action = value, id = "7" } }), env({ entry = action_entry }))
+                test.is_nil(other.summary_template, value)
+                test.eq(other.description, "Lists and deletes issues.", value)
+            end
+        end)
+
+        it("keeps JSON nulls in the arguments the card shows, outside the digest", function()
+            local frozen = frozen_of(validated({ args = '{"to":["a@x.com",null],"cc":null}' }), env())
+            test.eq(frozen.display_args.to[2], json.null)
+            test.eq(frozen.display_args.cc, json.null)
+            test.is_nil(frozen.args.cc)
+            local plain = frozen_of(validated({ args = '{"to":["a@x.com"]}' }), env())
+            test.eq(plain.intent_digest, frozen.intent_digest, "the digest covers what the caller runs, not the shown form")
         end)
 
         it("settles as changed_before_run when the entry is not the called tool", function()

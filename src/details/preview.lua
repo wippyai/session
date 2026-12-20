@@ -277,7 +277,7 @@ end
 -- The length of a table read as a JSON array, as canonical_json reads it:
 -- only positive integer keys, up to the largest one (a decoded null leaves a
 -- hole). nil for an object or an empty table.
-local function array_length(value: any): integer?
+function preview.array_length(value: any): integer?
     local length = nil
     for key in pairs(value) do
         if type(key) ~= "number" or key % 1 ~= 0 or key < 1 then return nil end
@@ -285,6 +285,7 @@ local function array_length(value: any): integer?
     end
     return length
 end
+local array_length = preview.array_length
 
 local function sorted_keys(value: any): {any}
     local keys = {}

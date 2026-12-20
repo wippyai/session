@@ -369,11 +369,12 @@ local details_policy = require("details_policy")
 
 local function display_for(item: any, items: {any}, agent_title: string): any
     local frozen = item.frozen
-    local marks = details_policy.current({}, nil, frozen.identity.registry_id, frozen.args)
-    local built = preview.build(frozen.args, marks.masks.arguments)
+    local args = frozen.display_args
+    local marks = details_policy.current({}, nil, frozen.identity.registry_id, args)
+    local built = preview.build(args, marks.masks.arguments)
     local summary = built.summary
     if frozen.summary_template then
-        local sentence, sentence_err = card_text.render(frozen.summary_template, frozen.args, marks.masks.arguments)
+        local sentence, sentence_err = card_text.render(frozen.summary_template, args, marks.masks.arguments)
         if sentence then
             summary = sentence
         else

@@ -21,8 +21,7 @@ local preview = require("preview")
 -- keep their exact digits; an array of scalars shows its first three items
 -- and "+N more"; another array shows "[N items]"; an object "{N keys}";
 -- missing, null or empty shows "(none)". A value is never read as template
--- text. The sentence is cut at 160 characters (an escape counts as one, so it
--- is never split).
+-- text. The sentence is cut at 160 characters; a cut never splits an escape.
 local card_text = {}
 
 card_text.VALUE_CHARS = 80
@@ -37,13 +36,29 @@ local function append_text(tokens: {string}, text: string)
     for char in text:gmatch(UTF8_CHAR) do tokens[#tokens + 1] = char end
 end
 
+local function char_count(text: string): integer
+    local _, count = text:gsub("[^\128-\191]", "")
+    return count
+end
+
+-- Appends `piece` (display tokens) to `tokens`, at most `limit` characters:
+-- a longer piece is cut before the token that would pass `limit - 1` and
+-- ends with an ellipsis. An escape is one token, so it is never split.
 local function append_cut(tokens: {string}, piece: {string}, limit: integer)
-    if #piece > limit then
-        for index = 1, limit - 1 do tokens[#tokens + 1] = piece[index] end
-        tokens[#tokens + 1] = ELLIPSIS
+    local total = 0
+    for _, token in ipairs(piece) do total = total + char_count(token) end
+    if total <= limit then
+        for _, token in ipairs(piece) do tokens[#tokens + 1] = token end
         return
     end
-    for _, token in ipairs(piece) do tokens[#tokens + 1] = token end
+    local used = 0
+    for _, token in ipairs(piece) do
+        local size = char_count(token)
+        if used + size > limit - 1 then break end
+        tokens[#tokens + 1] = token
+        used = used + size
+    end
+    tokens[#tokens + 1] = ELLIPSIS
 end
 
 -- Parses a template into literal strings and paths (lists of segments).
@@ -88,15 +103,6 @@ local function parse(template: string): ({any}?, string?)
     return parts, nil
 end
 
-local function array_length(value: any): integer?
-    local length = #value
-    if length == 0 then return nil end
-    local count = 0
-    for _ in pairs(value) do count = count + 1 end
-    if count ~= length then return nil end
-    return length
-end
-
 local function child(value: any, segment: string): any
     if value[segment] ~= nil then return value[segment] end
     if segment == "0" or segment:match("^[1-9][0-9]*$") then
@@ -137,7 +143,7 @@ end
 local function value_tokens(value: any): {string}
     if type(value) ~= "table" or value == json.null then return scalar_tokens(value) end
     if next(value) == nil then return scalar_tokens(nil) end
-    local length = array_length(value)
+    local length = preview.array_length(value)
     if not length then
         local count = 0
         for _ in pairs(value) do count = count + 1 end
@@ -145,7 +151,8 @@ local function value_tokens(value: any): {string}
         append_text(tokens, "{" .. count .. " keys}")
         return tokens
     end
-    for _, item in ipairs(value) do
+    for index = 1, length do
+        local item = value[index]
         if type(item) == "table" and item ~= json.null then
             local tokens = {}
             append_text(tokens, "[" .. length .. " items]")

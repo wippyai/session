@@ -58,7 +58,9 @@ local function define_tests()
             test.eq(chars(sentence), 160)
             test.eq(sentence:sub(-3), "\u{2026}")
             local escaped = render("{v}", { v = string.rep("\u{202E}", 100) })
-            test.eq(chars(escaped), 80 * 6 - 5, "an escape is never split by the cut")
+            test.eq(escaped, string.rep("\\u202e", 13) .. "\u{2026}", "the cut counts characters and never splits an escape")
+            local wide = render("{a} {b}", { a = string.rep("\u{E0001}", 100), b = string.rep("\u{E0001}", 100) })
+            test.is_true(chars(wide) <= 160)
         end)
 
         it("keeps exact digits and renders other shapes compactly", function()
@@ -70,6 +72,10 @@ local function define_tests()
             test.eq(render("Missing {nope} null {n} empty {e}", { n = json.null, e = {} }),
                 "Missing (none) null (none) empty (none)")
             test.eq(render("Deep {a.b.c}", { a = "flat" }), "Deep (none)")
+            local holed = json.decode('{"to":["ana@x.com",null,"bob@x.com"],"filter":{"b":null,"c":1}}')
+            test.eq(render("Notify {to}", holed), "Notify ana@x.com, (none), bob@x.com", "a decoded null leaves a hole")
+            test.eq(render("Notify {to}", { to = { "ana@x.com", json.null, "bob@x.com" } }),
+                "Notify ana@x.com, (none), bob@x.com")
         end)
 
         it("refuses a malformed template so the card keeps its default line", function()
