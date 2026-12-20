@@ -22,6 +22,14 @@ events.NOTICE = {
         code = "tool_approval_unavailable",
         message = "A tool call needs your approval, but no open chat window can show it. The assistant stopped.",
     },
+    EXPIRED = {
+        code = "tool_approval_expired",
+        message = "No one approved the tool call in time, so it did not run.",
+    },
+    DENIED = {
+        code = "tool_approval_denied",
+        message = "The tool call was not approved, so it did not run.",
+    },
     LIMIT = {
         code = "tool_approval_limit",
         message = "The assistant asked for more tool approvals in one turn than this agent allows. No tool ran, and the assistant stopped.",
@@ -182,7 +190,7 @@ end
 -- The card content of a record as clients may see it: the stored display
 -- without the author's sentence template, which stays internal (the
 -- rendered sentence is display.summary).
-local function public_display(display: any): any
+function events.public_display(display: any): any
     if type(display) ~= "table" or display.summary_template == nil then return display end
     local out = {}
     for key, value in pairs(display) do
@@ -209,7 +217,7 @@ local function approval_object(record: any): any
         grant_id = record.grant_id,
         disposition = record.disposition,
         offered = record.offered,
-        display = public_display(record.display),
+        display = events.public_display(record.display),
     }
 end
 
@@ -296,6 +304,23 @@ end
 -- Publishes the not-run settlement of one call (every row type).
 function events.publish_not_run(upstream: any, call_id: string, payload: any)
     upstream:send_message_update(call_id, consts.UPSTREAM_TYPES.FUNCTION_ERROR, payload)
+end
+
+-- The session activity while requests of `records` wait: their approval IDs
+-- and `expires_at`, the earliest deadline among them (so a bridge without a
+-- chat window knows how long the session waits). nil when none is pending.
+function events.awaiting_activity(records: {any}): any
+    local ids, expires_at = {}, nil
+    for _, record in ipairs(records) do
+        if record.state == "pending" then
+            ids[#ids + 1] = record.approval_id
+            if type(record.expires_at) == "string" and (expires_at == nil or record.expires_at < expires_at) then
+                expires_at = record.expires_at
+            end
+        end
+    end
+    if #ids == 0 then return nil end
+    return { kind = "awaiting_tool_approval", approval_ids = ids, expires_at = expires_at }
 end
 
 -- The session activity as clients get it: a cleared activity is an explicit

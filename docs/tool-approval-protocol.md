@@ -568,7 +568,9 @@ starts, with `status`) and live session `update` events:
   `activity: null` with a higher `activity_revision`. Apply only a higher
   revision.
 - `activity.kind` is `awaiting_tool_approval`; `activity.approval_ids` lists the
-  pending requests. Each committed decision updates it.
+  pending requests and `activity.expires_at` (RFC 3339, additive) the earliest
+  deadline among them. Each committed decision updates it, also one made
+  outside a chat window (`wippy.session.approval:decide`).
 - `tool_approval` is always present. `tool_approval.active` is `true` once
   the session is protected; an unprotected session has
   `{ "active": false, "revision": 0, "grants": [] }`. `tool_approval.revision`
@@ -640,7 +642,7 @@ approval IDs, digests or grant IDs.
 | `stopped` | Stop | ends |
 | `superseded_by_user_message` | a steering message | continues with the message |
 | `interrupted` | finish, crash, process exit, handoff, deletion | ends |
-| `approval_ui_unavailable` | no live surface after the grace period, or never declared | ends, with a notice |
+| `approval_ui_unavailable` | no live surface after the grace period, or never declared; or, with `approval_delivery` bound, the request could not be delivered | ends, with a notice |
 | `limit` | per-turn cap | ends, with a notice |
 | `changed_before_run` | tool entry, browser binding, context or digest changed before release | continues |
 | `revoked` | the grant that allowed the call was revoked, or the session changed owner, before release | continues |

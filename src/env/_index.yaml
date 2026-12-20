@@ -92,6 +92,15 @@ entries:
       private: true
     variable: SESSION_ON_SESSION_END_FUNC_ID
 
+  # wippy.session.env:approval_delivery_func_id
+  - name: approval_delivery_func_id
+    kind: env.variable
+    meta:
+      comment: Function ID an approval request is delivered to when no chat window can show it
+      icon: tabler:send
+      private: true
+    variable: SESSION_APPROVAL_DELIVERY_FUNC_ID
+
   # wippy.session.env:token_checkpoint_threshold
   - name: token_checkpoint_threshold
     kind: env.variable

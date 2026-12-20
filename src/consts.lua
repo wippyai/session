@@ -36,6 +36,7 @@ local consts = {
         ON_SESSION_END_FUNC_ID = "wippy.session.env:on_session_end_func_id",
         UI_ACTION_TTL_SECONDS = "wippy.session.env:ui_action_ttl_seconds",
         TOOL_APPROVAL_ENFORCEMENT = "wippy.session.env:tool_approval_enforcement",
+        APPROVAL_DELIVERY_FUNC_ID = "wippy.session.env:approval_delivery_func_id",
         ENCRYPTION_KEY = "ENCRYPTION_KEY"
     },
 
@@ -195,7 +196,10 @@ local consts = {
         FORM_ANSWER = "form_answer",
         -- Plugin -> Session process only: the live approval UI surfaces of the
         -- session, { session_id, live, revision }.
-        APPROVAL_SURFACES = "session_approval_surfaces"
+        APPROVAL_SURFACES = "session_approval_surfaces",
+        -- wippy.session.approval:decide -> Session process: a decision was
+        -- committed, { approval_id }. A wake only; it carries no authority.
+        APPROVAL_CHANGED = "session_approval_changed"
     },
 
     -- Upstream Update Types
@@ -491,6 +495,19 @@ function consts.tool_approval_enforcement(): string
     local value, _ = env.get(consts.ENV_IDS.TOOL_APPROVAL_ENFORCEMENT)
     if value == "off" then return "off" end
     return consts.DEFAULTS.TOOL_APPROVAL_ENFORCEMENT
+end
+
+-- The function an approval request goes to when no chat window can show it
+-- (requirement approval_delivery), or "" when none is bound: such a request
+-- then settles as today (no surface ever declared: at once; else after the
+-- grace period).
+consts._approval_delivery = nil :: any
+
+function consts.approval_delivery_func_id(): string
+    if consts._approval_delivery then return consts._approval_delivery() end
+    local value, _ = env.get(consts.ENV_IDS.APPROVAL_DELIVERY_FUNC_ID)
+    if type(value) ~= "string" then return "" end
+    return value
 end
 
 -- Get database resource only (lightweight)

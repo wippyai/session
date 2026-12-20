@@ -1004,6 +1004,52 @@ capability, every call that needs approval settles at once as not run
 If a client declared a surface before and none is live now, the request stays
 pending for a 120 second grace period, or until its deadline.
 
+### Nobody is there to approve
+
+A bot, channel or automation session has no chat window. The
+`approval_delivery` requirement of `wippy/session` names a function that
+receives such requests; it is empty by default, which keeps the behaviour
+above. When it is bound and a call asks while no surface is live:
+
+1. The request is stored pending with its deadline (`timeout_seconds`). The
+   session `activity` carries `expires_at`. After the commit the gate calls the
+   function under the session's own actor and scope with
+   `{ event = "requested", session_id, approval_id, intent_digest, revision,
+   expires_at, agent_id, display }` (`display` is the card: title, sentence,
+   note, agent and the masked argument preview).
+2. An answer other than `{ delivered = true }`, or an error, settles the
+   request as unavailable, and the turn ends with the notice "No one can
+   approve {title} for this run."
+3. A delivered request waits for its deadline, without the grace period. A
+   chat window opened meanwhile shows the same card; the first committed
+   decision wins.
+4. When the request settles by expiry, Stop, steering or a decision in a chat
+   window, the gate calls the function with `{ event = "settled",
+   session_id, approval_id, state }`. A decision made through
+   `wippy.session.approval:decide` gets no `settled` call: its caller already
+   closed what it delivered. An expiry ends the turn with the notice
+   `tool_approval_expired`, a denial with `tool_approval_denied`.
+
+`wippy.session.approval:decide` decides one request:
+`{ session_id, approval_id, decision = "approve" | "deny", intent_digest,
+expected_revision, request_id }`. The decider is the caller's actor and must be
+the session owner. It shares the chat's decision path (receipt for
+`request_id`, pending, deadline, digest, revision, batch fence) without
+Approve all; Deny stops the batch. It returns `{ approval }`, or an error whose
+`details.code` is one of `approval_not_found`, `approval_not_pending`,
+`approval_expired`, `approval_stale`, `invalid_decision`, `request_conflict`
+or `forbidden`, with the chat's message. Approval only blocks: the call then
+runs under the owner's normal access.
+
+```yaml
+- name: dep.wippy.session
+  kind: ns.dependency
+  component: wippy/session
+  parameters:
+    - name: approval_delivery
+      value: app.approvals:deliver
+```
+
 ### Operator switch
 
 The `tool_approval_enforcement` requirement of `wippy/session` (environment
@@ -1044,6 +1090,10 @@ return HTML or markdown instead.
 - Tools that a delegated child agent calls are not checked.
 - A pending approval does not survive a Session process restart. Recovery
   reports the call as not run or as an unknown outcome. No call runs again.
+  A request delivered through `approval_delivery` then gets no `settled`
+  call; a later decision on it answers `approval_not_pending`.
+- A web chat whose last tab closes while a card waits is finished by the
+  plugin shortly after; its request is not delivered elsewhere.
 - Approval protects against the model, tool results and other users. It does
   not protect against code that already runs as the user in the browser, such
   as an app page.
