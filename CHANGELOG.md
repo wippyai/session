@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.9.5](https://github.com/wippyai/session/compare/v0.9.4...v0.9.5) (2026-12-20)
+
+
+### Bug Fixes
+
+* **approval:** steering supersedes only the calls that ask ([#154](https://github.com/wippyai/session/issues/154)) ([0adb76b](https://github.com/wippyai/session/commit/0adb76b1952c5d5397ee2a6b3d48e70b8a639e58))
+
 ## [0.9.4](https://github.com/wippyai/session/compare/v0.9.3...v0.9.4) (2026-12-19)
 
 
