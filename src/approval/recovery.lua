@@ -5,6 +5,7 @@ local form_recovery = require("form_recovery")
 local events = require("approval_events")
 local approval_projection = require("approval_projection")
 local tool_meta = require("tool_meta")
+local approval_meta = require("approval_meta")
 local private_tools = require("private_tools")
 local logger = require("logger"):named("session.approval.recovery")
 
@@ -84,7 +85,7 @@ local function recover_private(dbtx: any, session_id: string): (number?, any, bo
             local stored, stored_err = approval_repo.read_activation(dbtx, session_id)
             if stored_err then return nil, stored_err end
             local entry = tool_meta.entry(record.registry_id)
-            if not tool_meta.read(entry and entry.meta).tool_asks_user then private_tools.log("recovery", private_tools.REQUIRED,
+            if not approval_meta.read(entry and entry.meta).tool_asks_user then private_tools.log("recovery", private_tools.REQUIRED,
                 { session_id = session_id, config = { agent_id = row and row.metadata and row.metadata.agent_id } },
                 record.registry_id, record.call_id,
                 { require = stored and stored.require, enforcement = consts.tool_approval_enforcement() }) end

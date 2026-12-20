@@ -946,6 +946,44 @@ traits:
   without native approval. Availability checks still apply. Bind and startup
   still log private approval conflicts.
 
+### What the card says
+
+A tool author may add a sentence and a short reason beside `required`. The
+declaration is read by `wippy.agent:approval_meta` (see the agent module's
+README, "Approval declaration"):
+
+```yaml
+meta:
+  title: Send mail
+  approval:
+    required: true
+    summary: "Send mail to {to}: {subject}"
+    note: "Mail leaves the workspace and cannot be recalled."
+```
+
+- `summary` replaces the card's automatic line (`display.summary`). `{name}`
+  is a top-level argument, `{a.b}` and `{items.0}` walk objects and arrays,
+  `{{` and `}}` are literal braces. Values are shown after the masks (schema
+  `writeOnly`, `meta.display.sensitive.arguments`): a masked value, or a path
+  through a masked parent, reads `[hidden: sensitive]`. Strings are escaped
+  like the argument preview and cut at 80 characters, numbers keep their exact
+  digits, an array of scalars shows its first three items and `+N more`, an
+  object `{N keys}`, a missing or null value `(none)`. The sentence is cut at
+  160 characters. A malformed template keeps the automatic line and logs one
+  warning. The template is stored with the request, so a reload renders the
+  same sentence from the stored arguments under the current masks.
+- `note` replaces the registry description on the card (`display.description`).
+- `when` limits an action tool to its critical actions:
+  `when: { action: [delete_issue, delete_project] }`. The argument's input
+  schema must declare an `enum` holding the listed values. A call asks when
+  the argument is a listed value or anything other than an exact member of
+  the enum (missing, another type, other case, padded); a `when` the schema
+  does not back asks for every call. `summary` may then be a map from a
+  listed value to its sentence. Keep `required: true` beside `when`: Session
+  0.9.4 ignores `when` and then asks for every action.
+- A tool without a declaration keeps the automatic line and the full masked
+  argument preview.
+
 The [private tool rule](docs/tool-approval-protocol.md#private-tools-and-requirement-modes)
 defines the complete table, exact error messages, INFO line and log limits.
 Bind removes conflicting tools from the model's list. Dispatch blocks stale
@@ -1009,7 +1047,8 @@ return HTML or markdown instead.
 ### Known limits
 
 - Only tool calls of chat sessions are checked. Dataflow, Temporal, CLI loops
-  and direct `funcs.call` are not.
+  and direct `funcs.call` are not. An agent step inside a workflow runs its
+  tools without asking: the person who built the workflow placed that step.
 - Tools that a delegated child agent calls are not checked.
 - A pending approval does not survive a Session process restart. Recovery
   reports the call as not run or as an unknown outcome. No call runs again.

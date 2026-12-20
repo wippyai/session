@@ -1,6 +1,8 @@
 local json = require("json")
 local fingerprint = require("fingerprint")
+local masks = require("masks")
 local tool_meta = require("tool_meta")
+local approval_meta = require("approval_meta")
 local consts = require("consts")
 
 -- Freezes one validated tool call for approval: decoded arguments, the effective execution context, the tool
@@ -19,6 +21,13 @@ local consts = require("consts")
 --   browser_binding     the stable Attention UI action binding, or nil
 -- The approval settings (meta.approval), the title, the description and the
 -- fingerprint all come from `entry`, so they describe the same deployment.
+-- `approval.required` is the tool's declaration and `approval.asks` the
+-- answer for this call (approval_meta.asks over the entry's own input
+-- schema): a tool with `when` asks only for its listed values. The author's
+-- note (approval_meta.note_for) replaces the registry description, and
+-- `summary_template` is the call's sentence template (or nil). `display_args`
+-- are the arguments as the card shows them (JSON nulls kept); they are not
+-- part of the digest.
 --
 -- It returns the frozen call, or nil and a failure. Only `invalid` passes
 -- the gate without a request; every other failure must settle as not run:
@@ -168,6 +177,14 @@ function freeze.call(validated: any, env: any): (any, any)
     local copy_ok, copy_value = pcall(deep_copy, args, 1)
     if not copy_ok then return freeze_failed("The arguments can't be frozen: " .. tostring(copy_value)) end
     args = copy_value
+    -- The card shows the arguments as every later read decodes the stored
+    -- row: JSON nulls kept (masks.decode), so live and reload agree.
+    local display_args = args
+    if type(validated.args) == "string" then
+        local decoded, display_err = masks.decode(validated.args)
+        if display_err then return freeze_failed("The arguments can't be shown: " .. tostring(display_err)) end
+        display_args = decoded
+    end
 
     local context_ok, merged = pcall(freeze.merge_context, validated.context, env.session_context, validated.call_id)
     if not context_ok then return freeze_failed("The execution context can't be frozen: " .. tostring(merged)) end
@@ -217,19 +234,26 @@ function freeze.call(validated: any, env: any): (any, any)
     end
 
     if tool_meta.private(row_type, registry_id, validated.meta) then row_type = consts.MSG_TYPE.PRIVATE_FUNCTION end
+    local approval = approval_meta.read(entry.meta)
+    local input_schema = type(entry.meta) == "table" and entry.meta.input_schema or nil
+    local asks, asks_warning = approval_meta.asks(entry.meta, args, input_schema)
+    approval.asks = asks
+    if asks_warning then approval.warnings[#approval.warnings + 1] = asks_warning end
     local frozen = {
         call_id = validated.call_id,
         row_type = row_type,
         registry_id = registry_id,
         name = validated.name,
         title = tool_meta.text(entry, "title") or validated.name,
-        description = tool_meta.text(entry, "description") or "",
+        description = approval_meta.note_for(approval, args) or tool_meta.text(entry, "description") or "",
         args = args,
+        display_args = display_args,
         effective_context = merged,
         fingerprint = tool_fingerprint,
         delegate_target = delegate_target,
         browser_binding = binding,
-        approval = tool_meta.read(entry.meta),
+        approval = approval,
+        summary_template = approval_meta.summary_for(approval, args),
         identity = identity,
     }
     local digest, digest_err = freeze.digest(frozen)

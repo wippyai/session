@@ -3,6 +3,7 @@ local json = require("json")
 local registry = require("registry")
 local availability = require("attention_availability")
 local tool_meta = require("tool_meta")
+local approval_meta = require("approval_meta")
 local policy = require("policy")
 local private_tools = require("private_tools")
 local limited_log = require("limited_log")
@@ -66,7 +67,7 @@ local function define_tests()
             for _, level in ipairs({ "marked", "all", "all_strict" }) do
                 for _, private in ipairs({ false, true }) do
                     local meta = { approval = "tool_asks_user", private = private }
-                    local parsed = tool_meta.read(meta)
+                    local parsed = approval_meta.read(meta)
                     test.is_false(parsed.required)
                     test.eq(#parsed.warnings, 0)
                     local effective = { require = level, enforcement = "enforce", agent_opted_in = true }
@@ -76,7 +77,7 @@ local function define_tests()
                 end
             end
             for _, malformed in ipairs({ { tool_asks_user = true }, { type = "tool_asks_user" }, "TOOL_ASKS_USER", 3 }) do
-                local parsed = tool_meta.read({ approval = malformed })
+                local parsed = approval_meta.read({ approval = malformed })
                 test.is_true(parsed.required)
                 test.is_nil(parsed.tool_asks_user)
                 test.is_true(#parsed.warnings > 0)
@@ -135,7 +136,7 @@ local function define_tests()
                 local bound = availability.bind(context(snapshot("declaration_full.json")), private_tools.bind({}, a, effective))
                 test.eq(count(bound.tools), level == "all_strict" and 3 or 14)
                 for id, tool in pairs(bound.tools) do
-                    local parsed = tool_meta.read(tool.meta)
+                    local parsed = approval_meta.read(tool.meta)
                     test.eq(policy.evaluate({ call_id = id, row_type = "function", registry_id = id,
                         meta = tool.meta, approval = parsed }, effective, {}, {}).decision, "allow")
                 end

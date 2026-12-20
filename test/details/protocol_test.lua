@@ -964,6 +964,23 @@ local function define_tests()
             test.eq(assert(json.decode(out.data)).api_key, masks.HIDDEN)
         end)
 
+        it("masks every marked array item, also after a hole a JSON null left", function()
+            local holed = json.decode('{"tokens":[null,"SECRET-ARGUMENT"]}')
+            local paths, valid = masks.schema({ properties = { tokens = { items = { writeOnly = true } } } }, holed)
+            test.eq(valid, true)
+            equal(paths, { "/tokens/1" })
+            local item = { name = "rotate", row_type = "function", frozen = {
+                args = holed, display_args = assert(masks.decode('{"tokens":[null,"SECRET-ARGUMENT"]}')),
+                identity = { registry_id = "app.tools:rotate" }, title = "Rotate", description = "",
+                summary_template = "Rotate {tokens.1} after {tokens.0}",
+            } }
+            policy._tool = function() return { meta = { input_schema = { type = "object",
+                properties = { tokens = { type = "array", items = { writeOnly = true } } } } } } end
+            local live = gate.display_for(item, { item }, "Agent")
+            test.eq(live.summary, "Rotate [hidden: sensitive] after [hidden: sensitive]")
+            test.is_nil(((json.encode(live) or ""):find("SECRET", 1, true)))
+        end)
+
         it("masks nested schema arrays and JSON Pointer escapes before every preview", function()
             local value = { rows = { { password = "secret" }, { password = "secret2" } }, ["a/b~c"] = false }
             local paths, valid = masks.schema({ properties = { rows = { items = { properties = { password = { writeOnly = true } } } } } }, value)
@@ -1274,11 +1291,53 @@ local function define_tests()
         it("removes private peers when the approval gate builds a public card", function()
             local public = { name = "public", row_type = "function", frozen = {
                 args = { api_key = "secret", invoice_id = "inv_42" },
+                display_args = { api_key = "secret", invoice_id = "inv_42" },
                 identity = { registry_id = "public" }, title = "Public", description = "",
             } }
             local private = { name = "private_peer", row_type = "private_function" }
             local other = { name = "other_public", row_type = "function" }
             equal(gate.display_for(public, { public, private, other }, "Agent").batch_peers, { "other_public" })
+        end)
+
+        it("shows the tool's sentence and note on the live card and the same text after a reload", function()
+            local template = "Delete invoice {invoice_id} with key {api_key}"
+            local item = { name = "delete_invoice", row_type = "function", frozen = {
+                args = { api_key = "SECRET-ARGUMENT", invoice_id = "inv_42" },
+                display_args = { api_key = "SECRET-ARGUMENT", invoice_id = "inv_42" },
+                identity = { registry_id = "app.tools:delete_invoice" }, title = "Delete invoice",
+                description = "Deleting cannot be undone.", summary_template = template,
+            } }
+            local live = gate.display_for(item, { item }, "Billing agent")
+            test.eq(live.summary, "Delete invoice inv_42 with key [hidden: sensitive]")
+            test.eq(live.description, "Deleting cannot be undone.")
+            test.eq(live.summary_template, template)
+
+            local row, config = stored("call_pending_approval_none", fixture("call_pending_approval_none"))
+            row.metadata.approval.display = masks.copy(live)
+            local reloaded = projection.row(row, config).metadata.approval.display
+            test.eq(reloaded.summary, live.summary, "a reload renders the stored template again")
+            test.eq(reloaded.description, "Deleting cannot be undone.")
+            test.is_nil(reloaded.summary_template, "the template is stored, never projected")
+            test.is_nil((json.encode(reloaded):find("SECRET-ARGUMENT", 1, true)))
+        end)
+
+        it("keeps the automatic line for a tool without a sentence and for a malformed sentence", function()
+            local args = { api_key = "SECRET-ARGUMENT", invoice_id = "inv_42" }
+            local item = { name = "lookup_invoice", row_type = "function", frozen = {
+                args = args, display_args = args,
+                identity = { registry_id = "app.tools:lookup_invoice" }, title = "Lookup invoice",
+                description = "Reads an invoice.",
+            } }
+            local plain = gate.display_for(item, { item }, "Agent")
+            local automatic = preview.build(args, { "/api_key" }).summary
+            test.eq(plain.summary, automatic)
+            test.is_nil(plain.summary_template)
+            item.frozen.summary_template = "Invoice {invoice_id"
+            local malformed = gate.display_for(item, { item }, "Agent")
+            test.eq(malformed.summary, automatic)
+            local row, config = stored("call_pending_approval_none", fixture("call_pending_approval_none"))
+            row.metadata.approval.display = masks.copy(malformed)
+            test.eq(projection.row(row, config).metadata.approval.display.summary, automatic)
         end)
 
         it("removes private references from saved bulk approval scopes and offers", function()

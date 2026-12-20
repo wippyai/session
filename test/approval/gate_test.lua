@@ -184,6 +184,44 @@ local function define_tests()
             test.eq(count("session_tool_approvals", ctx.session_id), 0)
         end)
 
+        it("require marked: an action tool asks only for its listed action, with its sentence and note", function()
+            local action_tool = "app.approval:action_tool"
+            local ctx, captured = new_ctx({ live = 1 })
+            local op = round(ctx, {
+                { id = "call-1", registry_id = action_tool, name = "manage_issues", args = { action = "list_issues" } },
+            })
+            local result, err = message_handlers.process_tools(ctx, op)
+            test.is_nil(err)
+            test.eq(launches(op.caller), 1, "an unlisted declared action runs")
+            test.is_true(has_continue(result))
+            test.eq(#updates_of(captured, approval_events.TOOL_APPROVAL), 0)
+
+            local asking_ctx, asking = new_ctx({ live = 1 })
+            local asking_op = round(asking_ctx, {
+                { id = "call-2", registry_id = action_tool, name = "manage_issues",
+                    args = { action = "delete_issue", id = "<b>7</b>" } },
+            })
+            local _, asking_err = message_handlers.process_tools(asking_ctx, asking_op)
+            test.is_nil(asking_err)
+            test.eq(launches(asking_op.caller), 0, "the listed action does not run without approval")
+            local approvals = updates_of(asking, approval_events.TOOL_APPROVAL)
+            test.eq(approvals[1].payload.approval.state, "pending")
+            local display = approvals[1].payload.approval.display
+            test.eq(display.title, "Manage issues")
+            test.eq(display.summary, "Delete issue <b>7</b>")
+            test.eq(display.description, "Deleting an issue cannot be undone.")
+            test.is_nil(display.summary_template)
+
+            local padded_ctx, padded = new_ctx({ live = 1 })
+            local padded_op = round(padded_ctx, {
+                { id = "call-3", registry_id = action_tool, name = "manage_issues", args = { action = "list_issues " } },
+            })
+            assert(message_handlers.process_tools(padded_ctx, padded_op))
+            test.eq(launches(padded_op.caller), 0, "a value that is not exactly a declared action asks")
+            local padded_display = updates_of(padded, approval_events.TOOL_APPROVAL)[1].payload.approval.display
+            test.contains(padded_display.summary, "list_issues", "no sentence for an unlisted value: the automatic line")
+        end)
+
         it("require all asks only public and delegation calls and never publishes private peers", function()
             local ctx, captured = new_ctx({ live = 1, policy = { require = "all" } })
             local op, batch = round(ctx, {

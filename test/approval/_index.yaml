@@ -127,6 +127,7 @@ entries:
       comment: Trait context validation and defaults, the sticky effective policy, tool meta short and object form
     source: file://trait_config_test.lua
     imports:
+      approval_meta: wippy.agent:approval_meta
       private_tools: wippy.session.approval:private_tools
       test: wippy.test:test
       trait_config: wippy.session.approval:trait_config
@@ -190,6 +191,7 @@ entries:
       comment: The 4.3 combination table for public, private and delegation calls, the evaluation order, grant matching and suspension
     source: file://policy_test.lua
     imports:
+      approval_meta: wippy.agent:approval_meta
       test: wippy.test:test
       policy: wippy.session.approval:policy
       trait_config: wippy.session.approval:trait_config
@@ -212,6 +214,21 @@ entries:
       fingerprint: wippy.session.approval:fingerprint
       canonical_json: wippy.session.approval:canonical_json
       tool_caller: wippy.agent.tools:caller
+    method: run
+
+  - name: card_text_test
+    kind: function.lua
+    meta:
+      name: Tool approval card sentence
+      type: test
+      suite: session
+      comment: The tool author's card sentence with call values - escaping, masks, cuts, exact numbers, malformed templates
+    source: file://card_text_test.lua
+    modules:
+      - json
+    imports:
+      test: wippy.test:test
+      card_text: wippy.session.approval:card_text
     method: run
 
   - name: preview_test
@@ -254,6 +271,30 @@ entries:
       title: Delete customer
       description: Permanently deletes a customer and their orders.
       approval: required
+      test_only: true
+    data: {}
+
+  - name: action_tool
+    kind: registry.entry
+    meta:
+      type: tool
+      title: Manage issues
+      description: Lists, creates and deletes issues.
+      input_schema:
+        type: object
+        properties:
+          action:
+            type: string
+            enum: [list_issues, create_issue, delete_issue]
+          id:
+            type: string
+      approval:
+        required: true
+        when:
+          action: [delete_issue]
+        summary:
+          delete_issue: "Delete issue {id}"
+        note: Deleting an issue cannot be undone.
       test_only: true
     data: {}
 
