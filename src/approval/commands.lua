@@ -234,20 +234,34 @@ local function decide(dbtx: any, ctx: any, data: any, sender: string): (any, any
     end
 
     -- The batch fence. A Stop, finish or stop denial closed the batch in its
-    -- own transaction; a stored steering message closes it here, so the
-    -- decision (and any grant) is refused with the committed state.
+    -- own transaction; a turn fence closes it here. A stored steering message
+    -- supersedes the batch's waiting requests here. Either way the decision
+    -- (and any grant) is refused with the committed state, and the waiting
+    -- gate settles the batch.
     local batch, batch_err = approval_repo.get_batch(dbtx, record.batch_id)
     if not batch then return nil, batch_err end
     if batch.state ~= approval_repo.BATCH_STATE.OPEN then return { error = CODE.NOT_PENDING, approval = record } end
-    local fence, fence_err = approval_repo.close_reason(dbtx, ctx.session_id, batch.turn_id,
-        message_repo.has_pending_input, nil)
+    local fence, fence_err = approval_repo.close_reason(dbtx, ctx.session_id, batch.turn_id, nil)
     if fence_err then return nil, fence_err end
+    local ended = nil
     if fence then
         local closed, close_err = approval_recovery.close_batch(dbtx, ctx.session_id, batch.batch_id, fence)
         if not closed then return nil, close_err end
+        ended = closed
+    else
+        local steering, steering_err = message_repo.has_pending_input(dbtx, ctx.session_id)
+        if steering == nil then return nil, steering_err end
+        if steering then
+            local superseded, supersede_err = approval_recovery.supersede_pending(dbtx, ctx.session_id,
+                batch.batch_id)
+            if not superseded then return nil, supersede_err end
+            ended = superseded
+        end
+    end
+    if ended then
         local current, current_err = approval_repo.get(dbtx, record.approval_id)
         if not current then return nil, current_err end
-        return { error = CODE.NOT_PENDING, approval = current, closed = true, closed_records = closed }
+        return { error = CODE.NOT_PENDING, approval = current, closed = true, closed_records = ended }
     end
 
     -- The current policy must still allow a grant of the offered scope.

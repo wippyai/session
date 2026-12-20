@@ -436,7 +436,7 @@ local function define_tests()
             test.eq(approval_repo.conflict_code(late_err), "not_pending")
         end)
 
-        it("refuses the release when steering committed before it, with every request approved", function()
+        it("does not run an approved call when steering committed before the release", function()
             local ctx = new_ctx({ live = 1 })
             local op, batch = round(ctx, { { id = "call-a", registry_id = MARKED, args = { n = 1 } } })
             local handle = start(ctx, op)
@@ -446,7 +446,30 @@ local function define_tests()
             ctx.approval_wake:notify("decision")
             finish(handle)
             test.eq(launches(op.caller), 0)
-            test.eq(assert(approval_repo.get_batch(nil, batch.batch_id)).close_reason, "steering")
+            local record = records_by_call(ctx.session_id, batch.batch_id)["call-a"]
+            test.eq(record.state, "approved")
+            test.eq(record.disposition, "not_run")
+            test.eq(record.disposition_reason, "superseded")
+            test.eq(reasons(op, { "call-a" }), "call-a=superseded_by_user_message")
+        end)
+
+        it("supersedes the waiting call on steering and runs the peer that needs no approval", function()
+            local ctx = new_ctx({ live = 1 })
+            local op, batch = round(ctx, {
+                { id = "call-a", registry_id = MARKED, args = { n = 1 } },
+                { id = "call-c", registry_id = PLAIN, args = {} },
+            })
+            local handle = start(ctx, op)
+            pending(ctx, batch.batch_id, 1)
+            steer(ctx)
+            local result, err = finish(handle)
+            test.is_nil(err)
+            test.is_nil(op.caller.launches["call-a"], "the waiting call is superseded")
+            test.is_true(op.caller.launches["call-c"], "the call that needs no approval runs")
+            test.eq(reasons(op, { "call-a" }), "call-a=superseded_by_user_message")
+            test.eq(records_by_call(ctx.session_id, batch.batch_id)["call-a"].state, "superseded")
+            test.eq(assert(approval_repo.get_batch(nil, batch.batch_id)).state, "released")
+            test.is_true(has_continue(result), "the next model step applies the steering message")
         end)
 
         it("stops the remaining launches on Stop after the release and keeps finished results", function()
@@ -962,8 +985,8 @@ local function define_tests()
         -- before the gate's first transaction. Stop is its committed fence
         -- only (the in-memory Stop flags would end process_tools before the
         -- gate).
-        it("launches nothing when Stop, finish or steering commits after the batch write and before the gate", function()
-            for _, case in ipairs({ "stop", "finish", "steering" }) do
+        it("launches nothing when Stop or finish commits after the batch write and before the gate", function()
+            for _, case in ipairs({ "stop", "finish" }) do
                 local ctx = new_ctx({ live = 1 })
                 local op, batch = round(ctx, {
                     { id = "call-a", registry_id = MARKED, args = { n = 1 } },
@@ -976,11 +999,9 @@ local function define_tests()
                         return approval_repo.fence_turn(dbtx, ctx.session_id, turn_id, "stop")
                     end))
                     test.is_nil(ctx.stop_requested, "no in-memory Stop")
-                elseif case == "finish" then
+                else
                     session._close_approvals_for_finish(ctx)
                     ctx.approval_wake:notify("finish")
-                else
-                    steer(ctx)
                 end
                 local _, err = finish(start(ctx, op))
                 test.is_nil(err, case)
@@ -992,12 +1013,28 @@ local function define_tests()
                 end
                 local stored = assert(approval_repo.get_batch(nil, batch.batch_id))
                 test.eq(stored.state, "closed", case)
-                if case ~= "steering" then
-                    test.eq(stored.close_reason, case, case)
-                    test.eq(next(records_by_call(ctx.session_id, batch.batch_id)), nil,
-                        case .. ": no request for a batch closed before the gate")
-                end
+                test.eq(stored.close_reason, case, case)
+                test.eq(next(records_by_call(ctx.session_id, batch.batch_id)), nil,
+                    case .. ": no request for a batch closed before the gate")
             end
+        end)
+
+        it("supersedes the call that asks and runs its peer when steering commits after the batch write and before the gate", function()
+            local ctx = new_ctx({ live = 1 })
+            local op, batch = round(ctx, {
+                { id = "call-a", registry_id = MARKED, args = { n = 1 } },
+                { id = "call-c", registry_id = PLAIN, args = {} },
+            })
+            test.eq(batch.state, "open")
+            steer(ctx)
+            local _, err = finish(start(ctx, op))
+            test.is_nil(err)
+            test.is_nil(op.caller.launches["call-a"])
+            test.is_true(op.caller.launches["call-c"])
+            test.eq(reasons(op, { "call-a" }), "call-a=superseded_by_user_message")
+            local stored = assert(approval_repo.get_batch(nil, batch.batch_id))
+            test.eq(stored.state, "released")
+            test.eq(records_by_call(ctx.session_id, batch.batch_id)["call-a"].state, "superseded")
         end)
 
         -- AC 41: Stop waits for the session lock the release transaction

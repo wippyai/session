@@ -873,21 +873,42 @@ end
 ---------------------------------------------------------------------------
 
 -- Why an open batch of the turn `turn_id` must close, or nil: the turn's Stop
--- or finish fence, then a steering input stored as pending
--- (pending_input(conn, session_id), message_repo.has_pending_input), then a
--- stop denial among `records`.
-function approval_repo.close_reason(conn: any, session_id: string, turn_id: string?, pending_input: any,
+-- or finish fence, then a stop denial among `records`. A pending steering
+-- message closes no batch: it supersedes only the requests still waiting for
+-- a decision (approval_repo.supersede_pending), and the rest of the batch
+-- releases.
+function approval_repo.close_reason(conn: any, session_id: string, turn_id: string?,
                                     records: {any}?): (string?, any)
     local fence, fence_err = approval_repo.read_turn_fence(conn, session_id)
     if fence_err then return nil, fence_err end
     if type(fence) == "table" and turn_id ~= nil and fence.turn_id == turn_id then return fence.reason, nil end
-    local steering, steering_err = pending_input(conn, session_id)
-    if steering_err then return nil, steering_err end
-    if steering then return "steering", nil end
     for _, record in ipairs(records or {}) do
         if record.state == STATE.DENIED and record["then"] == "stop" then return "stop_denial", nil end
     end
     return nil, nil
+end
+
+-- A steering message supersedes the requests of the batch `batch_id` that
+-- still wait for a decision: each becomes superseded (decided by the
+-- system). Decided requests keep their decision. Runs in the caller's
+-- transaction. Returns the changed records.
+function approval_repo.supersede_pending(dbtx: any, session_id: string, batch_id: string): ({any}?, any)
+    local records, list_err = list_approvals(dbtx, {
+        sql.builder.expr("session_id = ?", session_id),
+        sql.builder.expr("batch_id = ?", batch_id),
+    })
+    if not records then return nil, list_err end
+    local now = approval_repo.now()
+    local changed = {}
+    for _, record in ipairs(records) do
+        if record.state == STATE.PENDING then
+            local decided, decide_err, latest = approval_repo.decide(dbtx, session_id, record.approval_id,
+                record.revision, { state = STATE.SUPERSEDED, decided_via = "system", decided_at = now })
+            if not decided then return nil, decide_err, latest end
+            changed[#changed + 1] = decided
+        end
+    end
+    return changed, nil
 end
 
 -- Validates a batch descriptor { batch_id, members, turn_id? }. member_ids,
@@ -914,11 +935,11 @@ function approval_repo.validate_descriptor(descriptor: any, member_ids: {[string
 end
 
 -- Writes the batch record inside the call-and-batch transaction
--- (message_repo.create_batch). The batch is created already closed when an
--- earlier closure applies (approval_repo.close_reason). Returns the stored
--- batch.
-function approval_repo.create_batch_record(dbtx: any, session_id: string, descriptor: any, pending_input: any)
-    local close_reason, reason_err = approval_repo.close_reason(dbtx, session_id, descriptor.turn_id, pending_input)
+-- (message_repo.create_batch). The batch is created already closed when the
+-- turn was fenced by Stop or finish (approval_repo.close_reason). Returns the
+-- stored batch.
+function approval_repo.create_batch_record(dbtx: any, session_id: string, descriptor: any)
+    local close_reason, reason_err = approval_repo.close_reason(dbtx, session_id, descriptor.turn_id)
     if reason_err then return nil, reason_err end
     local now = approval_repo.now()
     local _, insert_err = exec(sql.builder.insert("session_tool_approval_batches"):set_map({

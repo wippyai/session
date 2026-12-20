@@ -151,6 +151,22 @@ function recovery.close_batch(dbtx: any, session_id: string, batch_id: string, r
     return changed, nil
 end
 
+-- Supersedes the requests of the batch `batch_id` that still wait for a
+-- decision (approval_repo.supersede_pending) and rewrites their row
+-- projections in `dbtx`. A pending steering message does this in the
+-- decision command and in the gate's release. Returns the changed records,
+-- which the caller publishes after the commit, or nil and an error.
+function recovery.supersede_pending(dbtx: any, session_id: string, batch_id: string): ({any}?, any)
+    local changed, supersede_err = approval_repo.supersede_pending(dbtx, session_id, batch_id)
+    if not changed then return nil, supersede_err end
+    for _, record in ipairs(changed) do
+        local _, row_err = message_repo.update_metadata(record.tool_message_id,
+            { approval = approval_repo.projection(record) }, session_id, { tx = dbtx })
+        if row_err and not tostring(row_err):find("Message not found", 1, true) then return nil, row_err end
+    end
+    return changed, nil
+end
+
 -- Clears the session activity in `dbtx` when it is set. Returns the cleared
 -- activity row (nil when nothing was set), or nil and an error.
 local function clear_activity(dbtx: any, session_id: string): (any, any)
