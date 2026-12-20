@@ -1050,6 +1050,14 @@ runs under the owner's normal access.
       value: app.approvals:deliver
 ```
 
+### Steering in protected sessions
+
+A steering message supersedes only the calls of the current batch that asked
+the user: a waiting request becomes `superseded`, and an approved call does not
+run (`superseded_by_user_message`). Calls that need no approval, and calls a
+grant allows, run as in an unprotected session, and the steering message
+follows their results.
+
 ### Operator switch
 
 The `tool_approval_enforcement` requirement of `wippy/session` (environment

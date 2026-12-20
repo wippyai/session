@@ -189,6 +189,7 @@ entries:
       approval_events: wippy.session.approval:events
       approval_projection: wippy.session.approval:projection
       card_text: wippy.session.approval:card_text
+      approval_recovery: wippy.session.approval:recovery
 
   # wippy.session.approval:commands
   - name: commands

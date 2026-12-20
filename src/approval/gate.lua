@@ -3,6 +3,7 @@ local time = require("time")
 local consts = require("consts")
 local approval_repo = require("approval_repo")
 local message_repo = require("message_repo")
+local approval_recovery = require("approval_recovery")
 local freeze = require("freeze")
 local fingerprint = require("fingerprint")
 local policy = require("policy")
@@ -694,8 +695,9 @@ local function signalled(ctx: any): string?
 end
 
 -- The committed state of a waiting batch: { close_reason } when it must
--- close, { release = true } when every request is decided, nil while a
--- request is still pending.
+-- close, { release = true } when every request is decided or a pending
+-- steering message supersedes the waiting ones (the release does that), nil
+-- while a request is still pending.
 local function committed_outcome(ctx: any, run: any): (any, string?)
     local batch, err = approval_repo.get_batch(nil, run.binding.batch_id)
     if not batch then
@@ -706,10 +708,17 @@ local function committed_outcome(ctx: any, run: any): (any, string?)
     if batch.state ~= approval_repo.BATCH_STATE.OPEN then
         return nil, "The approval batch was released while its requests waited"
     end
+    -- The release transaction checks the Stop and finish fence again, so a
+    -- fence still wins over steering.
+    local steering, steering_err = message_repo.has_pending_input(nil, ctx.session_id)
+    if steering == nil then
+        if session_gone(steering_err) then return { close_reason = "deleted" }, nil end
+        return nil, tostring(steering_err)
+    end
+    if steering then return { release = true }, nil end
     local records, list_err = approval_repo.list_by_batch(nil, ctx.session_id, run.binding.batch_id)
     if not records then return nil, tostring(list_err) end
-    local close_reason, reason_err = approval_repo.close_reason(nil, ctx.session_id, batch.turn_id,
-        message_repo.has_pending_input, records)
+    local close_reason, reason_err = approval_repo.close_reason(nil, ctx.session_id, batch.turn_id, records)
     if reason_err then
         if session_gone(reason_err) then return { close_reason = "deleted" }, nil end
         return nil, tostring(reason_err)
@@ -814,12 +823,18 @@ local DISPOSITION_REASON = {
     denied = events.REASON.DENIED_BY_USER,
     revoked = events.REASON.REVOKED,
     intent_changed = events.REASON.CHANGED_BEFORE_RUN,
+    superseded = events.REASON.SUPERSEDED,
 }
 
 -- The release transaction of a batch: with the session row locked, it
--- refuses a closed batch, a turn fenced by Stop or finish, a pending steering
--- input and a stop denial (the batch then closes through close_and_settle),
--- rechecks every approved call and the tool entry of every call that needed
+-- stores the requests the gate built for a batch that steering supersedes
+-- (run.requests), refuses a closed batch, a turn fenced by Stop or finish and
+-- a stop denial (the batch then closes through close_and_settle). A pending
+-- steering message supersedes every call that asked the person: a waiting
+-- request becomes superseded and an approved one does not run; a denial
+-- keeps its reason. Calls that asked nobody (no approval needed, or allowed
+-- by a grant) release as in an unprotected round. It then rechecks every
+-- approved call and the tool entry of every call that needed
 -- no approval (a changed one does not run: `changed_before_run`), writes
 -- `dispatched` or `not_run` for each record, marks the batch released and
 -- settles the calls that do not run.
@@ -848,12 +863,25 @@ local function release(ctx: any, op: any, env: any, run: any): (any, string?)
         -- logged, so the in-memory signal is checked again here.
         local signal = signalled(ctx)
         if signal then return { close_reason = signal } end
+        if run.requests then
+            local stored, store_err = store_records(dbtx, ctx, binding, run.requests)
+            if not stored then return nil, store_err end
+            if stored.closed then return { close_reason = stored.closed.close_reason } end
+            run.had_activity = run.had_activity or stored.activity ~= nil
+        end
         local records, list_err = approval_repo.list_by_batch(dbtx, ctx.session_id, binding.batch_id)
         if not records then return nil, list_err end
-        local close_reason, reason_err = approval_repo.close_reason(dbtx, ctx.session_id, batch.turn_id,
-            message_repo.has_pending_input, records)
+        local close_reason, reason_err = approval_repo.close_reason(dbtx, ctx.session_id, batch.turn_id, records)
         if reason_err then return nil, reason_err end
         if close_reason then return { close_reason = close_reason } end
+        local steering, steering_err = message_repo.has_pending_input(dbtx, ctx.session_id)
+        if steering == nil then return nil, steering_err end
+        if steering then
+            local _, supersede_err = approval_recovery.supersede_pending(dbtx, ctx.session_id, binding.batch_id)
+            if supersede_err then return nil, supersede_err end
+            records, list_err = approval_repo.list_by_batch(dbtx, ctx.session_id, binding.batch_id)
+            if not records then return nil, list_err end
+        end
 
         -- The owner now, under the session lock: a grant of an earlier owner
         -- allows nothing, also when the owner changed during the wait.
@@ -892,7 +920,10 @@ local function release(ctx: any, op: any, env: any, run: any): (any, string?)
                 end
             elseif record then
                 local disposition, why = approval_repo.DISPOSITION.NOT_RUN, nil
-                if record.state == approval_repo.STATE.APPROVED then
+                if record.state == approval_repo.STATE.SUPERSEDED
+                    or (steering and record.state == approval_repo.STATE.APPROVED and record.decided_via ~= "grant") then
+                    why = "superseded"
+                elseif record.state == approval_repo.STATE.APPROVED then
                     why = item.reason == events.REASON.PRIVATE_CONFIG_INVALID and "intent_changed"
                         or recheck(dbtx, ctx, op, item, record, session_context, now, owner)
                     if not why then disposition = approval_repo.DISPOSITION.DISPATCHED end
@@ -1137,8 +1168,8 @@ function gate.run(ctx: any, op: any, env: any): (any, string?)
         return nil, tostring(batch_err)
     end
     if batch.state == approval_repo.BATCH_STATE.CLOSED then
-        -- Closed before the gate (Stop, finish or steering committed first):
-        -- nothing of the batch runs and no request is created.
+        -- Closed before the gate (Stop or finish committed first): nothing of
+        -- the batch runs and no request is created.
         return close_and_settle(ctx, run, batch.close_reason)
     end
     if batch.state ~= approval_repo.BATCH_STATE.OPEN then
@@ -1153,6 +1184,22 @@ function gate.run(ctx: any, op: any, env: any): (any, string?)
 
     local now = activation.now()
     local deadline = now + effective.timeout_seconds
+    if asks > 0 then
+        -- A steering message stored before the gate supersedes the calls that
+        -- would ask; the rest of the batch releases in the same transaction.
+        local steering, steering_err = message_repo.has_pending_input(nil, ctx.session_id)
+        if steering == nil then
+            if session_gone(steering_err) then return deleted_result(items), nil end
+            return nil, tostring(steering_err)
+        end
+        if steering then
+            local requests, build_err = build_records(ctx, op, binding, items, approval_repo.STATE.PENDING, now,
+                deadline)
+            if not requests then return nil, build_err end
+            run.requests = requests
+            return release(ctx, op, env, run)
+        end
+    end
     if asks > 0 and history.requested + asks > effective.max_requests_per_turn then
         -- Per-turn cap: only new pending requests count. Every member settles
         -- as not run with reason limit; the turn ends.
