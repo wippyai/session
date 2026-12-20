@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.9.6](https://github.com/wippyai/session/compare/v0.9.5...v0.9.6) (2026-12-20)
+
+
+### Features
+
+* **approval:** the card shows the tool's sentence and note, and action tools ask only for their critical actions ([#156](https://github.com/wippyai/session/issues/156)) ([b0a7e00](https://github.com/wippyai/session/commit/b0a7e00e79cb64a735ef516cb2a63eb9c0eb12da))
+
 ## [0.9.5](https://github.com/wippyai/session/compare/v0.9.4...v0.9.5) (2026-12-20)
 
 
