@@ -761,7 +761,11 @@ and `page_id`, keep their values.
 
 `GET /artifact/{id}/content` returns raw bytes with `Content-Type` from
 `meta.content_type`, or `text/plain` when absent. A `view_ref` is rendered
-server-side.
+server-side. Every content response carries `Content-Security-Policy: sandbox`
+and `X-Content-Type-Options: nosniff`: the content is model-authored, so a
+browser that opens the URL as a page runs it with an opaque origin and no
+script, and never guesses another type. Clients that read the content with a
+request (the Host puts it into a frame) are unaffected.
 
 Both endpoints answer another user's artifact exactly like a missing one: 404
 with the body `{"success": false, "error": "Artifact not found"}`.

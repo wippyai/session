@@ -33,6 +33,18 @@ local function respond_refused(res: any, err: any)
     res:write_json({ success = false, error = "Failed to retrieve artifact" })
 end
 
+-- Headers of every content response. The content is model-authored: a
+-- browser that opens the content URL as a page runs it as a sandboxed
+-- document with an opaque origin and no script, never as a document of the
+-- app origin, and takes the stored content type as given.
+local function write_content(res: any, content_type: string, content: string)
+    res:set_header("Content-Security-Policy", "sandbox")
+    res:set_header("X-Content-Type-Options", "nosniff")
+    res:set_content_type(content_type)
+    res:set_status(http.STATUS.OK)
+    res:write(content)
+end
+
 -- GET /artifact/{id}: the artifact metadata, for `user_id` (authenticated).
 function artifact_access.serve_metadata(req: any, res: any, user_id: string)
     -- Get artifact ID from URL path
@@ -176,10 +188,7 @@ function artifact_access.serve_content(req: any, res: any, user_id: string)
             return
         end
 
-        -- Set content type and return the rendered content
-        res:set_content_type(metadata_content_type or "text/html")
-        res:set_status(http.STATUS.OK)
-        res:write(rendered_content :: string)
+        write_content(res, metadata_content_type or "text/html", rendered_content :: string)
         return
     end
 
@@ -195,10 +204,7 @@ function artifact_access.serve_content(req: any, res: any, user_id: string)
         return
     end
 
-    -- Set content type and return the content
-    res:set_content_type(metadata_content_type or "text/plain")
-    res:set_status(http.STATUS.OK)
-    res:write(content :: string)
+    write_content(res, metadata_content_type or "text/plain", content :: string)
 end
 
 return artifact_access
