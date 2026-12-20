@@ -552,7 +552,7 @@ starts, with `status`) and live session `update` events:
 
 ```json
 {
-  "activity": { "kind": "awaiting_tool_approval", "approval_ids": ["0199..."] },
+  "activity": { "kind": "awaiting_tool_approval", "approval_ids": ["0199..."], "expires_at": "2026-10-21T12:30:00Z" },
   "activity_revision": 7,
   "tool_approval": {
     "active": true,

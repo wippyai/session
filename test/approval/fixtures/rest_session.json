@@ -9,7 +9,8 @@
     "kind": "default",
     "activity": {
       "kind": "awaiting_tool_approval",
-      "approval_ids": ["01990a2b-0000-7000-8000-0000000000a1"]
+      "approval_ids": ["01990a2b-0000-7000-8000-0000000000a1"],
+      "expires_at": "2026-10-21T12:30:00Z"
     },
     "activity_revision": 7,
     "tool_approval": {
