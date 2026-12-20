@@ -9,8 +9,9 @@ local commands = require("approval_commands")
 -- approval_delivery function created. The decider is the caller's actor; only
 -- the session owner may decide. It shares the chat's decision path
 -- (commands.decide_tx: receipt, pending, deadline, digest, revision, batch
--- fence), without Approve all. Deny stops the batch, as "Deny" does in the
--- chat.
+-- fence), without Approve all, and only for a request the gate delivered
+-- through approval_delivery (a request a chat window shows is decided there).
+-- Deny stops the batch, as "Deny" does in the chat.
 --
 -- Input: { session_id, approval_id, decision = "approve" | "deny",
 --          intent_digest, expected_revision, request_id }
@@ -50,11 +51,18 @@ local function non_empty(value: any): boolean
     return type(value) == "string" and value ~= ""
 end
 
+-- The pid of the running session process, or nil.
+local function session_pid(session_id: string): any
+    local pid, lookup_err = process.registry.lookup(consts.REGISTRY.SESSION .. session_id)
+    if lookup_err or not pid then return nil end
+    return pid
+end
+
 -- Wakes the session process when it runs. A session that does not run has
 -- no gate waiting; its recovery settles the batch.
 local function wake(session_id: string, approval_id: string)
-    local pid, lookup_err = process.registry.lookup(consts.REGISTRY.SESSION .. session_id)
-    if lookup_err or not pid then return end
+    local pid = session_pid(session_id)
+    if not pid then return end
     process.send(pid, consts.TOPICS.APPROVAL_CHANGED, { approval_id = approval_id })
 end
 
@@ -81,6 +89,9 @@ function decide.run(input: any): (any, any)
     }
     local body_hash = fingerprint.digest(commands.body_of(payload))
     if not body_hash then return nil, refusal(CODE.INVALID) end
+    -- Only a running session can run an approved call; a session that stopped
+    -- settles its open requests in recovery when it opens again.
+    if not session_pid(session_id) then return nil, refusal(CODE.NOT_PENDING) end
 
     local outcome, err = approval_repo.transact(session_id, function(dbtx)
         local owner, owner_err = approval_repo.session_owner(dbtx, session_id)
@@ -92,12 +103,16 @@ function decide.run(input: any): (any, any)
             return nil, receipt_err
         end
         if stored then
+            -- A retry after the call was kept from running is no longer an approval.
+            local current, current_err = approval_repo.get(dbtx, input.approval_id)
+            if not current then return nil, current_err end
+            if current.disposition == approval_repo.DISPOSITION.NOT_RUN then return { error = CODE.NOT_PENDING, approval = current } end
             local reply, replay_err = commands.replay_reply(dbtx, session_id, stored)
             if not reply then return nil, replay_err end
             return { replay = reply }
         end
         local result, apply_err, apply_current = commands.decide_tx(dbtx, session_id, payload, sender,
-            { allow_approve_all = false })
+            { allow_approve_all = false, require_delivered = true })
         if not result then return nil, apply_err, apply_current end
         if result.response then
             local _, store_err = approval_repo.store_receipt(dbtx, { owner_id = sender, session_id = session_id,
@@ -116,7 +131,10 @@ function decide.run(input: any): (any, any)
         return nil, errors.new({ message = "The decision could not be stored. Try again.", kind = errors.INTERNAL,
             retryable = true, details = { code = consts.ERROR_CODES.STORAGE_ERROR, cause = tostring(err) } })
     end
-    if outcome.replay then return { approval = outcome.replay.approval }, nil end
+    if outcome.replay then
+        wake(session_id, input.approval_id)
+        return { approval = outcome.replay.approval }, nil
+    end
     if outcome.error then
         -- A fence closure committed here: the waiting gate settles the batch.
         if outcome.closed then wake(session_id, input.approval_id) end

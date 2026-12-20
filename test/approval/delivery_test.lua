@@ -3,6 +3,7 @@ local time = require("time")
 local json = require("json")
 local funcs = require("funcs")
 local security = require("security")
+local process = require("process")
 local consts = require("consts")
 local approval_gate = require("approval_gate")
 local approval_repo = require("approval_repo")
@@ -45,7 +46,17 @@ end
 
 -- Calls the public decide function as `actor_id` (default the test actor),
 -- then plays the session inbox: the topic it sends wakes the gate.
+-- The test process stands in for the running session process, which
+-- decide requires and wakes.
+local function as_running_session(ctx: any)
+    process.registry.register(consts.REGISTRY.SESSION .. ctx.session_id)
+end
+
 local function decide(ctx: any, requested: any, decision: string, actor_id: string?, request_id: string?): (any, any)
+    if not ctx.registered then
+        as_running_session(ctx)
+        ctx.registered = true
+    end
     local executor = funcs.new()
     if actor_id then executor = assert(executor:with_actor(security.new_actor(actor_id))) end
     local result, err = executor:call(DECIDE, {
@@ -230,6 +241,40 @@ local function define_tests()
             local settled = events_of(calls, "settled")
             test.eq(#settled, 1)
             test.eq(settled[1].state, "approved")
+        end)
+
+        it("refuses a decision while the session does not run", function()
+            local calls = deliveries()
+            local ctx = new_ctx({ live = 0 })
+            local op, batch = round(ctx, { { id = "call-1", registry_id = MARKED, args = { customer_id = "c_1" } } })
+            local handle = start(ctx, op)
+            local requested = requested_for(calls, 1)[1]
+            local result, stopped = funcs.new():call(DECIDE, { session_id = ctx.session_id,
+                approval_id = requested.approval_id, decision = "approve", intent_digest = requested.intent_digest,
+                expected_revision = requested.revision, request_id = "no-process" })
+            test.is_nil(result)
+            test.eq(code_of(stopped), approval_commands.CODE.NOT_PENDING, "nothing runs an approval without the session")
+            test.eq(records_by_call(ctx.session_id, batch.batch_id)["call-1"].state, "pending")
+            assert(decide(ctx, requested, "deny"))
+            finish(handle)
+            test.eq(launches(op.caller), 0)
+        end)
+
+        it("decides only a delivered request: a card a chat window shows is decided there", function()
+            deliveries()
+            local ctx = new_ctx({ live = 1 })
+            local op, batch = round(ctx, { { id = "call-1", registry_id = MARKED, args = { customer_id = "c_1" } } })
+            local handle = start(ctx, op)
+            fx.pending(ctx, batch.batch_id, 1)
+            local record = records_by_call(ctx.session_id, batch.batch_id)["call-1"]
+            test.is_nil(record.display.delivered)
+            local _, refused = decide(ctx, { approval_id = record.approval_id, intent_digest = record.intent_digest,
+                revision = record.revision }, "approve")
+            test.eq(code_of(refused), approval_commands.CODE.FORBIDDEN)
+            test.eq(records_by_call(ctx.session_id, batch.batch_id)["call-1"].state, "pending")
+            fx.stop(ctx)
+            finish(handle)
+            test.eq(launches(op.caller), 0)
         end)
 
         it("replays a repeated decision with the same request id and refuses another body under it", function()

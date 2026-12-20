@@ -1074,10 +1074,14 @@ local function settle_deliveries(ctx: any, run: any, func_id: string)
     for _, record in ipairs(records or {}) do
         local id = record.approval_id
         if run.delivered[id] and record.state ~= approval_repo.STATE.PENDING then
-            local remote = record.decided_via == "user" and not decided_here[id]
+            -- An approval that the batch then kept from running is told too: the
+            -- deliverer's item must not keep reading as approved.
+            local approved_not_run = record.state == approval_repo.STATE.APPROVED
+                and record.disposition == approval_repo.DISPOSITION.NOT_RUN
+            local remote = record.decided_via == "user" and not decided_here[id] and not approved_not_run
             if not remote then
                 local _, err = delivery_call(func_id, { event = "settled", session_id = ctx.session_id,
-                    approval_id = id, state = record.state })
+                    approval_id = id, state = approved_not_run and "not_run" or record.state })
                 if err then
                     (gate._logger or logger):warn("tool approval settlement was not delivered", {
                         session_id = ctx.session_id, approval_id = id, error = tostring(err) })
@@ -1235,6 +1239,13 @@ function gate.run(ctx: any, op: any, env: any): (any, string?)
     -- in one transaction, then the events are published.
     local requests, build_err = build_records(ctx, op, binding, items, approval_repo.STATE.PENDING, now, deadline)
     if not requests then return nil, build_err end
+    -- A delivered request is the only kind wippy.session.approval:decide may
+    -- decide; the mark is stored with the card and never projected.
+    if delivering then
+        for _, request in ipairs(requests) do
+            if request.state == approval_repo.STATE.PENDING then request.display.delivered = true end
+        end
+    end
     local hub = ctx.approval_wake
     local waiter = asks > 0 and hub:arm(binding.batch_id) or nil
     local function disarm()
@@ -1279,10 +1290,7 @@ function gate.run(ctx: any, op: any, env: any): (any, string?)
     if waiter then
         local outcome, wait_err = gate._wait(ctx, run, { waiter = waiter, deadline = deadline, delivered = delivering })
         disarm()
-        if not outcome then
-            if delivering then settle_deliveries(ctx, run, delivery_id) end
-            return nil, wait_err
-        end
+        if not outcome then return nil, wait_err end
         if outcome.close_reason then
             local result, close_err = close_and_settle(ctx, run, outcome.close_reason)
             -- No surface came back within the grace period: the same notice

@@ -188,13 +188,15 @@ function events.closed_reason(close_reason: string, record: any): (string, strin
 end
 
 -- The card content of a record as clients may see it: the stored display
--- without the author's sentence template, which stays internal (the
--- rendered sentence is display.summary).
+-- without its internal keys, the author's sentence template (the rendered
+-- sentence is display.summary) and the delivery mark.
+local INTERNAL_DISPLAY = { summary_template = true, delivered = true }
+
 function events.public_display(display: any): any
-    if type(display) ~= "table" or display.summary_template == nil then return display end
+    if type(display) ~= "table" or (display.summary_template == nil and display.delivered == nil) then return display end
     local out = {}
     for key, value in pairs(display) do
-        if key ~= "summary_template" then out[key] = value end
+        if not INTERNAL_DISPLAY[key] then out[key] = value end
     end
     return out
 end

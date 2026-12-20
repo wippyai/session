@@ -217,6 +217,7 @@ end
 -- transaction (session row locked). One path for the chat's decision command
 -- and for wippy.session.approval:decide. `opts`:
 --   allow_approve_all   whether Approve all may be chosen (only the chat's command)
+--   require_delivered   only a request the gate handed to approval_delivery
 --   policy              the session's current effective policy (for an Approve all grant)
 --   grant_scope         { session_id, owner_id, epoch } of a grant (for an Approve all grant)
 -- Returns { error, approval } for a refusal, { response, records, activity }
@@ -238,6 +239,9 @@ function commands.decide_tx(dbtx: any, session_id: string, data: any, sender: st
     end
     if not valid_fields(data, record) then return { error = CODE.INVALID } end
     if data.decision == "approve_all" and opts.allow_approve_all ~= true then return { error = CODE.INVALID } end
+    if opts.require_delivered and not (type(record.display) == "table" and record.display.delivered == true) then
+        return { error = CODE.FORBIDDEN }
+    end
     if data.intent_digest ~= record.intent_digest or data.expected_revision ~= record.revision then
         return { error = CODE.STALE }
     end
@@ -504,12 +508,14 @@ function commands.handle(ctx: any, from: any, payload: any): boolean
         return true
     end
 
+    -- Decided in a chat window of this session, recorded before anything can
+    -- yield: a request delivered elsewhere (approval_delivery) is told it settled.
+    if payload.command == DECISION then
+        for _, record in ipairs(outcome.records or {}) do commands.mark_decided_here(ctx, record.approval_id) end
+    end
     local server_now = approval_repo.now()
     for _, record in ipairs(outcome.records or {}) do
         events.publish_record(ctx.upstream, record, approval_projection.function_name(record), server_now)
-        -- Decided in a chat window of this session: a request delivered
-        -- elsewhere (approval_delivery) is told it settled.
-        if payload.command == DECISION then commands.mark_decided_here(ctx, record.approval_id) end
     end
     -- Every other request a stop denial closed.
     approval_recovery.publish(ctx.upstream, outcome.closed_records or {}, nil)
