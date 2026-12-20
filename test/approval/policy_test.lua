@@ -2,6 +2,7 @@ local test = require("test")
 local policy = require("policy")
 local trait_config = require("trait_config")
 local tool_meta = require("tool_meta")
+local approval_meta = require("approval_meta")
 
 -- Policy evaluator: the combination table, the evaluation order, grant
 -- matching and suspension.
@@ -42,7 +43,7 @@ local function call(id: string, opts: any?)
         call_id = id,
         row_type = row_type,
         registry_id = registry_id,
-        approval = tool_meta.read(meta),
+        approval = approval_meta.read(meta),
         identity = { registry_id = registry_id, fingerprint = opts.fingerprint or FP_A,
             target_agent_id = target and target.agent_id or nil },
         delegate_target = target,

@@ -255,9 +255,9 @@ data and must be shown escaped, never as HTML):
 | Field | Type | Meaning |
 | --- | --- | --- |
 | `title` | string | Tool title from the registry. |
-| `description` | string | Tool description from the registry. |
+| `description` | string | The tool author's note (`meta.approval.note`) when set, else the tool description from the registry. |
 | `agent` | string | Title of the agent that asked. |
-| `summary` | string | One-line argument summary for the compact card (about 80 characters). |
+| `summary` | string | The tool author's sentence (`meta.approval.summary`) with the call's values, at most 160 characters; else the one-line argument summary (about 80 characters). |
 | `arguments` | object | Argument preview: at most 8 KB and depth 6. Cut values state their full size. See "Argument preview" below. |
 | `cut` | array of string | JSON Pointer paths (into `arguments`) of values that were cut or replaced. |
 | `numbers` | array of string | JSON Pointer paths of numbers sent as strings to keep their exact value. |
@@ -305,6 +305,11 @@ client shows it as data, escaped, and never as HTML.
   escaped as above (`"customer_id": "c_1042", "hard": true`); objects show as
   `{<n> keys}` and arrays as `[<n> items]`. A call without arguments shows
   `no arguments`.
+- When the tool declares a sentence, `summary` is that sentence with the
+  call's values put in after the masks (rules in the README, "What the card
+  says"). Values use the escaping above and are never read as template text,
+  so markup or braces in an argument show literally. The live card and every
+  REST read render it from the stored arguments, so they show the same text.
 
 Exact numbers. Integers outside the JSON safe range (above `2^53 - 1` or
 below `-(2^53 - 1)`) are sent as strings with their exact decimal digits,

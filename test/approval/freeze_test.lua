@@ -181,6 +181,42 @@ local function define_tests()
             test.is_true(marked.approval.required, "the entry marks the tool")
         end)
 
+        it("asks an action tool only for its listed actions, and for any undeclared value", function()
+            local schema = json.decode([[{"type":"object","properties":{
+                "action":{"type":"string","enum":["list_issues","create_issue","delete_issue"]},
+                "id":{"type":"string"}}}]])
+            local action_entry = entry({ meta = { type = "tool", title = "Issues", input_schema = schema,
+                approval = { required = true, when = { action = { "delete_issue" } } } } })
+            local function frozen_for(args)
+                return frozen_of(validated({ args = args }), env({ entry = action_entry, input_schema = schema }))
+            end
+            test.is_true(frozen_for({ action = "delete_issue", id = "7" }).approval.required, "listed action asks")
+            test.is_false(frozen_for({ action = "list_issues" }).approval.required, "unlisted declared action runs")
+            test.is_false(frozen_for({ action = "create_issue", id = "7" }).approval.required)
+            for _, value in ipairs({ "Delete_issue", "delete_issue ", "purge" }) do
+                test.is_true(frozen_for({ action = value }).approval.required, "undeclared value asks: " .. value)
+            end
+            test.is_true(frozen_for({ id = "7" }).approval.required, "a missing action asks")
+            local no_schema = frozen_of(validated({ args = { action = "list_issues" } }), env({ entry = action_entry }))
+            test.is_true(no_schema.approval.required, "a when without a schema enum asks")
+            test.is_true(#no_schema.approval.warnings > 0)
+        end)
+
+        it("shows the author's note as the description and keeps the call's sentence template", function()
+            local noted = entry({ meta = { type = "tool", title = "Send mail", description = "Sends a message.",
+                approval = { required = true, summary = "Send mail to {to}", note = "Mail cannot be recalled." } } })
+            local frozen = frozen_of(validated({ args = { to = "ana@example.com" } }), env({ entry = noted }))
+            test.eq(frozen.description, "Mail cannot be recalled.")
+            test.eq(frozen.summary_template, "Send mail to {to}")
+            local plain = frozen_of(validated(), env())
+            test.eq(plain.description, "Permanently deletes a customer.")
+            test.is_nil(plain.summary_template)
+            local renoted = entry({ meta = { type = "tool", title = "Send mail", description = "Sends a message.",
+                approval = { required = true, summary = "Send mail to {to}", note = "Another reason." } } })
+            local changed = frozen_of(validated({ args = { to = "ana@example.com" } }), env({ entry = renoted }))
+            test.neq(changed.intent_digest, frozen.intent_digest, "the note is part of the intent the person sees")
+        end)
+
         it("settles as changed_before_run when the entry is not the called tool", function()
             local _, wrong = freeze.call(validated(), env({ entry = entry({ id = "app.tools:other" }) }))
             test.eq(wrong.outcome, "changed_before_run")

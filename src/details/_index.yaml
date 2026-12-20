@@ -66,4 +66,5 @@ entries:
       preview: wippy.session.details:preview
       thinking: wippy.session.details:thinking
       viewer: wippy.session.details:viewer
+      card_text: wippy.session.approval:card_text
       consts: wippy.session:consts

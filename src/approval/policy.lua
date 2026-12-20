@@ -13,7 +13,7 @@
 -- The call (a frozen call, freeze.lua):
 --   call_id     string
 --   row_type    "function" | "private_function" | "delegation"
---   approval    tool_meta.read(meta) of the tool entry
+--   approval    approval_meta.read(meta) of the tool entry
 --   identity    { registry_id, fingerprint, target_agent_id? } (grant key)
 --   denial_key  string (repeated-denial rule)
 -- The turn scope:

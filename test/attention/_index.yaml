@@ -38,6 +38,7 @@ entries:
     source: file://availability_test.lua
     modules: [json, registry]
     imports:
+      approval_meta: wippy.agent:approval_meta
       test: wippy.test:test
       attention_availability: wippy.session.process:attention_availability
       attention_action_intents: wippy.session.process:attention_action_intents

@@ -1,4 +1,5 @@
 local tool_meta = require("tool_meta")
+local approval_meta = require("approval_meta")
 local limited_log = require("limited_log")
 local time = require("time")
 local logger = require("logger"):named("session.attention.availability")
@@ -206,7 +207,7 @@ function availability.allowed(ctx, id, meta)
     local group = tools[id]
     if group then return snapshot.groups[group].available end
     local entry = tool_meta.entry(id)
-    if tool_meta.read(entry and entry.meta).tool_asks_user or tool_meta.read(meta).tool_asks_user then
+    if approval_meta.read(entry and entry.meta).tool_asks_user or approval_meta.read(meta).tool_asks_user then
         local surfaces = ctx.approval_surfaces
         return snapshot.browser == true and surfaces ~= nil and surfaces.connections ~= nil
             and surfaces.connections[snapshot.conn_pid] == true

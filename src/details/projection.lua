@@ -3,6 +3,7 @@ local time = require("time")
 local policy = require("policy")
 local masks = require("masks")
 local preview = require("preview")
+local card_text = require("card_text")
 local thinking = require("thinking")
 local viewer = require("viewer")
 local consts = require("consts")
@@ -163,6 +164,9 @@ function projection.approval(record: any, arguments: any, captured: boolean, lev
     if captured and (record.state == "pending" or level ~= "none") then
         local built = preview.build(arguments, paths)
         out.display.summary = built.summary
+        if type(display.summary_template) == "string" then
+            out.display.summary = card_text.render(display.summary_template, arguments, paths) or built.summary
+        end
         if record.state == "pending" or level == "full" then
             out.display.arguments, out.display.cut, out.display.numbers = built.arguments, built.cut, built.numbers
         end

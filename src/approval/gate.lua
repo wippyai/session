@@ -8,11 +8,13 @@ local fingerprint = require("fingerprint")
 local policy = require("policy")
 local preview = require("preview")
 local tool_meta = require("tool_meta")
+local approval_meta = require("approval_meta")
 local private_tools = require("private_tools")
 local activation = require("activation")
 local ui_action_broker = require("ui_action_broker")
 local events = require("approval_events")
 local approval_projection = require("approval_projection")
+local card_text = require("card_text")
 local logger = require("logger"):named("session.approval.gate")
 
 -- The tool approval gate, called from message_handlers.process_tools after
@@ -121,6 +123,12 @@ local function browser_binding(op: any, registry_id: any): any
     }
 end
 
+-- The input schema the model was given for a tool, or nil.
+local function tool_input_schema(registry_id: any): any
+    local tool = tool_meta.schema(registry_id)
+    return type(tool) == "table" and type(tool.schema) == "table" and tool.schema or nil
+end
+
 -- The freeze environment of one call (freeze.lua). The tool entry and the
 -- delegate target's entry are read now, so a release recheck sees the
 -- deployment that would run.
@@ -133,6 +141,7 @@ local function freeze_env(ctx: any, op: any, item: any, session_context: any): a
         entry = tool_meta.entry(item.registry_id),
         target_entry = target_id and tool_meta.entry(target_id) or nil,
         browser_binding = browser_binding(op, item.registry_id),
+        input_schema = tool_input_schema(item.registry_id),
     }
 end
 
@@ -167,7 +176,7 @@ local function freeze_calls(ctx: any, op: any, env: any): ({any}?, string?)
         local quarantine_id = item.registry_id or item.name or item.call_id
         local blocked = quarantine.tools[quarantine_id]
         local entry = tool_meta.entry(item.registry_id)
-        if tool_meta.read(entry and entry.meta).tool_asks_user then
+        if approval_meta.read(entry and entry.meta).tool_asks_user then
             blocked = nil
             quarantine.tools[quarantine_id] = nil
         end
@@ -317,9 +326,9 @@ local function session_scope_tools(ctx: any): {any}
                 local entry = tool_meta.entry(registry_id)
                 local tool_fingerprint = entry and fingerprint.of_entry(entry) or nil
                 local required = ctx.tool_approval_policy and ctx.tool_approval_policy.require
-                local can_ask = required == "all" or required == "all_strict" or tool_meta.read(entry and entry.meta).required
-                if tool_fingerprint and can_ask and not tool_meta.read(entry and entry.meta).tool_asks_user
-                    and not tool_meta.read(tool.meta).tool_asks_user and tool_meta.approve_all(entry) ~= false
+                local can_ask = required == "all" or required == "all_strict" or approval_meta.read(entry and entry.meta).required
+                if tool_fingerprint and can_ask and not approval_meta.read(entry and entry.meta).tool_asks_user
+                    and not approval_meta.read(tool.meta).tool_asks_user and tool_meta.approve_all(entry) ~= false
                     and not tool_meta.private("function", registry_id, tool.meta) then
                     tools[#tools + 1] = { registry_id = registry_id, title = tool_meta.title(entry, registry_id),
                         fingerprint = tool_fingerprint }
@@ -369,6 +378,16 @@ local function display_for(item: any, items: {any}, agent_title: string): any
     local frozen = item.frozen
     local marks = details_policy.current({}, nil, frozen.identity.registry_id, frozen.args)
     local built = preview.build(frozen.args, marks.masks.arguments)
+    local summary = built.summary
+    if frozen.summary_template then
+        local sentence, sentence_err = card_text.render(frozen.summary_template, frozen.args, marks.masks.arguments)
+        if sentence then
+            summary = sentence
+        else
+            (gate._logger or logger):warn("tool approval sentence is malformed", { call_id = item.call_id,
+                registry_id = tostring(item.registry_id), warning = tostring(sentence_err) })
+        end
+    end
     local peers = {}
     for _, other in ipairs(items) do
         local private = tool_meta.private(other.row_type, other.registry_id, other.validated and other.validated.meta)
@@ -378,7 +397,8 @@ local function display_for(item: any, items: {any}, agent_title: string): any
         title = frozen.title,
         description = frozen.description,
         agent = agent_title,
-        summary = built.summary,
+        summary = summary,
+        summary_template = frozen.summary_template,
         arguments = built.arguments == nil and {} or built.arguments,
         cut = built.cut,
         numbers = built.numbers,

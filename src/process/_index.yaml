@@ -7,6 +7,7 @@ entries:
     source: file://attention_availability.lua
     modules: [logger, time]
     imports:
+      approval_meta: wippy.agent:approval_meta
       tool_meta: wippy.session.approval:tool_meta
       limited_log: wippy.session.approval:limited_log
 

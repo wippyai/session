@@ -1,6 +1,7 @@
 local json = require("json")
 local fingerprint = require("fingerprint")
 local tool_meta = require("tool_meta")
+local approval_meta = require("approval_meta")
 local consts = require("consts")
 
 -- Freezes one validated tool call for approval: decoded arguments, the effective execution context, the tool
@@ -17,8 +18,13 @@ local consts = require("consts")
 --   entry               registry entry of validated.registry_id (its id must match)
 --   target_entry        registry entry of the delegate target (delegation calls; its id must match)
 --   browser_binding     the stable Attention UI action binding, or nil
+--   input_schema        the decoded input schema of `entry` (for meta.approval.when)
 -- The approval settings (meta.approval), the title, the description and the
 -- fingerprint all come from `entry`, so they describe the same deployment.
+-- `approval.required` is the answer for this call (approval_meta.asks): a
+-- tool with `when` asks only for its listed values. The author's note
+-- (meta.approval.note) replaces the registry description, and
+-- `summary_template` is the call's sentence template (or nil).
 --
 -- It returns the frozen call, or nil and a failure. Only `invalid` passes
 -- the gate without a request; every other failure must settle as not run:
@@ -217,19 +223,26 @@ function freeze.call(validated: any, env: any): (any, any)
     end
 
     if tool_meta.private(row_type, registry_id, validated.meta) then row_type = consts.MSG_TYPE.PRIVATE_FUNCTION end
+    local approval = approval_meta.read(entry.meta)
+    if approval.required then
+        local asks, asks_warning = approval_meta.asks(entry.meta, args, env.input_schema)
+        approval.required = asks
+        if asks_warning then approval.warnings[#approval.warnings + 1] = asks_warning end
+    end
     local frozen = {
         call_id = validated.call_id,
         row_type = row_type,
         registry_id = registry_id,
         name = validated.name,
         title = tool_meta.text(entry, "title") or validated.name,
-        description = tool_meta.text(entry, "description") or "",
+        description = approval.note or tool_meta.text(entry, "description") or "",
         args = args,
         effective_context = merged,
         fingerprint = tool_fingerprint,
         delegate_target = delegate_target,
         browser_binding = binding,
-        approval = tool_meta.read(entry.meta),
+        approval = approval,
+        summary_template = approval_meta.summary_for(approval, args),
         identity = identity,
     }
     local digest, digest_err = freeze.digest(frozen)

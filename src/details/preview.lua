@@ -162,6 +162,14 @@ function preview.escape(s: string): string
     return table.concat(tokens)
 end
 
+-- The display tokens of a string, at most `limit` of them: each token is one
+-- character or one escape, so a cut at a token never splits either.
+function preview.tokens(s: string, limit: integer?): {string}
+    local tokens = {}
+    tokenize(s, 1, #s, tokens, limit)
+    return tokens
+end
+
 local cost_cache: {[string]: integer} = {}
 
 -- Bytes a display string adds to the JSON text of the preview.
