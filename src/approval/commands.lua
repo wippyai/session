@@ -258,10 +258,10 @@ function commands.decide_tx(dbtx: any, session_id: string, data: any, sender: st
         if not closed then return nil, close_err end
         ended = closed
     else
-        local steering, steering_err = message_repo.has_pending_input(dbtx, ctx.session_id)
+        local steering, steering_err = message_repo.has_pending_input(dbtx, session_id)
         if steering == nil then return nil, steering_err end
         if steering then
-            local superseded, supersede_err = approval_recovery.supersede_pending(dbtx, ctx.session_id,
+            local superseded, supersede_err = approval_recovery.supersede_pending(dbtx, session_id,
                 batch.batch_id)
             if not superseded then return nil, supersede_err end
             ended = superseded
