@@ -188,7 +188,7 @@ local function define_tests()
             local action_entry = entry({ meta = { type = "tool", title = "Issues", input_schema = schema,
                 approval = { required = true, when = { action = { "delete_issue" } } } } })
             local function frozen_for(args)
-                return frozen_of(validated({ args = args }), env({ entry = action_entry, input_schema = schema }))
+                return frozen_of(validated({ args = args }), env({ entry = action_entry }))
             end
             test.is_true(frozen_for({ action = "delete_issue", id = "7" }).approval.required, "listed action asks")
             test.is_false(frozen_for({ action = "list_issues" }).approval.required, "unlisted declared action runs")
@@ -197,9 +197,15 @@ local function define_tests()
                 test.is_true(frozen_for({ action = value }).approval.required, "undeclared value asks: " .. value)
             end
             test.is_true(frozen_for({ id = "7" }).approval.required, "a missing action asks")
-            local no_schema = frozen_of(validated({ args = { action = "list_issues" } }), env({ entry = action_entry }))
+            local schemaless_entry = entry({ meta = { type = "tool", title = "Issues",
+                approval = { required = true, when = { action = { "delete_issue" } } } } })
+            local no_schema = frozen_of(validated({ args = { action = "list_issues" } }), env({ entry = schemaless_entry }))
             test.is_true(no_schema.approval.required, "a when without a schema enum asks")
             test.is_true(#no_schema.approval.warnings > 0)
+            local text_entry = entry({ meta = { type = "tool", title = "Issues", input_schema = json.encode(schema),
+                approval = { required = true, when = { action = { "delete_issue" } } } } })
+            local from_text = frozen_of(validated({ args = { action = "list_issues" } }), env({ entry = text_entry }))
+            test.is_false(from_text.approval.required, "a schema stored as JSON text backs the when too")
         end)
 
         it("shows the author's note as the description and keeps the call's sentence template", function()

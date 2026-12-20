@@ -123,12 +123,6 @@ local function browser_binding(op: any, registry_id: any): any
     }
 end
 
--- The input schema the model was given for a tool, or nil.
-local function tool_input_schema(registry_id: any): any
-    local tool = tool_meta.schema(registry_id)
-    return type(tool) == "table" and type(tool.schema) == "table" and tool.schema or nil
-end
-
 -- The freeze environment of one call (freeze.lua). The tool entry and the
 -- delegate target's entry are read now, so a release recheck sees the
 -- deployment that would run.
@@ -141,7 +135,6 @@ local function freeze_env(ctx: any, op: any, item: any, session_context: any): a
         entry = tool_meta.entry(item.registry_id),
         target_entry = target_id and tool_meta.entry(target_id) or nil,
         browser_binding = browser_binding(op, item.registry_id),
-        input_schema = tool_input_schema(item.registry_id),
     }
 end
 

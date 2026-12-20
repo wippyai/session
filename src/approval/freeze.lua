@@ -18,11 +18,11 @@ local consts = require("consts")
 --   entry               registry entry of validated.registry_id (its id must match)
 --   target_entry        registry entry of the delegate target (delegation calls; its id must match)
 --   browser_binding     the stable Attention UI action binding, or nil
---   input_schema        the decoded input schema of `entry` (for meta.approval.when)
 -- The approval settings (meta.approval), the title, the description and the
 -- fingerprint all come from `entry`, so they describe the same deployment.
--- `approval.required` is the answer for this call (approval_meta.asks): a
--- tool with `when` asks only for its listed values. The author's note
+-- `approval.required` is the answer for this call (approval_meta.asks over
+-- the entry's own input schema): a tool with `when` asks only for its listed
+-- values. The author's note
 -- (meta.approval.note) replaces the registry description, and
 -- `summary_template` is the call's sentence template (or nil).
 --
@@ -153,6 +153,19 @@ function freeze.delegate_target_id(validated: any): string?
     return target
 end
 
+-- The decoded input schema of a registry entry (meta.input_schema as a table
+-- or JSON text), or nil.
+local function entry_input_schema(entry: any): any
+    local schema = type(entry.meta) == "table" and entry.meta.input_schema or nil
+    if type(schema) == "string" then
+        local decoded, err = json.decode(schema)
+        if err then return nil end
+        schema = decoded
+    end
+    if type(schema) ~= "table" then return nil end
+    return schema
+end
+
 function freeze.call(validated: any, env: any): (any, any)
     if type(validated) ~= "table" or type(validated.call_id) ~= "string" or validated.call_id == "" then
         return freeze_failed("The tool call has no call ID")
@@ -225,7 +238,7 @@ function freeze.call(validated: any, env: any): (any, any)
     if tool_meta.private(row_type, registry_id, validated.meta) then row_type = consts.MSG_TYPE.PRIVATE_FUNCTION end
     local approval = approval_meta.read(entry.meta)
     if approval.required then
-        local asks, asks_warning = approval_meta.asks(entry.meta, args, env.input_schema)
+        local asks, asks_warning = approval_meta.asks(entry.meta, args, entry_input_schema(entry))
         approval.required = asks
         if asks_warning then approval.warnings[#approval.warnings + 1] = asks_warning end
     end
