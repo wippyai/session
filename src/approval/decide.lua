@@ -61,8 +61,9 @@ end
 function decide.run(input: any): (any, any)
     if type(input) ~= "table" then return nil, refusal(CODE.INVALID) end
     local actor = security.actor()
-    local sender = actor and actor:id() or nil
-    if not non_empty(sender) then return nil, refusal(CODE.FORBIDDEN) end
+    local actor_id = actor and actor:id() or nil
+    if type(actor_id) ~= "string" or actor_id == "" then return nil, refusal(CODE.FORBIDDEN) end
+    local sender: string = actor_id
     local session_id, request_id = input.session_id, input.request_id
     if not non_empty(session_id) or not non_empty(input.approval_id) then return nil, refusal(CODE.NOT_FOUND) end
     if not non_empty(request_id) or #request_id > approval_repo.MAX_REQUEST_ID then
@@ -112,7 +113,7 @@ function decide.run(input: any): (any, any)
             return nil, refusal(CODE.NOT_PENDING)
         end
         if errors.is(err, errors.CONFLICT) then return nil, refusal(CODE.STALE) end
-        return nil, errors.new({ message = commands.MESSAGE[consts.ERROR_CODES.STORAGE_ERROR], kind = errors.INTERNAL,
+        return nil, errors.new({ message = "The decision could not be stored. Try again.", kind = errors.INTERNAL,
             retryable = true, details = { code = consts.ERROR_CODES.STORAGE_ERROR, cause = tostring(err) } })
     end
     if outcome.replay then return { approval = outcome.replay.approval }, nil end
