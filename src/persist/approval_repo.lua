@@ -463,7 +463,9 @@ end
 
 -- Commits a decision on a pending request: moves it from pending to a
 -- terminal state with revision + 1. decision = { state, decided_via, then,
--- reason, grant_id, decided_at, decided_by }. A request that is not pending
+-- reason, grant_id, decided_at, decided_by, deliverer_closed }.
+-- deliverer_closed: the deliverer of the request decides it and closes what it
+-- delivered, so display.delivered becomes false. A request that is not pending
 -- is reported before a revision mismatch, so a competing
 -- decision always gets the committed state.
 function approval_repo.decide(dbtx: any, session_id: string, approval_id: string, expected_revision: number, decision: any)
@@ -499,6 +501,12 @@ function approval_repo.decide(dbtx: any, session_id: string, approval_id: string
     if decision.reason ~= nil then update = update:set("reason", decision.reason) end
     if decision.grant_id ~= nil then update = update:set("grant_id", decision.grant_id) end
     if decision.decided_by ~= nil then update = update:set("decided_by", decision.decided_by) end
+    if decision.deliverer_closed and type(current.display) == "table" and current.display.delivered == true then
+        current.display.delivered = false
+        local display, display_err = encode(current.display)
+        if display_err then return nil, display_err end
+        update = update:set("display", display)
+    end
     local result, update_err = exec(update
         :where("approval_id = ?", approval_id):where("session_id = ?", session_id)
         :where("state = ?", STATE.PENDING):where("revision = ?", expected_revision),
