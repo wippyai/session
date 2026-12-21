@@ -51,6 +51,19 @@ entries:
       masks: wippy.session.details:masks
       preview: wippy.session.details:preview
 
+  # wippy.session.approval:names
+  - name: names
+    kind: library.lua
+    meta:
+      comment: Asks a tool's names function (meta.approval.names) what the objects in one batch's calls are called, for the card's sentence
+    source: file://names.lua
+    modules:
+      - funcs
+      - logger
+      - time
+    imports:
+      card_text: wippy.session.approval:card_text
+
   # wippy.session.approval:tool_meta
   - name: tool_meta
     kind: library.lua
@@ -189,6 +202,7 @@ entries:
       approval_events: wippy.session.approval:events
       approval_projection: wippy.session.approval:projection
       card_text: wippy.session.approval:card_text
+      names: wippy.session.approval:names
       approval_recovery: wippy.session.approval:recovery
 
   # wippy.session.approval:commands

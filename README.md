@@ -955,9 +955,9 @@ traits:
 
 ### What the card says
 
-A tool author may add a sentence and a short reason beside `required`. The
-declaration is read by `wippy.agent:approval_meta` (see the agent module's
-README, "Approval declaration"):
+A tool author may add a title, a sentence and a short reason beside
+`required`. The declaration is read by `wippy.agent:approval_meta` (see the
+agent module's README, "Approval declaration"):
 
 ```yaml
 meta:
@@ -968,6 +968,9 @@ meta:
     note: "Mail leaves the workspace and cannot be recalled."
 ```
 
+- `title` replaces the tool's title on the card and in the notices
+  (`display.title`). An Approve all offer still names the tool, because it
+  covers all its actions.
 - `summary` replaces the card's automatic line (`display.summary`). `{name}`
   is a top-level argument, `{a.b}` and `{items.0}` walk objects and arrays,
   `{{` and `}}` are literal braces. Values are shown after the masks (schema
@@ -979,14 +982,23 @@ meta:
   160 characters. A malformed template keeps the automatic line and logs one
   warning. The template is stored with the request, so a reload renders the
   same sentence from the stored arguments under the current masks.
+- `{id:name}` in the sentence shows the name of the object an argument refers
+  to, in quotes: `Delete “Weekly invoice run”`. `names` is the id of a function
+  that knows it. The Session calls it once, before it stores the request, with
+  `{ registry_id, args }` under the rights of the session's owner. It answers a
+  map from argument path to name. All calls of a batch share a limit of 2
+  seconds; a function that fails or is late is not asked again. Without a name
+  the sentence shows the argument and "(name not available)". Names are stored
+  with the request and only shown: a later rename changes neither the card nor
+  the call, which runs with its arguments.
 - `note` replaces the registry description on the card (`display.description`).
 - `when` limits an action tool to its critical actions:
   `when: { action: [delete_issue, delete_project] }`. The argument's input
   schema must declare an `enum` holding the listed values. A call asks when
   the argument is a listed value or anything other than an exact member of
   the enum (missing, another type, other case, padded); a `when` the schema
-  does not back asks for every call. `summary` may then be a map from a
-  listed value to its sentence. Keep `required: true` beside `when`: Session
+  does not back asks for every call. `title`, `summary` and `note` may then
+  each be a map from a listed value to its text. Keep `required: true` beside `when`: Session
   0.9.4 ignores `when` and then asks for every action.
 - A tool without a declaration keeps the automatic line and the full masked
   argument preview.

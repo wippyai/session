@@ -24,6 +24,8 @@ local consts = require("consts")
 -- `approval.required` is the tool's declaration and `approval.asks` the
 -- answer for this call (approval_meta.asks over the entry's own input
 -- schema): a tool with `when` asks only for its listed values. The author's
+-- title for the call (approval_meta.title_for) replaces the tool's title,
+-- which stays in `tool_title` for what covers the whole tool, the author's
 -- note (approval_meta.note_for) replaces the registry description, and
 -- `summary_template` is the call's sentence template (or nil). `display_args`
 -- are the arguments as the card shows them (JSON nulls kept); they are not
@@ -239,12 +241,14 @@ function freeze.call(validated: any, env: any): (any, any)
     local asks, asks_warning = approval_meta.asks(entry.meta, args, input_schema)
     approval.asks = asks
     if asks_warning then approval.warnings[#approval.warnings + 1] = asks_warning end
+    local tool_title = tool_meta.text(entry, "title") or validated.name
     local frozen = {
         call_id = validated.call_id,
         row_type = row_type,
         registry_id = registry_id,
         name = validated.name,
-        title = tool_meta.text(entry, "title") or validated.name,
+        title = approval_meta.title_for(approval, args) or tool_title,
+        tool_title = tool_title,
         description = approval_meta.note_for(approval, args) or tool_meta.text(entry, "description") or "",
         args = args,
         display_args = display_args,

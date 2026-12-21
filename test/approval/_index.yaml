@@ -298,6 +298,58 @@ entries:
       test_only: true
     data: {}
 
+  - name: named_tool
+    kind: registry.entry
+    meta:
+      type: tool
+      title: Manage flows
+      description: Lists and deletes flows.
+      input_schema:
+        type: object
+        properties:
+          action:
+            type: string
+            enum: [list, delete]
+          id:
+            type: string
+      approval:
+        required: true
+        approve_all: true
+        when:
+          action: [delete]
+        title:
+          delete: Delete flow
+        summary:
+          delete: "Delete {id:name}"
+        note:
+          delete: This cannot be undone.
+        names: app.approval:flow_names
+      test_only: true
+    data: {}
+
+  # Names flow-1; "actor" answers who runs it, "slow" never answers in time, "broken" fails.
+  - name: flow_names
+    kind: function.lua
+    meta:
+      comment: The names function of the approval fixtures
+    source: file://flow_names.lua
+    modules: [security, time]
+    method: names
+
+  - name: names_test
+    kind: function.lua
+    meta:
+      name: Names on the approval card
+      type: test
+      suite: session
+      comment: The person's rights, one time limit for the batch, failures and unusable answers
+    source: file://names_test.lua
+    modules: [security, time]
+    imports:
+      test: wippy.test:test
+      names: wippy.session.approval:names
+    method: run
+
   - name: malformed_tool
     kind: registry.entry
     meta:
