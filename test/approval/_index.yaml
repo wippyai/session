@@ -539,6 +539,30 @@ entries:
       - registry
       - json
     method: run
+  - name: delegate_test
+    kind: function.lua
+    meta:
+      name: Tool approval of delegation to resolver-supplied agents
+      type: test
+      suite: session
+      comment: Delegation to an agent no registry entry names - runs unasked, asks, grants, the question after an edit, an agent that is gone or can't be loaded, resolution outside the release transaction
+    source: file://delegate_test.lua
+    modules:
+      - uuid
+      - registry
+    imports:
+      test: wippy.test:test
+      consts: wippy.session:consts
+      agent_context: wippy.agent:context
+      fingerprint: wippy.session.approval:fingerprint
+      approval_commands: wippy.session.approval:commands
+      approval_projection: wippy.session.approval:projection
+      approval_repo: wippy.session.persist:approval_repo
+      message_handlers: wippy.session.process:message_handlers
+      wait_for_boot: app:wait_for_boot
+      gate_fixtures: app.approval:gate_fixtures
+    method: run
+
   - name: commands_test
     kind: function.lua
     meta:
