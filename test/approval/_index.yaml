@@ -554,6 +554,7 @@ entries:
       test: wippy.test:test
       consts: wippy.session:consts
       agent_context: wippy.agent:context
+      delegate: wippy.session.approval:delegate
       fingerprint: wippy.session.approval:fingerprint
       approval_commands: wippy.session.approval:commands
       approval_projection: wippy.session.approval:projection

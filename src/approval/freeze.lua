@@ -228,7 +228,8 @@ function freeze.call(validated: any, env: any): (any, any)
         if type(resolved) ~= "table" then
             local missing = env.target_failure or {}
             local message = "The target agent " .. target .. ": " .. tostring(missing.error or "not resolved")
-            if missing.reason == freeze.OUTCOME.AGENT_NOT_FOUND or missing.reason == freeze.OUTCOME.AGENT_UNAVAILABLE then
+            if missing.reason == freeze.OUTCOME.AGENT_NOT_FOUND or missing.reason == freeze.OUTCOME.AGENT_UNAVAILABLE
+                or missing.reason == freeze.OUTCOME.CHANGED then
                 return failure(missing.reason, message)
             end
             return freeze_failed(message)

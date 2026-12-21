@@ -129,7 +129,7 @@ end
 
 -- The not-run reason of a delegation whose target agent does not resolve, by
 -- freeze outcome.
-local AGENT_REASON = {
+local AGENT_REASON: {[string]: string} = {
     [freeze.OUTCOME.AGENT_NOT_FOUND] = events.REASON.AGENT_NOT_FOUND,
     [freeze.OUTCOME.AGENT_UNAVAILABLE] = events.REASON.AGENT_UNAVAILABLE,
 }
@@ -137,12 +137,18 @@ local AGENT_REASON = {
 local CHANGED_AGENT_NOTE = "This agent was changed since you allowed it."
 
 -- Resolves the target agent of a delegation call: { target } or { failure };
--- nil for any other call. Never inside a transaction (delegate.lua).
+-- nil for any other call. Never inside a transaction (delegate.lua). An agent
+-- that was evaluated as a registry entry and has none any more is changed,
+-- whatever the resolver answers for its id.
 local function resolve_target(item: any): any
     if item.row_type ~= consts.MSG_TYPE.DELEGATION then return nil end
     local target_id = freeze.delegate_target_id(item.validated)
     if not target_id then return nil end
     local target, failure = delegate.resolve(target_id)
+    local evaluated = item.target
+    if evaluated and evaluated.registered and (target or failure).registered == false then
+        return { failure = { reason = freeze.OUTCOME.CHANGED, error = "it is no longer registered" } }
+    end
     return { target = target, failure = failure }
 end
 

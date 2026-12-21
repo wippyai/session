@@ -2,6 +2,7 @@ local test = require("test")
 local consts = require("consts")
 local uuid = require("uuid")
 local agent_context = require("agent_context")
+local delegate = require("delegate")
 local fingerprint = require("fingerprint")
 local registry = require("registry")
 local approval_commands = require("approval_commands")
@@ -201,18 +202,21 @@ local function define_tests()
                     return result, err, latest
                 end)
             end
-            local reads, inside = 0, 0
+            local resolved, inside, resolve = 0, 0, delegate.resolve
+            delegate.resolve = function(agent_id)
+                resolved = resolved + 1
+                return resolve(agent_id)
+            end
             agent_context.get_raw_spec = function()
-                reads = reads + 1
                 if in_transaction then inside = inside + 1 end
                 return supplied.spec
             end
             local op = round(ctx, { delegation("call-1") })
             local ok, failure = pcall(message_handlers.process_tools, ctx, op)
-            approval_repo.transact = transact
+            approval_repo.transact, delegate.resolve = transact, resolve
             test.is_true(ok, tostring(failure))
             test.is_true(op.caller.launches["call-1"])
-            test.eq(reads, 2, "once before the evaluation and once before the release")
+            test.eq(resolved, 2, "once before the evaluation and once before the release")
             test.eq(inside, 0)
         end)
 
