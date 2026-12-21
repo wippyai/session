@@ -63,13 +63,10 @@ local function generate(args)
         end
         if #requests == 2 or #requests == 4 then prompt_tokens = 300001 end
         if scenario.hold_checkpoint and #requests == 3 then
-            local release = process.listen("fixture:checkpoint_release")
-            assert(process.send(scenario.parent, "fixture:checkpoint_ready", { pid = process.pid() }))
-            local timer = time.timer(EVENT_DEADLINE)
-            local selected = channel.select({ release:case_receive(), timer:channel():case_receive() })
-            timer:stop()
-            process.unlisten(release)
-            if selected.channel ~= release then error("checkpoint release deadline exceeded") end
+            -- Held until the turn's Stop cancels it.
+            assert(process.send(scenario.parent, "fixture:checkpoint_ready", {}))
+            time.sleep(EVENT_DEADLINE)
+            error("Stop did not end the held model call")
         end
     end
     if args.model == "prefix" then
