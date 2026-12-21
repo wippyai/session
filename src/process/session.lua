@@ -28,6 +28,7 @@ type SessionArgs = {
     user_id: string,
     conn_pid: any?,
     parent_pid: any?,
+    relayed: boolean?,
     create: boolean?,
     start_token: string?,
     recovery_notice: string?,
@@ -665,7 +666,8 @@ local function run(args: SessionArgs)
         local config = (live_context and live_context.config) or session_config
         return type(config) == "table" and config.tool_approval ~= nil
     end
-    local session_upstream = upstream.new(args.session_id, args.conn_pid, args.parent_pid)
+    local session_upstream = upstream.new(args.session_id, args.conn_pid, args.parent_pid,
+        args.relayed ~= true and session_data.user_id or nil)
     local hooks = recovery_hooks(args.session_id, session_reader, protected, session_upstream)
 
     local recovered_calls = 0

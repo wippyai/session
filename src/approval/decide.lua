@@ -93,33 +93,16 @@ function decide.run(input: any): (any, any)
     -- settles its open requests in recovery when it opens again.
     if not session_pid(session_id) then return nil, refusal(CODE.NOT_PENDING) end
 
-    local outcome, err = approval_repo.transact(session_id, function(dbtx)
-        local owner, owner_err = approval_repo.session_owner(dbtx, session_id)
-        if owner_err then return nil, owner_err end
-        if owner ~= sender then return { error = CODE.FORBIDDEN } end
-        local stored, receipt_err = approval_repo.lookup_receipt(dbtx, sender, session_id, request_id, body_hash)
-        if receipt_err then
-            if errors.is(receipt_err, errors.CONFLICT) then return { error = CODE.REQUEST_CONFLICT } end
-            return nil, receipt_err
-        end
-        if stored then
-            -- A retry after the call was kept from running is no longer an approval.
-            local current, current_err = approval_repo.get(dbtx, input.approval_id)
-            if not current then return nil, current_err end
-            if current.disposition == approval_repo.DISPOSITION.NOT_RUN then return { error = CODE.NOT_PENDING, approval = current } end
-            local reply, replay_err = commands.replay_reply(dbtx, session_id, stored)
-            if not reply then return nil, replay_err end
-            return { replay = reply }
-        end
-        local result, apply_err, apply_current = commands.decide_tx(dbtx, session_id, payload, sender,
-            { allow_approve_all = false, require_delivered = true })
-        if not result then return nil, apply_err, apply_current end
-        if result.response then
-            local _, store_err = approval_repo.store_receipt(dbtx, { owner_id = sender, session_id = session_id,
-                request_id = request_id, body_hash = body_hash, response = result.response })
-            if store_err then return nil, store_err end
-        end
-        return result
+    local outcome, err = commands.transact(session_id, sender, request_id, body_hash, function(dbtx)
+        return commands.decide_tx(dbtx, session_id, payload, sender, { by_deliverer = true, require_delivered = true })
+    end, function(dbtx, stored)
+        -- A retry after the call was kept from running is no longer an approval.
+        local current, current_err = approval_repo.get(dbtx, input.approval_id)
+        if not current then return nil, current_err end
+        if current.disposition == approval_repo.DISPOSITION.NOT_RUN then return { error = CODE.NOT_PENDING, approval = current } end
+        local reply, replay_err = commands.replay_reply(dbtx, session_id, stored)
+        if not reply then return nil, replay_err end
+        return { replay = reply }
     end)
     if not outcome then
         local code = approval_repo.conflict_code(err)

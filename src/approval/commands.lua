@@ -217,6 +217,8 @@ end
 -- transaction (session row locked). One path for the chat's decision command
 -- and for wippy.session.approval:decide. `opts`:
 --   allow_approve_all   whether Approve all may be chosen (only the chat's command)
+--   by_deliverer        the deliverer decides and closes what it delivered;
+--                       the gate then does not tell it
 --   require_delivered   only a request the gate handed to approval_delivery
 --   policy              the session's current effective policy (for an Approve all grant)
 --   grant_scope         { session_id, owner_id, epoch } of a grant (for an Approve all grant)
@@ -324,6 +326,7 @@ function commands.decide_tx(dbtx: any, session_id: string, data: any, sender: st
                 ["then"] = denial and data["then"] or nil,
                 reason = denial and data["then"] == "continue" and data.reason or nil,
                 decided_at = now, decided_by = sender,
+                deliverer_closed = opts.by_deliverer == true,
             })
         if not decided then return nil, decide_err, current end
         changed[1] = decided.approval_id
@@ -403,12 +406,99 @@ local function refuse(ctx: any, request_id: any, code: string, outcome: any?)
     ctx.upstream:command_error(request_id, code, MESSAGE[code] or code, extra)
 end
 
--- The approval IDs this session's own chat windows decided, so the gate can
--- tell a delivered request apart from one decided through
--- wippy.session.approval:decide (whose deliverer already closed its item).
-function commands.mark_decided_here(ctx: any, approval_id: string)
-    ctx.approval_decided_here = ctx.approval_decided_here or {}
-    ctx.approval_decided_here[approval_id] = true
+-- One command in one transaction: the stored owner, the receipt for
+-- request_id, then `apply`, whose response is stored as the receipt. Every
+-- decision runs through it: a chat window's (handle, handle_held) and the
+-- deliverer's (wippy.session.approval:decide). `replay` answers a repeated
+-- command from its stored receipt.
+function commands.transact(session_id: string, sender: string, request_id: string, body_hash: string,
+                           apply: any, replay: any?): (any, any, any)
+    return approval_repo.transact(session_id, function(dbtx)
+        local owner, owner_err = approval_repo.session_owner(dbtx, session_id)
+        if owner_err then return nil, owner_err end
+        if owner ~= sender then return { error = CODE.FORBIDDEN } end
+        local stored, receipt_err = approval_repo.lookup_receipt(dbtx, sender, session_id, request_id, body_hash)
+        if receipt_err then
+            if errors.is(receipt_err, errors.CONFLICT) then return { error = CODE.REQUEST_CONFLICT } end
+            return nil, receipt_err
+        end
+        if stored then
+            if replay then return replay(dbtx, stored) end
+            local reply, replay_err = commands.replay_reply(dbtx, session_id, stored)
+            if not reply then return nil, replay_err end
+            return { replay = reply }
+        end
+        local result, apply_err, apply_current = apply(dbtx)
+        if not result then return nil, apply_err, apply_current end
+        if result.response then
+            local _, store_err = approval_repo.store_receipt(dbtx, { owner_id = sender, session_id = session_id,
+                request_id = request_id, body_hash = body_hash, response = result.response })
+            if store_err then return nil, store_err end
+        end
+        return result
+    end)
+end
+
+-- Whether the client fields fit; refused otherwise.
+local function body_fits(ctx: any, payload: any): boolean
+    local encoded = json.encode(commands.body_of(payload))
+    if type(encoded) == "string" and #encoded <= commands.MAX_BODY_BYTES then return true end
+    refuse(ctx, payload.request_id, CODE.INVALID)
+    return false
+end
+
+-- The digest of the client fields, or nil after the refusal was sent.
+local function accepted_body(ctx: any, payload: any): string?
+    local request_id = payload.request_id
+    if type(request_id) ~= "string" or request_id == "" or #request_id > approval_repo.MAX_REQUEST_ID then
+        refuse(ctx, request_id, CODE.INVALID)
+        return nil
+    end
+    local body_hash = fingerprint.digest(commands.body_of(payload))
+    if not body_hash then refuse(ctx, request_id, CODE.INVALID) end
+    return body_hash
+end
+
+-- Refuses a command whose transaction did not commit.
+local function refuse_uncommitted(ctx: any, request_id: any, err: any, current: any)
+    local code = approval_repo.conflict_code(err)
+    if errors.is(err, errors.NOT_FOUND) and code == "session" then
+        refuse(ctx, request_id, CODE.FORBIDDEN)
+    elseif errors.is(err, errors.CONFLICT) and code == approval_repo.CONFLICT.NOT_PENDING then
+        refuse(ctx, request_id, CODE.NOT_PENDING, { approval = current })
+    elseif errors.is(err, errors.CONFLICT) then
+        refuse(ctx, request_id, CODE.STALE)
+    else
+        limited_log.emit(logger, "warn", "tool approval command failed", "command", "command_not_stored",
+            ctx, nil, nil, nil, nil, "storage")
+        refuse(ctx, request_id, consts.ERROR_CODES.STORAGE_ERROR)
+    end
+end
+
+-- Decides a request of a session that another live process runs (a channel or
+-- automation bridge), for the owner's chat window. The caller is the session
+-- plugin: `payload.sender_user_id` is the user of its authenticated relay and
+-- `ctx.upstream` answers the window. Returns true when the process that runs
+-- the session is to be woken; its gate rereads the committed state and
+-- publishes it. Approve all and grants need the policy of that process and
+-- are refused.
+function commands.handle_held(ctx: any, payload: any): boolean
+    local sender, request_id = payload.sender_user_id, payload.request_id
+    local body_hash = body_fits(ctx, payload) and accepted_body(ctx, payload) or nil
+    if not body_hash then return false end
+    local outcome, err, current = commands.transact(ctx.session_id, sender, request_id, body_hash, function(dbtx)
+        return commands.decide_tx(dbtx, ctx.session_id, payload, sender, {})
+    end)
+    if not outcome then
+        refuse_uncommitted(ctx, request_id, err, current)
+        return false
+    end
+    if outcome.error then
+        refuse(ctx, request_id, outcome.error, outcome)
+        return outcome.closed == true
+    end
+    ctx.upstream:command_success(request_id, outcome.replay or outcome.response)
+    return true
 end
 
 -- Handles a tool approval command that reached the session inbox from
@@ -419,11 +509,7 @@ function commands.handle(ctx: any, from: any, payload: any): boolean
     local request_id = payload.request_id
 
     -- 1. Body size, of the client fields only.
-    local encoded = json.encode(commands.body_of(payload))
-    if type(encoded) ~= "string" or #encoded > commands.MAX_BODY_BYTES then
-        refuse(ctx, request_id, CODE.INVALID)
-        return true
-    end
+    if not body_fits(ctx, payload) then return true end
     -- 2. The sender: only the parent plugin, which stamps the user of its
     -- authenticated relay as sender_user_id, and only the session owner.
     -- Nothing in the client payload counts as identity.
@@ -435,45 +521,17 @@ function commands.handle(ctx: any, from: any, payload: any): boolean
         refuse(ctx, request_id, CODE.FORBIDDEN)
         return true
     end
-    if type(request_id) ~= "string" or request_id == "" or #request_id > approval_repo.MAX_REQUEST_ID then
-        refuse(ctx, request_id, CODE.INVALID)
-        return true
-    end
-    local body_hash = fingerprint.digest(commands.body_of(payload))
-    if not body_hash then
-        refuse(ctx, request_id, CODE.INVALID)
-        return true
-    end
+    local body_hash = accepted_body(ctx, payload)
+    if not body_hash then return true end
 
     local function decide(dbtx: any, _ctx: any, data: any, decider: string): (any, any, any)
         return commands.decide_tx(dbtx, ctx.session_id, data, decider, { allow_approve_all = true,
             policy = ctx.tool_approval_policy, grant_scope = approval_gate.grant_scope(ctx) })
     end
     local apply = payload.command == DECISION and decide or revoke
-    local completed, outcome, err, current = pcall(approval_repo.transact, ctx.session_id, function(dbtx)
-        local owner, owner_err = approval_repo.session_owner(dbtx, ctx.session_id)
-        if owner_err then return nil, owner_err end
-        if owner ~= sender then return { error = CODE.FORBIDDEN } end
-        -- 3. The receipt, scoped to the owner and the session.
-        local stored, receipt_err = approval_repo.lookup_receipt(dbtx, sender, ctx.session_id, request_id, body_hash)
-        if receipt_err then
-            if errors.is(receipt_err, errors.CONFLICT) then return { error = CODE.REQUEST_CONFLICT } end
-            return nil, receipt_err
-        end
-        if stored then
-            local reply, replay_err = commands.replay_reply(dbtx, ctx.session_id, stored)
-            if not reply then return nil, replay_err end
-            return { replay = reply }
-        end
-        local result, apply_err, apply_current = apply(dbtx, ctx, payload, sender)
-        if not result then return nil, apply_err, apply_current end
-        if result.response then
-            local _, store_err = approval_repo.store_receipt(dbtx, { owner_id = sender, session_id = ctx.session_id,
-                request_id = request_id, body_hash = body_hash, response = result.response })
-            if store_err then return nil, store_err end
-        end
-        return result
-    end)
+    -- 3. The owner, the receipt and the command itself.
+    local completed, outcome, err, current = pcall(commands.transact, ctx.session_id, sender, request_id, body_hash,
+        function(dbtx) return apply(dbtx, ctx, payload, sender) end)
     if not completed then
         limited_log.emit(logger, "warn", "tool approval command failed", "command", "command_not_stored",
             ctx, nil, nil, nil, nil, "storage")
@@ -481,18 +539,7 @@ function commands.handle(ctx: any, from: any, payload: any): boolean
     end
 
     if not outcome then
-        local code = approval_repo.conflict_code(err)
-        if errors.is(err, errors.NOT_FOUND) and code == "session" then
-            refuse(ctx, request_id, CODE.FORBIDDEN)
-        elseif errors.is(err, errors.CONFLICT) and code == approval_repo.CONFLICT.NOT_PENDING then
-            refuse(ctx, request_id, CODE.NOT_PENDING, { approval = current })
-        elseif errors.is(err, errors.CONFLICT) then
-            refuse(ctx, request_id, CODE.STALE)
-        else
-            limited_log.emit(logger, "warn", "tool approval command failed", "command", "command_not_stored",
-                ctx, nil, nil, nil, nil, "storage")
-            refuse(ctx, request_id, consts.ERROR_CODES.STORAGE_ERROR)
-        end
+        refuse_uncommitted(ctx, request_id, err, current)
         return true
     end
     if outcome.replay then
@@ -508,11 +555,6 @@ function commands.handle(ctx: any, from: any, payload: any): boolean
         return true
     end
 
-    -- Decided in a chat window of this session, recorded before anything can
-    -- yield: a request delivered elsewhere (approval_delivery) is told it settled.
-    if payload.command == DECISION then
-        for _, record in ipairs(outcome.records or {}) do commands.mark_decided_here(ctx, record.approval_id) end
-    end
     local server_now = approval_repo.now()
     for _, record in ipairs(outcome.records or {}) do
         events.publish_record(ctx.upstream, record, approval_projection.function_name(record), server_now)

@@ -405,6 +405,11 @@ After the commit, the Session publishes a `tool_approval` event for every
 request the decision changed, the session `activity` (section 9), and then
 the `command_response`.
 
+In a conversation that another process runs (a channel or automation bridge),
+the session plugin decides itself: the `command_response` or the error comes
+first, and that process publishes the events after it. `approve_all` answers
+`invalid_decision` there.
+
 Fixtures: `decision_approve.json`, `decision_approve_all.json`,
 `decision_deny_stop.json`, `decision_deny_continue.json`.
 
