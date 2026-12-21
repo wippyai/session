@@ -1,5 +1,48 @@
 # Changelog
 
+## [0.9.8](https://github.com/wippyai/session/compare/v0.9.7...v0.9.8) (2026-12-21)
+
+
+### Bug Fixes
+
+* **approval:** a chat window decides and follows a conversation another process runs ([#165](https://github.com/wippyai/session/issues/165)) ([63f3526](https://github.com/wippyai/session/commit/63f35267025754847981750b8c8a43a64fa89947))
+* **approval:** an approval names an agent the app supplies by its title, not its id ([#163](https://github.com/wippyai/session/issues/163)) ([511226b](https://github.com/wippyai/session/commit/511226bbd300d33bc7a7626ee96be480c538a48c))
+
+## [0.9.7](https://github.com/wippyai/session/compare/v0.9.6...v0.9.7) (2026-12-20)
+
+
+### Features
+
+* **approval:** requests no chat window can show go to approval_delivery and are decided through wippy.session.approval:decide ([#158](https://github.com/wippyai/session/issues/158)) ([d34b187](https://github.com/wippyai/session/commit/d34b187b0735daf385c77198004a2034618c5fa1))
+
+
+### Bug Fixes
+
+* **artifacts:** serve artifact content sandboxed with nosniff ([#155](https://github.com/wippyai/session/issues/155)) ([b58d138](https://github.com/wippyai/session/commit/b58d138274b651017d61c2ab2d2b9bd4714fdbe4))
+* **session:** store the artifacts a delegated agent created in the chat that delegated ([#160](https://github.com/wippyai/session/issues/160)) ([d43d06c](https://github.com/wippyai/session/commit/d43d06c25de087f030164ee6d79b03d5f77b2fe5))
+
+## [0.9.6](https://github.com/wippyai/session/compare/v0.9.5...v0.9.6) (2026-12-20)
+
+
+### Features
+
+* **approval:** the card shows the tool's sentence and note, and action tools ask only for their critical actions ([#156](https://github.com/wippyai/session/issues/156)) ([b0a7e00](https://github.com/wippyai/session/commit/b0a7e00e79cb64a735ef516cb2a63eb9c0eb12da))
+
+## [0.9.5](https://github.com/wippyai/session/compare/v0.9.4...v0.9.5) (2026-12-20)
+
+
+### Bug Fixes
+
+* **approval:** steering supersedes only the calls that ask ([#154](https://github.com/wippyai/session/issues/154)) ([0adb76b](https://github.com/wippyai/session/commit/0adb76b1952c5d5397ee2a6b3d48e70b8a639e58))
+
+## [0.9.4](https://github.com/wippyai/session/compare/v0.9.3...v0.9.4) (2026-12-19)
+
+
+### Bug Fixes
+
+* **approval:** read the loaded agent's traits for tool approval activation ([#151](https://github.com/wippyai/session/issues/151)) ([c0035c2](https://github.com/wippyai/session/commit/c0035c2a8933bfa4b019ec5e98aaa2ce8b1b1305))
+* **session:** carry the structured agent load error with the turn failure ([#152](https://github.com/wippyai/session/issues/152)) ([747dd9d](https://github.com/wippyai/session/commit/747dd9deb9392528513f7828874385f9d79d5483))
+
 ## [0.9.3](https://github.com/wippyai/session/compare/v0.9.2...v0.9.3) (2026-12-11)
 
 

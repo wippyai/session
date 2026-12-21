@@ -24,10 +24,10 @@ local function fake_exchange(artifact_id: string)
         end,
         query_params = function() return {} end,
     }
-    local res = { status = nil :: number?, body = nil :: string?, content_type = nil :: string? }
+    local res = { status = nil :: number?, body = nil :: string?, content_type = nil :: string?, headers = {} }
     function res:set_status(status) self.status = status end
     function res:set_content_type(content_type) self.content_type = content_type end
-    function res:set_header() end
+    function res:set_header(name, value) self.headers[string.lower(name)] = value end
     function res:write_json(value) self.body = value end
     function res:write(value) self.body = value end
     return req, res
@@ -158,6 +158,19 @@ local function define_tests()
             test.eq(res.status, 200)
             test.eq(res.content_type, "text/html")
             test.eq(res.body, "<p>typed</p>")
+        end)
+
+        -- Artifact content is model-authored. Opened at its URL it must not run
+        -- as a document of the app origin, and the browser must not guess a
+        -- type other than the stored one.
+        it("serves the content as a sandboxed document with the stored type only", function()
+            for _, id in ipairs({ fixture.html_type, fixture.owned }) do
+                local req, res = fake_exchange(tostring(id))
+                artifact_access.serve_content(req, res, owner_id)
+                test.eq(res.status, 200)
+                test.eq(res.headers["content-security-policy"], "sandbox")
+                test.eq(res.headers["x-content-type-options"], "nosniff")
+            end
         end)
     end)
 end

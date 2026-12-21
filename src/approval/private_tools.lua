@@ -1,4 +1,5 @@
 local tool_meta = require("tool_meta")
+local approval_meta = require("approval_meta")
 local registry = require("registry")
 local limited_log = require("limited_log")
 local logger = require("logger"):named("session.approval.private_tools")
@@ -23,15 +24,15 @@ end
 function private_tools.conflict(effective: any, row_type: any, id: any, ...): string?
     if not tool_meta.private(row_type, id, ...) then return nil end
     local entry = tool_meta.entry(id)
-    if tool_meta.read(entry and entry.meta).tool_asks_user then return nil end
-    if tool_meta.read(entry and entry.meta).required then return private_tools.REQUIRED end
+    if approval_meta.read(entry and entry.meta).tool_asks_user then return nil end
+    if approval_meta.read(entry and entry.meta).required then return private_tools.REQUIRED end
     local schema = tool_meta.schema(id)
-    if tool_meta.read(schema and schema.meta).tool_asks_user then return nil end
-    if tool_meta.read(schema and schema.meta).required then return private_tools.REQUIRED end
+    if approval_meta.read(schema and schema.meta).tool_asks_user then return nil end
+    if approval_meta.read(schema and schema.meta).required then return private_tools.REQUIRED end
     for index = 1, select("#", ...) do
         local meta = select(index, ...)
-        if tool_meta.read(meta).tool_asks_user then return nil end
-        if tool_meta.read(meta).required then return private_tools.REQUIRED end
+        if approval_meta.read(meta).tool_asks_user then return nil end
+        if approval_meta.read(meta).required then return private_tools.REQUIRED end
     end
     if effective and effective.require == "all_strict" then return private_tools.STRICT end
     return nil
@@ -95,7 +96,7 @@ function private_tools.startup(): (number?, string?, number?)
     end
     local conflicts = 0
     for _, entry in ipairs(entries) do
-        if tool_meta.private("function", nil, entry.meta) and tool_meta.read(entry.meta).required then
+        if tool_meta.private("function", nil, entry.meta) and approval_meta.read(entry.meta).required then
             conflicts = conflicts + 1
             private_tools.log("startup", private_tools.REQUIRED, nil, entry.id, nil, nil)
         end

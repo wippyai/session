@@ -1,7 +1,7 @@
 local consts = require("consts")
 local masks = require("masks")
 local registry = require("registry")
-local agent_registry = require("agent_registry")
+local agent_context = require("agent_context")
 local tools = require("tools")
 local logger = require("logger"):named("session.details")
 local tool_meta = require("tool_meta")
@@ -13,6 +13,7 @@ local rank = { none = 0, summary = 1, full = 2 }
 policy._app = nil :: any
 policy._tool = nil :: any
 policy._agent = nil :: any
+policy._get_raw_spec = nil :: any
 policy._thinking = nil :: any
 
 local function diagnostic(message: string, reason: string, agent_id: any, tool_id: any)
@@ -110,7 +111,7 @@ end
 function policy.agent(config: any, agent_id: any, tool_id: any?): any
     if policy._agent then return policy._agent(config, agent_id) end
     if type(agent_id) ~= "string" or agent_id == "" then return {} end
-    local spec = agent_registry.get_by_id(agent_id) or agent_registry.get_by_name(agent_id)
+    local spec = (policy._get_raw_spec or agent_context.get_raw_spec)(agent_id)
     if type(spec) ~= "table" then
         diagnostic("call details agent could not be read", "agent_unreadable", agent_id, tool_id)
         return false

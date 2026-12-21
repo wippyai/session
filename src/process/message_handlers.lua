@@ -1175,6 +1175,12 @@ local function error_text(err: any): string
     return tostring(err)
 end
 
+-- The structured form of a native error ({ kind, retryable, details }), nil for text.
+local function native_error_details(err: any): table?
+    if err == nil or type(err) == "string" or type(err) == "table" then return nil end
+    return { kind = err:kind(), retryable = err:retryable(), details = err:details() }
+end
+
 -- Inline artifacts are created by a tool round, then normally referenced by
 -- the model in its following response. A terminal response carries the
 -- system-issued references as presentation metadata as well. The renderer owns
@@ -1250,6 +1256,7 @@ end
 -- command bus settles them.
 -- opts.after_step: BEFORE_STEP ran and AFTER_STEP has not, so close the step as failed.
 -- opts.tokens: usage reported by a step that did run.
+-- opts.error_data: structured data of the failure for clients, stored with the notice and sent with the error update.
 local function fail_turn(ctx: SessionContext, op: any, agent: any, response_id: string,
     code: string, err: any, opts: table?): (table?, string?)
     local detail = error_text(err)
@@ -1260,7 +1267,7 @@ local function fail_turn(ctx: SessionContext, op: any, agent: any, response_id: 
 
     turn_state(ctx).failed = true
     input_policy.clear_turn(ctx)
-    ctx.upstream:message_error(response_id, code, detail)
+    ctx.upstream:message_error(response_id, code, detail, opts and opts.error_data)
 
     local memory_recall_error = opts and opts.memory_recall_error
     if opts and opts.after_step then
@@ -1283,6 +1290,7 @@ local function fail_turn(ctx: SessionContext, op: any, agent: any, response_id: 
         system_action = consts.SYSTEM_ACTIONS.TURN_FAILED,
         error_code = code,
         error_details = opts and opts.error_details,
+        error_data = opts and opts.error_data,
         source_id = op.message_id,
         response_id = response_id,
         memory_recall_error = memory_recall_error
@@ -1660,7 +1668,8 @@ function message_handlers.agent_step(ctx, op)
     })
     if not agent then
         return fail_turn(ctx, op, nil, response_id, consts.ERROR_CODES.AGENT_ERROR,
-            "Failed to load agent: " .. error_text(agent_err or "unknown error"))
+            "Failed to load agent: " .. error_text(agent_err or "unknown error"),
+            { error_data = native_error_details(agent_err) })
     end
 
     -- Loop guards (see above). Every step of the turn is counted, including the one that
@@ -2371,6 +2380,7 @@ function message_handlers.agent_step(ctx, op)
             tokens = result.tokens,
             agent = {
                 id = agent.id,
+                name = agent.name,
                 model = agent.model,
                 agent_options = agent.agent_options,
             },
@@ -2963,8 +2973,15 @@ function message_handlers.process_tools(ctx, op)
         else
             local tool_result = result_data.result
 
-            local control = not is_delegation and type(tool_result) == "table"
-                and tool_result._control or nil
+            local control = type(tool_result) == "table" and tool_result._control or nil
+            if is_delegation and type(control) == "table" then
+                -- A delegation's result carries the artifacts its delegated agent created, so
+                -- they reach this chat under this chat's rules; nothing else of a delegation's
+                -- control applies here.
+                local artifacts = control.artifacts
+                control = type(artifacts) == "table" and #artifacts > 0 and { artifacts = artifacts } or nil
+                if control then tool_result._control = nil end
+            end
             if control then
                 local _, control_err = write_row(message_id, {
                     control_operations = control,

@@ -1,4 +1,4 @@
-version: "0.9.3" # x-release-please-version
+version: "0.9.8" # x-release-please-version
 namespace: wippy.session
 
 entries:
@@ -246,6 +246,15 @@ entries:
       - entry: wippy.session.env:delegation_func_id
         path: ".default"
 
+  - name: approval_delivery
+    kind: ns.requirement
+    meta:
+      description: "Function ID that receives a tool approval request when no chat window can show it (a bot, channel or automation session), and its settlement. Optional; empty keeps such requests settling as unavailable."
+    default: ""
+    targets:
+      - entry: wippy.session.env:approval_delivery_func_id
+        path: ".default"
+
   - name: on_session_end_func_id
     kind: ns.requirement
     meta:
@@ -285,6 +294,8 @@ entries:
       - entry: wippy.session.env:ui_action_ttl_seconds
         path: ".storage"
       - entry: wippy.session.env:tool_approval_enforcement
+        path: ".storage"
+      - entry: wippy.session.env:approval_delivery_func_id
         path: ".storage"
 
   # wippy.session:consts
@@ -526,7 +537,7 @@ entries:
   - name: dep.wippy.agent
     kind: ns.dependency
     component: wippy/agent
-    version: ">=v0.5.14"
+    version: ">=v0.5.23"
 
   - name: dep.wippy.views
     kind: ns.dependency

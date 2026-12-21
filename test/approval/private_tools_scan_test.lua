@@ -88,7 +88,7 @@ local function define_tests()
             for index = 1, 3 do
                 local ctx = { session_id = "scan-session-" .. index,
                     config = { agent_id = "scan-agent-" .. index },
-                    agent_ctx = { active_traits = { activation.TRAIT_ID } } }
+                    agent_ctx = { get_current_traits = function() return { activation.TRAIT_ID } end } }
                 local agent = { agent_options = { tool_approval = {} }, tools = {
                     private = { registry_id = "private", meta = { private = true, approval = "required" } },
                 } }

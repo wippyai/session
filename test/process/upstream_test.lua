@@ -141,6 +141,25 @@ local function define_tests()
             test.is_nil(err)
         end)
 
+        it("sends the updates of a session its owner's plugin does not relay also to the owner's windows", function()
+            local sent = {}
+            mock("process.registry", { lookup = function(name) if name == "user.owner-1" then return "owner-hub" end end })
+            mock("process.send", function(pid, topic, message)
+                sent[#sent + 1] = { pid = pid, topic = topic, message = message }
+                return true
+            end)
+            local held = upstream.new("s-1", "bridge", "bridge", "owner-1")
+            held:send_message_update("m-1", "content", { content = "Hello" })
+            local relayed = upstream.new("s-2", "conn", "plugin")
+            relayed:send_message_update("m-2", "content", { content = "Hello" })
+            restore_mock("process.send")
+            restore_mock("process.registry")
+            local to = {}
+            for _, item in ipairs(sent) do to[#to + 1] = item.pid .. " " .. item.topic end
+            table.sort(to)
+            test.eq(table.concat(to, ", "), "bridge session:s-1:message:m-1, owner-hub session:s-1:message:m-1, plugin session:s-2:message:m-2")
+        end)
+
         it("sends inactive changes and deletions only to the owner's relay", function()
             local sent = {}
             mock("process.registry", { lookup = function(name)

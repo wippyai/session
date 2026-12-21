@@ -13,7 +13,8 @@
 -- The call (a frozen call, freeze.lua):
 --   call_id     string
 --   row_type    "function" | "private_function" | "delegation"
---   approval    tool_meta.read(meta) of the tool entry
+--   approval    approval_meta.read(meta) of the tool entry, with `asks`: whether
+--               this call asks (approval_meta.asks; nil reads as `required`)
 --   identity    { registry_id, fingerprint, target_agent_id? } (grant key)
 --   denial_key  string (repeated-denial rule)
 -- The turn scope:
@@ -204,7 +205,11 @@ function policy.evaluate(call: any, effective: any, grants: any, scope: any): an
     if effective.require == "all" or effective.require == "all_strict" then
         required = true
     else
-        required = approval.required == true and call.row_type ~= consts.MSG_TYPE.DELEGATION
+        -- approval.asks is this call's answer (a `when` tool asks only for its
+        -- listed actions); a call without it falls back to the declaration.
+        local asks = approval.asks
+        if asks == nil then asks = approval.required == true end
+        required = asks == true and call.row_type ~= consts.MSG_TYPE.DELEGATION
     end
     if not required then
         result.decision = policy.DECISION.ALLOW

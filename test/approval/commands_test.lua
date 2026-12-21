@@ -647,11 +647,23 @@ local function define_tests()
                 else
                     fx.stop(ctx)
                 end
+                -- The command wakes the gate last, and the gate then settles the
+                -- batch on its own: the state the command leaves is read here.
+                local hub, left = ctx.approval_wake, nil
+                local notify = hub.notify
+                hub.notify = function(self: any, kind: string): boolean
+                    left = left or assert(approval_repo.get_batch(nil, batch.batch_id))
+                    return notify(self, kind)
+                end
                 local reply = send(ctx, captured, decision(record, { decision = "approve_all", approve_all_scope = "tool" }))
                 test.eq(reply.code, "approval_not_pending", case)
                 test.eq(reply.details.approval.state, case == "steering" and "superseded" or "cancelled", case)
                 test.eq(grants_of(ctx.session_id), 0, case .. ": no grant")
-                test.eq(assert(approval_repo.get_batch(nil, batch.batch_id)).close_reason, case, case)
+                if case == "steering" then
+                    test.eq(test.not_nil(left).state, "open", "steering supersedes the request and closes no batch")
+                else
+                    test.eq(assert(approval_repo.get_batch(nil, batch.batch_id)).close_reason, case, case)
+                end
                 finish(handle)
                 test.eq(launches(op.caller), 0, case)
             end
@@ -834,18 +846,18 @@ local function define_tests()
             local without_trait = { id = fx.AGENT, agent_options = {} }
             -- A model-originated switch away and back: activation runs at
             -- the next steps, and nothing restores the grant.
-            ctx.agent_ctx = { active_traits = { "other:trait" } }
+            ctx.agent_ctx = { get_current_traits = function() return { "other:trait" } end }
             assert(activation.apply(ctx, without_trait))
             test.eq(status_of(granted), "suspended")
-            ctx.agent_ctx = { active_traits = { activation.TRAIT_ID } }
+            ctx.agent_ctx = { get_current_traits = function() return { activation.TRAIT_ID } end }
             assert(activation.apply(ctx, with_trait))
             test.eq(status_of(granted), "suspended", "nothing model-originated restores it")
             -- A user switch to an agent that does not permit it restores nothing.
-            ctx.agent_ctx = { active_traits = { "other:trait" } }
+            ctx.agent_ctx = { get_current_traits = function() return { "other:trait" } end }
             assert(activation.restore_grants(ctx, without_trait))
             test.eq(status_of(granted), "suspended")
             -- A user switch to an agent that permits it.
-            ctx.agent_ctx = { active_traits = { activation.TRAIT_ID } }
+            ctx.agent_ctx = { get_current_traits = function() return { activation.TRAIT_ID } end }
             assert(activation.restore_grants(ctx, with_trait))
             local restored = assert(approval_repo.get_grant(nil, granted.grant_id))
             test.eq(restored.status, "active")

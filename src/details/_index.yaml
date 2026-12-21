@@ -21,7 +21,7 @@ entries:
     imports:
       consts: wippy.session:consts
       masks: wippy.session.details:masks
-      agent_registry: wippy.agent.discovery:registry
+      agent_context: wippy.agent:context
       tools: wippy.agent.discovery:tools
       tool_meta: wippy.session.approval:tool_meta
       limited_log: wippy.session.approval:limited_log
@@ -66,4 +66,5 @@ entries:
       preview: wippy.session.details:preview
       thinking: wippy.session.details:thinking
       viewer: wippy.session.details:viewer
+      card_text: wippy.session.approval:card_text
       consts: wippy.session:consts

@@ -14,8 +14,11 @@ type UpstreamPayload = {
 local session_upstream = { _session_repo = require("session_repo"), _logger = nil :: any }
 session_upstream.__index = session_upstream
 
-function session_upstream.new(session_id, conn_pid, parent_pid)
+-- `follower_id`: the owner whose open windows also get every update, for a
+-- session process the owner's session plugin did not start and so does not relay.
+function session_upstream.new(session_id: any, conn_pid: any?, parent_pid: any?, follower_id: any?)
     local self = setmetatable({}, session_upstream)
+    self.follower_id = follower_id
     self.session_id = session_id
     self.conn_pid = conn_pid
     self.parent_pid = parent_pid
@@ -162,11 +165,12 @@ function session_upstream:message_received(message_id, text, file_uuids, input, 
 end
 
 -- Report message-level error
-function session_upstream:message_error(message_id, code, message)
+function session_upstream:message_error(message_id, code, message, details)
     self:send_message_update(message_id, consts.UPSTREAM_TYPES.ERROR, {
         message_id = message_id,
         code = code,
-        message = message
+        message = message,
+        details = details
     })
 end
 
@@ -287,6 +291,13 @@ end
 -- Send message to appropriate recipients. Returns true, or nil and an error
 -- when the send raised or process.send did not deliver.
 function session_upstream:_send_message(topic, message)
+    if self.follower_id then
+        local ok, sent = pcall(owner_events.send, self.follower_id, topic, message)
+        if not ok or not sent then
+            limited_log.emit(session_upstream._logger or logger, "warn", "session update did not reach the owner's windows",
+                "owner_follow", "owner_not_reached", { session_id = self.session_id }, nil, nil, nil, nil, "delivery")
+        end
+    end
     -- Send to parent process (which can relay to all connections)
     if self.parent_pid then
         local ok, sent, send_err = pcall(process.send, self.parent_pid :: string, topic, message)

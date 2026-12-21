@@ -3,16 +3,20 @@ local time = require("time")
 local consts = require("consts")
 local approval_repo = require("approval_repo")
 local message_repo = require("message_repo")
+local approval_recovery = require("approval_recovery")
 local freeze = require("freeze")
 local fingerprint = require("fingerprint")
 local policy = require("policy")
 local preview = require("preview")
 local tool_meta = require("tool_meta")
+local approval_meta = require("approval_meta")
 local private_tools = require("private_tools")
 local activation = require("activation")
 local ui_action_broker = require("ui_action_broker")
 local events = require("approval_events")
 local approval_projection = require("approval_projection")
+local card_text = require("card_text")
+local funcs = require("funcs")
 local logger = require("logger"):named("session.approval.gate")
 
 -- The tool approval gate, called from message_handlers.process_tools after
@@ -167,7 +171,7 @@ local function freeze_calls(ctx: any, op: any, env: any): ({any}?, string?)
         local quarantine_id = item.registry_id or item.name or item.call_id
         local blocked = quarantine.tools[quarantine_id]
         local entry = tool_meta.entry(item.registry_id)
-        if tool_meta.read(entry and entry.meta).tool_asks_user then
+        if approval_meta.read(entry and entry.meta).tool_asks_user then
             blocked = nil
             quarantine.tools[quarantine_id] = nil
         end
@@ -317,9 +321,9 @@ local function session_scope_tools(ctx: any): {any}
                 local entry = tool_meta.entry(registry_id)
                 local tool_fingerprint = entry and fingerprint.of_entry(entry) or nil
                 local required = ctx.tool_approval_policy and ctx.tool_approval_policy.require
-                local can_ask = required == "all" or required == "all_strict" or tool_meta.read(entry and entry.meta).required
-                if tool_fingerprint and can_ask and not tool_meta.read(entry and entry.meta).tool_asks_user
-                    and not tool_meta.read(tool.meta).tool_asks_user and tool_meta.approve_all(entry) ~= false
+                local can_ask = required == "all" or required == "all_strict" or approval_meta.read(entry and entry.meta).required
+                if tool_fingerprint and can_ask and not approval_meta.read(entry and entry.meta).tool_asks_user
+                    and not approval_meta.read(tool.meta).tool_asks_user and tool_meta.approve_all(entry) ~= false
                     and not tool_meta.private("function", registry_id, tool.meta) then
                     tools[#tools + 1] = { registry_id = registry_id, title = tool_meta.title(entry, registry_id),
                         fingerprint = tool_fingerprint }
@@ -367,8 +371,19 @@ local details_policy = require("details_policy")
 
 local function display_for(item: any, items: {any}, agent_title: string): any
     local frozen = item.frozen
-    local marks = details_policy.current({}, nil, frozen.identity.registry_id, frozen.args)
-    local built = preview.build(frozen.args, marks.masks.arguments)
+    local args = frozen.display_args
+    local marks = details_policy.current({}, nil, frozen.identity.registry_id, args)
+    local built = preview.build(args, marks.masks.arguments)
+    local summary = built.summary
+    if frozen.summary_template then
+        local sentence, sentence_err = card_text.render(frozen.summary_template, args, marks.masks.arguments)
+        if sentence then
+            summary = sentence
+        else
+            (gate._logger or logger):warn("tool approval sentence is malformed", { call_id = item.call_id,
+                registry_id = tostring(item.registry_id), warning = tostring(sentence_err) })
+        end
+    end
     local peers = {}
     for _, other in ipairs(items) do
         local private = tool_meta.private(other.row_type, other.registry_id, other.validated and other.validated.meta)
@@ -378,7 +393,8 @@ local function display_for(item: any, items: {any}, agent_title: string): any
         title = frozen.title,
         description = frozen.description,
         agent = agent_title,
-        summary = built.summary,
+        summary = summary,
+        summary_template = frozen.summary_template,
         arguments = built.arguments == nil and {} or built.arguments,
         cut = built.cut,
         numbers = built.numbers,
@@ -397,8 +413,10 @@ gate.display_for = display_for
 -- audit records.
 local function build_records(ctx: any, op: any, binding: any, items: {any}, ask_state: string,
                              now: number, deadline: number): ({any}?, string?)
-    local agent_id = type(op.agent) == "table" and op.agent.id or (ctx.config and ctx.config.agent_id)
-    local agent_title = tool_meta.title(tool_meta.entry(agent_id), agent_id)
+    local agent = type(op.agent) == "table" and op.agent or {}
+    local agent_id = agent.id or (ctx.config and ctx.config.agent_id)
+    -- An agent the app's resolver supplies has no registry entry: its loaded name is its title.
+    local agent_title = tool_meta.title(tool_meta.entry(agent_id), agent.name or agent_id)
     local by_call = {}
     for _, item in ipairs(items) do
         if item.kind == KIND.ASK or item.kind == KIND.GRANT then
@@ -464,7 +482,7 @@ local function store_records(dbtx: any, ctx: any, binding: any, requests: {any})
     if batch.state ~= approval_repo.BATCH_STATE.OPEN then
         return { closed = batch }
     end
-    local stored, pending_ids = {}, {}
+    local stored = {}
     for _, request in ipairs(requests) do
         local record, create_err = approval_repo.create_request(dbtx, request)
         if not record then return nil, create_err end
@@ -472,12 +490,11 @@ local function store_records(dbtx: any, ctx: any, binding: any, requests: {any})
             { approval = approval_repo.projection(record) }, ctx.session_id, { tx = dbtx })
         if projection_err then return nil, projection_err end
         stored[#stored + 1] = record
-        if record.state == approval_repo.STATE.PENDING then pending_ids[#pending_ids + 1] = record.approval_id end
     end
     local activity = nil
-    if #pending_ids > 0 then
-        local written, activity_err = approval_repo.write_activity(dbtx, ctx.session_id,
-            { kind = "awaiting_tool_approval", approval_ids = pending_ids })
+    local awaiting = events.awaiting_activity(stored)
+    if awaiting then
+        local written, activity_err = approval_repo.write_activity(dbtx, ctx.session_id, awaiting)
         if not written then return nil, activity_err end
         activity = written
     end
@@ -680,8 +697,9 @@ local function signalled(ctx: any): string?
 end
 
 -- The committed state of a waiting batch: { close_reason } when it must
--- close, { release = true } when every request is decided, nil while a
--- request is still pending.
+-- close, { release = true } when every request is decided or a pending
+-- steering message supersedes the waiting ones (the release does that), nil
+-- while a request is still pending.
 local function committed_outcome(ctx: any, run: any): (any, string?)
     local batch, err = approval_repo.get_batch(nil, run.binding.batch_id)
     if not batch then
@@ -692,10 +710,17 @@ local function committed_outcome(ctx: any, run: any): (any, string?)
     if batch.state ~= approval_repo.BATCH_STATE.OPEN then
         return nil, "The approval batch was released while its requests waited"
     end
+    -- The release transaction checks the Stop and finish fence again, so a
+    -- fence still wins over steering.
+    local steering, steering_err = message_repo.has_pending_input(nil, ctx.session_id)
+    if steering == nil then
+        if session_gone(steering_err) then return { close_reason = "deleted" }, nil end
+        return nil, tostring(steering_err)
+    end
+    if steering then return { release = true }, nil end
     local records, list_err = approval_repo.list_by_batch(nil, ctx.session_id, run.binding.batch_id)
     if not records then return nil, tostring(list_err) end
-    local close_reason, reason_err = approval_repo.close_reason(nil, ctx.session_id, batch.turn_id,
-        message_repo.has_pending_input, records)
+    local close_reason, reason_err = approval_repo.close_reason(nil, ctx.session_id, batch.turn_id, records)
     if reason_err then
         if session_gone(reason_err) then return { close_reason = "deleted" }, nil end
         return nil, tostring(reason_err)
@@ -735,12 +760,21 @@ function gate._wait(ctx: any, run: any, waiting: any): (any, string?)
         if outcome then return outcome, nil end
         local records = approval_repo.list_by_batch(nil, ctx.session_id, run.binding.batch_id)
         if records then publish_records(ctx, run, records) end
+        -- A decision committed elsewhere (another window, the delivery path)
+        -- changed the pending list: live chat tabs get the current activity.
+        local current = approval_repo.read_activity(nil, ctx.session_id)
+        if current and current.revision ~= run.published_activity_revision then
+            run.published_activity_revision = current.revision
+            events.publish_activity(ctx.upstream, current)
+        end
         if checked_at >= waiting.deadline then return { close_reason = "deadline" }, nil end
         -- The grace period and the timers use the clock after the read, so
         -- the grace period starts no earlier than the gate saw no surface.
         local now = activation.now()
         local cases = { waiting.waiter.channel:case_receive(), after(waiting.deadline - now):case_receive() }
-        if activation.live_surfaces(ctx) == 0 then
+        -- A delivered request waits for its deadline: the grace period is for
+        -- a chat window that may come back.
+        if activation.live_surfaces(ctx) == 0 and not waiting.delivered then
             grace_from = grace_from or now
             local left = grace_from + gate.GRACE_SECONDS - now
             if left <= 0 then return { close_reason = "grace" }, nil end
@@ -791,12 +825,18 @@ local DISPOSITION_REASON = {
     denied = events.REASON.DENIED_BY_USER,
     revoked = events.REASON.REVOKED,
     intent_changed = events.REASON.CHANGED_BEFORE_RUN,
+    superseded = events.REASON.SUPERSEDED,
 }
 
 -- The release transaction of a batch: with the session row locked, it
--- refuses a closed batch, a turn fenced by Stop or finish, a pending steering
--- input and a stop denial (the batch then closes through close_and_settle),
--- rechecks every approved call and the tool entry of every call that needed
+-- stores the requests the gate built for a batch that steering supersedes
+-- (run.requests), refuses a closed batch, a turn fenced by Stop or finish and
+-- a stop denial (the batch then closes through close_and_settle). A pending
+-- steering message supersedes every call that asked the person: a waiting
+-- request becomes superseded and an approved one does not run; a denial
+-- keeps its reason. Calls that asked nobody (no approval needed, or allowed
+-- by a grant) release as in an unprotected round. It then rechecks every
+-- approved call and the tool entry of every call that needed
 -- no approval (a changed one does not run: `changed_before_run`), writes
 -- `dispatched` or `not_run` for each record, marks the batch released and
 -- settles the calls that do not run.
@@ -825,12 +865,25 @@ local function release(ctx: any, op: any, env: any, run: any): (any, string?)
         -- logged, so the in-memory signal is checked again here.
         local signal = signalled(ctx)
         if signal then return { close_reason = signal } end
+        if run.requests then
+            local stored, store_err = store_records(dbtx, ctx, binding, run.requests)
+            if not stored then return nil, store_err end
+            if stored.closed then return { close_reason = stored.closed.close_reason } end
+            run.had_activity = run.had_activity or stored.activity ~= nil
+        end
         local records, list_err = approval_repo.list_by_batch(dbtx, ctx.session_id, binding.batch_id)
         if not records then return nil, list_err end
-        local close_reason, reason_err = approval_repo.close_reason(dbtx, ctx.session_id, batch.turn_id,
-            message_repo.has_pending_input, records)
+        local close_reason, reason_err = approval_repo.close_reason(dbtx, ctx.session_id, batch.turn_id, records)
         if reason_err then return nil, reason_err end
         if close_reason then return { close_reason = close_reason } end
+        local steering, steering_err = message_repo.has_pending_input(dbtx, ctx.session_id)
+        if steering == nil then return nil, steering_err end
+        if steering then
+            local _, supersede_err = approval_recovery.supersede_pending(dbtx, ctx.session_id, binding.batch_id)
+            if supersede_err then return nil, supersede_err end
+            records, list_err = approval_repo.list_by_batch(dbtx, ctx.session_id, binding.batch_id)
+            if not records then return nil, list_err end
+        end
 
         -- The owner now, under the session lock: a grant of an earlier owner
         -- allows nothing, also when the owner changed during the wait.
@@ -869,7 +922,10 @@ local function release(ctx: any, op: any, env: any, run: any): (any, string?)
                 end
             elseif record then
                 local disposition, why = approval_repo.DISPOSITION.NOT_RUN, nil
-                if record.state == approval_repo.STATE.APPROVED then
+                if record.state == approval_repo.STATE.SUPERSEDED
+                    or (steering and record.state == approval_repo.STATE.APPROVED and record.decided_via ~= "grant") then
+                    why = "superseded"
+                elseif record.state == approval_repo.STATE.APPROVED then
                     why = item.reason == events.REASON.PRIVATE_CONFIG_INVALID and "intent_changed"
                         or recheck(dbtx, ctx, op, item, record, session_context, now, owner)
                     if not why then disposition = approval_repo.DISPOSITION.DISPATCHED end
@@ -959,6 +1015,97 @@ local function release(ctx: any, op: any, env: any, run: any): (any, string?)
     return result, nil
 end
 
+---------------------------------------------------------------------------
+-- Delivery: a request no chat window can show (requirement approval_delivery)
+---------------------------------------------------------------------------
+
+-- Test seam: replaces funcs.new():call for the delivery function.
+gate._deliver_call = nil :: any
+
+local function delivery_call(func_id: string, payload: any): (any, any)
+    if gate._deliver_call then return gate._deliver_call(func_id, payload) end
+    return funcs.new():call(func_id, payload)
+end
+
+-- The title of the first call of `run` that asks, for the plain notices.
+local function asking_title(run: any): string
+    for _, item in ipairs(run.items) do
+        if item.kind == KIND.ASK and item.frozen then return tostring(item.frozen.title) end
+    end
+    return "this tool"
+end
+
+-- Hands every pending request of `records` to the delivery function, under
+-- the session's own actor and scope. Returns true when every one was
+-- delivered; false at the first refusal or error. Delivered approval IDs are
+-- kept in run.delivered, so the gate later tells the deliverer how each one
+-- settled.
+local function deliver(ctx: any, run: any, records: {any}, func_id: string, agent_id: any): boolean
+    run.delivered = run.delivered or {}
+    for _, record in ipairs(records) do
+        if record.state == approval_repo.STATE.PENDING then
+            local result, err = delivery_call(func_id, {
+                event = "requested",
+                session_id = ctx.session_id,
+                approval_id = record.approval_id,
+                intent_digest = record.intent_digest,
+                revision = record.revision,
+                expires_at = record.expires_at,
+                agent_id = agent_id,
+                display = events.public_display(record.display),
+            })
+            if err or type(result) ~= "table" or result.delivered ~= true then
+                (gate._logger or logger):warn("tool approval request was not delivered", { session_id = ctx.session_id,
+                    approval_id = record.approval_id, error = err and tostring(err) or nil })
+                return false
+            end
+            run.delivered[record.approval_id] = true
+        end
+    end
+    return true
+end
+
+-- Tells the deliverer how each delivered request settled, except a request the
+-- deliverer decided itself (wippy.session.approval:decide), which it already
+-- closed: that decision stores display.delivered = false.
+local function settle_deliveries(ctx: any, run: any, func_id: string)
+    if not run.delivered then return end
+    local records = approval_repo.list_by_batch(nil, ctx.session_id, run.binding.batch_id)
+    for _, record in ipairs(records or {}) do
+        local id = record.approval_id
+        if run.delivered[id] and record.state ~= approval_repo.STATE.PENDING then
+            -- An approval that the batch then kept from running is told too: the
+            -- deliverer's item must not keep reading as approved.
+            local approved_not_run = record.state == approval_repo.STATE.APPROVED
+                and record.disposition == approval_repo.DISPOSITION.NOT_RUN
+            local open = type(record.display) == "table" and record.display.delivered == true
+            if open or approved_not_run then
+                local _, err = delivery_call(func_id, { event = "settled", session_id = ctx.session_id,
+                    approval_id = id, state = approved_not_run and "not_run" or record.state })
+                if err then
+                    (gate._logger or logger):warn("tool approval settlement was not delivered", {
+                        session_id = ctx.session_id, approval_id = id, error = tostring(err) })
+                end
+            end
+            run.delivered[id] = nil
+        end
+    end
+end
+
+-- The plain notice of a batch whose requests were delivered and that closed
+-- without running them, or nil.
+local function delivered_notice(ctx: any, run: any, close_reason: string): any
+    if not run.delivered or next(run.delivered) == nil then return nil end
+    local title = asking_title(run)
+    if close_reason == "deadline" then
+        return { code = events.NOTICE.EXPIRED.code, message = "No one approved " .. title .. " in time, so it did not run." }
+    end
+    if close_reason == "stop_denial" then
+        return { code = events.NOTICE.DENIED.code, message = title .. " was not approved, so it did not run." }
+    end
+    return nil
+end
+
 function gate.run(ctx: any, op: any, env: any): (any, string?)
     local binding = op.approval
     if binding == nil then
@@ -1025,8 +1172,8 @@ function gate.run(ctx: any, op: any, env: any): (any, string?)
         return nil, tostring(batch_err)
     end
     if batch.state == approval_repo.BATCH_STATE.CLOSED then
-        -- Closed before the gate (Stop, finish or steering committed first):
-        -- nothing of the batch runs and no request is created.
+        -- Closed before the gate (Stop or finish committed first): nothing of
+        -- the batch runs and no request is created.
         return close_and_settle(ctx, run, batch.close_reason)
     end
     if batch.state ~= approval_repo.BATCH_STATE.OPEN then
@@ -1041,6 +1188,22 @@ function gate.run(ctx: any, op: any, env: any): (any, string?)
 
     local now = activation.now()
     local deadline = now + effective.timeout_seconds
+    if asks > 0 then
+        -- A steering message stored before the gate supersedes the calls that
+        -- would ask; the rest of the batch releases in the same transaction.
+        local steering, steering_err = message_repo.has_pending_input(nil, ctx.session_id)
+        if steering == nil then
+            if session_gone(steering_err) then return deleted_result(items), nil end
+            return nil, tostring(steering_err)
+        end
+        if steering then
+            local requests, build_err = build_records(ctx, op, binding, items, approval_repo.STATE.PENDING, now,
+                deadline)
+            if not requests then return nil, build_err end
+            run.requests = requests
+            return release(ctx, op, env, run)
+        end
+    end
     if asks > 0 and history.requested + asks > effective.max_requests_per_turn then
         -- Per-turn cap: only new pending requests count. Every member settles
         -- as not run with reason limit; the turn ends.
@@ -1051,7 +1214,14 @@ function gate.run(ctx: any, op: any, env: any): (any, string?)
         return result, close_err
     end
 
-    if asks > 0 and activation.live_surfaces(ctx) == 0 and not ever_declared(ctx) then
+    -- No chat window is open: a bound delivery function takes the requests
+    -- (a bot, channel or automation session); without one they settle as
+    -- before.
+    local delivery_id = ""
+    if asks > 0 and activation.live_surfaces(ctx) == 0 then delivery_id = consts.approval_delivery_func_id() end
+    local delivering = delivery_id ~= ""
+
+    if asks > 0 and activation.live_surfaces(ctx) == 0 and not ever_declared(ctx) and not delivering then
         -- No client ever declared an approval UI for this session: the calls
         -- that ask settle at once with a notice, and the turn ends.
         local requests, build_err = build_records(ctx, op, binding, items, approval_repo.STATE.UNAVAILABLE, now,
@@ -1069,6 +1239,22 @@ function gate.run(ctx: any, op: any, env: any): (any, string?)
     -- in one transaction, then the events are published.
     local requests, build_err = build_records(ctx, op, binding, items, approval_repo.STATE.PENDING, now, deadline)
     if not requests then return nil, build_err end
+    -- A delivered request is the only kind wippy.session.approval:decide may
+    -- decide; the mark is stored with the card and never projected.
+    if delivering then
+        for _, request in ipairs(requests) do
+            if request.state == approval_repo.STATE.PENDING then
+                request.display.delivered = true
+                -- Approve all needs a window of the process that waits.
+                request.display.approve_all_scope = nil
+                local decisions = {}
+                for _, name in ipairs(request.offered.decisions) do
+                    if name ~= "approve_all" then decisions[#decisions + 1] = name end
+                end
+                request.offered = { decisions = decisions }
+            end
+        end
+    end
     local hub = ctx.approval_wake
     local waiter = asks > 0 and hub:arm(binding.batch_id) or nil
     local function disarm()
@@ -1094,9 +1280,24 @@ function gate.run(ctx: any, op: any, env: any): (any, string?)
     run.had_activity = stored.activity ~= nil
     publish_records(ctx, run, stored.records)
     events.publish_activity(ctx.upstream, stored.activity)
+    run.published_activity_revision = stored.activity and stored.activity.revision or nil
+
+    if delivering then
+        local agent_id = type(op.agent) == "table" and op.agent.id or (ctx.config and ctx.config.agent_id)
+        if not deliver(ctx, run, stored.records, delivery_id, agent_id) then
+            disarm()
+            local result, close_err = close_and_settle(ctx, run, "unavailable")
+            settle_deliveries(ctx, run, delivery_id)
+            if result and result.end_reason == "unavailable" then
+                events.publish_notice(ctx.upstream, { code = events.NOTICE.UNAVAILABLE.code,
+                    message = "No one can approve " .. asking_title(run) .. " for this run." })
+            end
+            return result, close_err
+        end
+    end
 
     if waiter then
-        local outcome, wait_err = gate._wait(ctx, run, { waiter = waiter, deadline = deadline })
+        local outcome, wait_err = gate._wait(ctx, run, { waiter = waiter, deadline = deadline, delivered = delivering })
         disarm()
         if not outcome then return nil, wait_err end
         if outcome.close_reason then
@@ -1106,10 +1307,17 @@ function gate.run(ctx: any, op: any, env: any): (any, string?)
             if result and result.end_reason == "grace" then
                 events.publish_notice(ctx.upstream, events.NOTICE.UNAVAILABLE)
             end
+            if delivering then
+                local notice = result and delivered_notice(ctx, run, result.end_reason)
+                settle_deliveries(ctx, run, delivery_id)
+                if notice then events.publish_notice(ctx.upstream, notice) end
+            end
             return result, close_err
         end
     end
-    return release(ctx, op, env, run)
+    local result, release_err = release(ctx, op, env, run)
+    if delivering then settle_deliveries(ctx, run, delivery_id) end
+    return result, release_err
 end
 
 return gate

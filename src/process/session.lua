@@ -28,6 +28,7 @@ type SessionArgs = {
     user_id: string,
     conn_pid: any?,
     parent_pid: any?,
+    relayed: boolean?,
     create: boolean?,
     start_token: string?,
     recovery_notice: string?,
@@ -665,7 +666,8 @@ local function run(args: SessionArgs)
         local config = (live_context and live_context.config) or session_config
         return type(config) == "table" and config.tool_approval ~= nil
     end
-    local session_upstream = upstream.new(args.session_id, args.conn_pid, args.parent_pid)
+    local session_upstream = upstream.new(args.session_id, args.conn_pid, args.parent_pid,
+        args.relayed ~= true and session_data.user_id or nil)
     local hooks = recovery_hooks(args.session_id, session_reader, protected, session_upstream)
 
     local recovered_calls = 0
@@ -1139,6 +1141,11 @@ local function run(args: SessionArgs)
                     finish_check_sent = false
                     cancel_approvals_finish(context)
                 end
+            elseif topic == consts.TOPICS.APPROVAL_CHANGED then
+                -- A decision committed through wippy.session.approval:decide.
+                -- The message carries no authority: the waiting gate rereads
+                -- the committed state.
+                context.approval_wake:notify(wake.KIND.DECISION)
             elseif topic == consts.TOPICS.APPROVAL_SURFACES then
                 if not accept_surfaces(context, msg:from(), msg:payload():data()) then
                     logger:warn("approval surface update refused",

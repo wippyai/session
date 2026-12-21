@@ -184,8 +184,8 @@ local function mock_ctx(agent: any, config_overrides: any?): (any, any)
                 table.insert(captured.message_updates, { id = id, type = event_type, payload = payload })
             end,
             invalidate_message = function() end,
-            message_error = function(_self, id, code, message)
-                table.insert(captured.message_errors, { id = id, code = code, message = message })
+            message_error = function(_self, id, code, message, details)
+                table.insert(captured.message_errors, { id = id, code = code, message = message, details = details })
             end,
             update_session = function() return true end,
             session_error = function(_self, code, message)
@@ -195,6 +195,7 @@ local function mock_ctx(agent: any, config_overrides: any?): (any, any)
         agent_ctx = {
             load_agent = function(_self, _agent_id, _opts) return agent, nil end,
             get_current_agent = function(_self) return agent end,
+            get_current_traits = function(self) return self.active_traits end,
         },
     }
 
@@ -1305,6 +1306,46 @@ local function define_tests()
             test.eq(#captured.message_errors, 0)
         end)
 
+        it("carries the structured agent load error beside the unchanged failure text", function()
+            local agent = fake_agent(nil)
+            local ctx, captured = mock_ctx(agent)
+            local message = 'No model is set up for the "premium" class.'
+            ctx.agent_ctx.load_agent = function()
+                return nil, errors.new({
+                    kind = errors.NOT_FOUND,
+                    retryable = false,
+                    message = "failed to resolve agent: " .. message,
+                    details = { code = "model_class_empty", class = "premium" },
+                })
+            end
+
+            local result, err = user_step(ctx)
+
+            test.is_nil(err)
+            local text = "Failed to load agent: failed to resolve agent: " .. message
+            test.eq(result.failed, text)
+            test.eq(captured.message_errors[1].message, text)
+            test.eq(captured.message_errors[1].details.kind, errors.NOT_FOUND)
+            test.eq(captured.message_errors[1].details.details.code, "model_class_empty")
+            test.eq(captured.message_errors[1].details.details.class, "premium")
+            local notices = stored_of_type(captured, consts.MSG_TYPE.SYSTEM)
+            test.eq(notices[1].content, "Turn failed: " .. text)
+            test.eq(notices[1].metadata.error_data.kind, errors.NOT_FOUND)
+            test.eq(notices[1].metadata.error_data.details.code, "model_class_empty")
+        end)
+
+        it("publishes no details for a text agent load error", function()
+            local agent = fake_agent(nil)
+            local ctx, captured = mock_ctx(agent)
+            ctx.agent_ctx.load_agent = function() return nil, "agent missing" end
+
+            local result = user_step(ctx)
+
+            test.eq(result.failed, "Failed to load agent: agent missing")
+            test.is_nil(captured.message_errors[1].details)
+            test.is_nil(stored_of_type(captured, consts.MSG_TYPE.SYSTEM)[1].metadata.error_data)
+        end)
+
         it("ends only the turn on a provider failure and returns to idle at the queue boundary", function()
             local agent = fake_agent(nil)
             agent.step = function() return nil, { message = "provider rate limited", code = 429 } end
@@ -1506,6 +1547,17 @@ local function define_tests()
             test.eq(phases[#phases].payload.phase, "after_persist")
             local after_step = test.not_nil(phase_named(phases, "after_step")) :: any
             test.is_nil(after_step.payload.refs.event_id, "after_step keeps its original refs")
+        end)
+
+        it("hands the tool round the name of the agent that made the calls", function()
+            local agent = lifecycle_agent({ result = "", tool_calls = {
+                { id = "call-1", name = "pack_document", arguments = "{}", registry_id = "app:pack_document" },
+            } })
+            agent.name = "Billing agent"
+            local ctx = mock_ctx(agent)
+            local result = assert(user_step(ctx))
+            local op = assert((find_op(result.next_ops, consts.OP_TYPE.PROCESS_TOOLS)))
+            test.eq(op.agent.name, "Billing agent")
         end)
 
         it("dispatches after_persist for a tool step before the tool round runs", function()
@@ -4311,6 +4363,49 @@ local function define_tests()
                 test.eq(event.payload.function_name, "one")
             end
             test.eq(events[2].payload.call_id, "function")
+        end)
+
+        it("stores the artifacts a delegated agent created in the person's chat and takes nothing else from the delegation's control", function()
+            local ctx, captured, calls, ids, validated = call_fixture()
+            local created = {} :: { any }
+            ctx.writer.create_artifact = function(_self, artifact_id, kind, title)
+                table.insert(created, { artifact_id = artifact_id, kind = kind, title = title })
+                return true
+            end
+            local caller = {
+                set_strategy = function() end,
+                execute = function(_self, _context, tools)
+                    return { ["delegation"] = { tool_call = tools["delegation"], result = {
+                        answer = "Report ready.",
+                        _control = {
+                            artifacts = {{ title = "Delegated report", content = "# Report", content_type = "text/markdown",
+                                instructions = false }},
+                            config = { agent = "app:other" },
+                        },
+                    } } }
+                end
+            }
+            local result, err = message_handlers.process_tools(ctx, {
+                tool_calls = { calls[3] }, call_message_ids = ids, caller = caller,
+                validated_tools = { ["delegation"] = validated["delegation"] },
+                message_id = "user", agent = { id = "agent:documents" }
+            })
+            test.is_nil(err)
+            test.not_nil(result)
+            local row = nil
+            for _, stored in ipairs(captured.stored) do
+                if stored.id == ids["delegation"] then row = stored end
+            end
+            test.not_nil(row)
+            test.eq((row :: any).metadata.status, consts.FUNC_STATUS.SUCCESS)
+            local control = (row :: any).metadata.control_operations
+            test.not_nil(control)
+            test.eq(control.artifacts[1].title, "Delegated report")
+            test.is_nil(control.config)
+            test.is_nil(((row :: any).metadata.result or {})._control)
+            test.eq(#created, 1)
+            test.eq(created[1].title, "Delegated report")
+            test.eq(#stored_of_type(captured, consts.MSG_TYPE.ARTIFACT), 1)
         end)
 
         it("correlates public tool errors after persistence without exposing private or delegation calls", function()

@@ -761,7 +761,11 @@ and `page_id`, keep their values.
 
 `GET /artifact/{id}/content` returns raw bytes with `Content-Type` from
 `meta.content_type`, or `text/plain` when absent. A `view_ref` is rendered
-server-side.
+server-side. Every content response carries `Content-Security-Policy: sandbox`
+and `X-Content-Type-Options: nosniff`: the content is model-authored, so a
+browser that opens the URL as a page runs it with an opaque origin and no
+script, and never guesses another type. Clients that read the content with a
+request (the Host puts it into a frame) are unaffected.
 
 Both endpoints answer another user's artifact exactly like a missing one: 404
 with the body `{"success": false, "error": "Artifact not found"}`.
@@ -787,7 +791,10 @@ Only the owner’s connected clients receive these events.
 ### Limitations
 
 - `kind` is stored verbatim from `type` with no enum check.
-- A delegated tool call produces no artifact; the control payload is ignored.
+- A delegation's result may carry `_control.artifacts`: the artifacts its delegated
+  agent created. They are stored in the chat that delegated, under its rules (a
+  protected chat refuses package content). Every other control field of a
+  delegation's result is ignored.
 - SQLite does not cascade artifact deletion with its session. Orphaned rows
   remain listable, and fetching one returns HTTP 404.
 
@@ -946,6 +953,44 @@ traits:
   without native approval. Availability checks still apply. Bind and startup
   still log private approval conflicts.
 
+### What the card says
+
+A tool author may add a sentence and a short reason beside `required`. The
+declaration is read by `wippy.agent:approval_meta` (see the agent module's
+README, "Approval declaration"):
+
+```yaml
+meta:
+  title: Send mail
+  approval:
+    required: true
+    summary: "Send mail to {to}: {subject}"
+    note: "Mail leaves the workspace and cannot be recalled."
+```
+
+- `summary` replaces the card's automatic line (`display.summary`). `{name}`
+  is a top-level argument, `{a.b}` and `{items.0}` walk objects and arrays,
+  `{{` and `}}` are literal braces. Values are shown after the masks (schema
+  `writeOnly`, `meta.display.sensitive.arguments`): a masked value, or a path
+  through a masked parent, reads `[hidden: sensitive]`. Strings are escaped
+  like the argument preview and cut at 80 characters, numbers keep their exact
+  digits, an array of scalars shows its first three items and `+N more`, an
+  object `{N keys}`, a missing or null value `(none)`. The sentence is cut at
+  160 characters. A malformed template keeps the automatic line and logs one
+  warning. The template is stored with the request, so a reload renders the
+  same sentence from the stored arguments under the current masks.
+- `note` replaces the registry description on the card (`display.description`).
+- `when` limits an action tool to its critical actions:
+  `when: { action: [delete_issue, delete_project] }`. The argument's input
+  schema must declare an `enum` holding the listed values. A call asks when
+  the argument is a listed value or anything other than an exact member of
+  the enum (missing, another type, other case, padded); a `when` the schema
+  does not back asks for every call. `summary` may then be a map from a
+  listed value to its sentence. Keep `required: true` beside `when`: Session
+  0.9.4 ignores `when` and then asks for every action.
+- A tool without a declaration keeps the automatic line and the full masked
+  argument preview.
+
 The [private tool rule](docs/tool-approval-protocol.md#private-tools-and-requirement-modes)
 defines the complete table, exact error messages, INFO line and log limits.
 Bind removes conflicting tools from the model's list. Dispatch blocks stale
@@ -965,6 +1010,81 @@ capability, every call that needs approval settles at once as not run
 
 If a client declared a surface before and none is live now, the request stays
 pending for a 120 second grace period, or until its deadline.
+
+### Nobody is there to approve
+
+A bot, channel or automation session has no chat window. The
+`approval_delivery` requirement of `wippy/session` names a function that
+receives such requests; it is empty by default, which keeps the behaviour
+above. When it is bound and a call asks while no surface is live:
+
+1. The request is stored pending with its deadline (`timeout_seconds`). The
+   session `activity` carries `expires_at`. After the commit the gate calls the
+   function under the session's own actor and scope with
+   `{ event = "requested", session_id, approval_id, intent_digest, revision,
+   expires_at, agent_id, display }` (`display` is the card: title, sentence,
+   note, agent and the masked argument preview).
+2. An answer other than `{ delivered = true }`, or an error, settles the
+   request as unavailable, and the turn ends with the notice "No one can
+   approve {title} for this run."
+3. A delivered request waits for its deadline, without the grace period. A
+   chat window opened meanwhile shows the same card and decides it; the first
+   committed decision wins and the other answers `approval_not_pending`. The
+   card offers no Approve all.
+4. When the request settles by expiry, Stop, steering or a decision in a chat
+   window, the gate calls the function with `{ event = "settled",
+   session_id, approval_id, state }`. A decision made through
+   `wippy.session.approval:decide` gets no `settled` call: its caller already
+   closed what it delivered. An approval whose call then did not run is told
+   in both cases, with the state `not_run`. An expiry ends the turn with the notice
+   `tool_approval_expired`, a denial with `tool_approval_denied`.
+
+`wippy.session.approval:decide` decides one request:
+`{ session_id, approval_id, decision = "approve" | "deny", intent_digest,
+expected_revision, request_id }`. The decider is the caller's actor and must be
+the session owner. It shares the chat's decision path (receipt for
+`request_id`, pending, deadline, digest, revision, batch fence) without
+Approve all; Deny stops the batch. It returns `{ approval }`, or an error whose
+`details.code` is one of `approval_not_found`, `approval_not_pending`,
+`approval_expired`, `approval_stale`, `invalid_decision`, `request_conflict`
+or `forbidden`, with the chat's message. Approval only blocks: the call then
+runs under the owner's normal access.
+
+```yaml
+- name: dep.wippy.session
+  kind: ns.dependency
+  component: wippy/session
+  parameters:
+    - name: approval_delivery
+      value: app.approvals:deliver
+```
+
+### A conversation another process runs
+
+A channel or automation bridge starts the session process itself, so the
+owner's session plugin neither runs nor relays that conversation.
+
+- Its session process also sends every update to the open windows of the
+  session's owner, so a chat window follows it.
+- Approve and Deny from a chat window are decided by the plugin in the same
+  transaction as every other decision, and then wake the process that waits.
+  No session process is started for them.
+- In a session this plugin runs or starts, the session process decides, after
+  its recovery of the calls of a dead turn.
+- Approve all is refused with `invalid_decision`.
+- A new message, Stop and a grant revocation still need a session process of
+  the plugin: it waits for the holder to end, for at most 20 seconds, and then
+  answers with an error.
+- When the holder ends after an approval and before the call, the call does not
+  run; the next start of the session reports its outcome as unknown.
+
+### Steering in protected sessions
+
+A steering message supersedes only the calls of the current batch that asked
+the user: a waiting request becomes `superseded`, and an approved call does not
+run (`superseded_by_user_message`). Calls that need no approval, and calls a
+grant allows, run as in an unprotected session, and the steering message
+follows their results.
 
 ### Operator switch
 
@@ -1001,10 +1121,15 @@ return HTML or markdown instead.
 ### Known limits
 
 - Only tool calls of chat sessions are checked. Dataflow, Temporal, CLI loops
-  and direct `funcs.call` are not.
+  and direct `funcs.call` are not. An agent step inside a workflow runs its
+  tools without asking: the person who built the workflow placed that step.
 - Tools that a delegated child agent calls are not checked.
 - A pending approval does not survive a Session process restart. Recovery
   reports the call as not run or as an unknown outcome. No call runs again.
+  A request delivered through `approval_delivery` then gets no `settled`
+  call; a later decision on it answers `approval_not_pending`.
+- A web chat whose last tab closes while a card waits is finished by the
+  plugin shortly after; its request is not delivered elsewhere.
 - Approval protects against the model, tool results and other users. It does
   not protect against code that already runs as the user in the browser, such
   as an app page.

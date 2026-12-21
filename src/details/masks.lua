@@ -212,10 +212,15 @@ function masks.schema(schema: any, value: any): (any, boolean)
         elseif node.additionalProperties ~= nil and type(node.additionalProperties) ~= "boolean" then
             valid = false
         end
-        for index, child in ipairs(captured) do
-            local item = type(node.prefixItems) == "table" and node.prefixItems[index] or node.items
-            if type(node.items) == "table" and node.items[1] ~= nil then item = node.items[index] end
-            if item ~= nil then walk(item, child, path .. "/" .. (index - 1), depth + 1) end
+        -- Every array member, also after a hole a lossy decode left for a
+        -- JSON null, so no marked item goes unmasked.
+        for key, child in pairs(captured) do
+            if type(key) == "number" and key % 1 == 0 and key >= 1 then
+                local index = math.floor(key)
+                local item = type(node.prefixItems) == "table" and node.prefixItems[index] or node.items
+                if type(node.items) == "table" and node.items[1] ~= nil then item = node.items[index] end
+                if item ~= nil then walk(item, child, path .. "/" .. (index - 1), depth + 1) end
+            end
         end
     end
     walk(schema, value, "", 0)

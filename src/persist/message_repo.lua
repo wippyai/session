@@ -169,8 +169,7 @@ function message_repo.create_batch(session_id, rows, batch)
             end
         end
         if batch ~= nil then
-            local record, batch_err = approval_repo.create_batch_record(dbtx, session_id, batch,
-                message_repo.has_pending_input)
+            local record, batch_err = approval_repo.create_batch_record(dbtx, session_id, batch)
             if not record then return nil, batch_err end
             batch_record = record
         end

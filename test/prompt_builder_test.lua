@@ -2056,7 +2056,8 @@ local function define_tests()
                         local file = (case.images == 0 or i == case.count) and bad_hash or valid
                         results[i] = json.encode(capture_payload(file, i))
                         if i > 1 then
-                            table.insert(messages, { type = consts.MSG_TYPE.ASSISTANT, data = "Capturing the view." })
+                            table.insert(messages, { message_id = "assistant-" .. i, type = consts.MSG_TYPE.ASSISTANT,
+                                data = "Capturing the view." })
                         end
                         table.insert(messages, capture_message("capture-call-" .. i, results[i]))
                     end

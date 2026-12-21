@@ -5,6 +5,7 @@ local form_recovery = require("form_recovery")
 local events = require("approval_events")
 local approval_projection = require("approval_projection")
 local tool_meta = require("tool_meta")
+local approval_meta = require("approval_meta")
 local private_tools = require("private_tools")
 local logger = require("logger"):named("session.approval.recovery")
 
@@ -84,7 +85,7 @@ local function recover_private(dbtx: any, session_id: string): (number?, any, bo
             local stored, stored_err = approval_repo.read_activation(dbtx, session_id)
             if stored_err then return nil, stored_err end
             local entry = tool_meta.entry(record.registry_id)
-            if not tool_meta.read(entry and entry.meta).tool_asks_user then private_tools.log("recovery", private_tools.REQUIRED,
+            if not approval_meta.read(entry and entry.meta).tool_asks_user then private_tools.log("recovery", private_tools.REQUIRED,
                 { session_id = session_id, config = { agent_id = row and row.metadata and row.metadata.agent_id } },
                 record.registry_id, record.call_id,
                 { require = stored and stored.require, enforcement = consts.tool_approval_enforcement() }) end
@@ -146,6 +147,22 @@ function recovery.close_batch(dbtx: any, session_id: string, batch_id: string, r
             if row_err and not tostring(row_err):find("Message not found", 1, true) then return nil, row_err end
             changed[#changed + 1] = record
         end
+    end
+    return changed, nil
+end
+
+-- Supersedes the requests of the batch `batch_id` that still wait for a
+-- decision (approval_repo.supersede_pending) and rewrites their row
+-- projections in `dbtx`. A pending steering message does this in the
+-- decision command and in the gate's release. Returns the changed records,
+-- which the caller publishes after the commit, or nil and an error.
+function recovery.supersede_pending(dbtx: any, session_id: string, batch_id: string): ({any}?, any)
+    local changed, supersede_err = approval_repo.supersede_pending(dbtx, session_id, batch_id)
+    if not changed then return nil, supersede_err end
+    for _, record in ipairs(changed) do
+        local _, row_err = message_repo.update_metadata(record.tool_message_id,
+            { approval = approval_repo.projection(record) }, session_id, { tx = dbtx })
+        if row_err and not tostring(row_err):find("Message not found", 1, true) then return nil, row_err end
     end
     return changed, nil
 end
@@ -227,10 +244,8 @@ function recovery.reconcile(session_id: string, protected: boolean?, upstream: a
             if not changed_private then return { records = {}, settled_private = 0 }, nil end
             local pending, pending_err = approval_repo.list_pending(dbtx, session_id)
             if not pending then return nil, pending_err end
-            local ids = {}
-            for _, record in ipairs(pending) do ids[#ids + 1] = record.approval_id end
             local activity, activity_err = approval_repo.write_activity(dbtx, session_id,
-                #ids > 0 and { kind = "awaiting_tool_approval", approval_ids = ids } or nil)
+                events.awaiting_activity(pending))
             if activity_err then return nil, activity_err end
             return { records = {}, activity = activity, settled_private = repaired }, nil
         end

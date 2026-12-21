@@ -255,9 +255,9 @@ data and must be shown escaped, never as HTML):
 | Field | Type | Meaning |
 | --- | --- | --- |
 | `title` | string | Tool title from the registry. |
-| `description` | string | Tool description from the registry. |
+| `description` | string | The tool author's note (`meta.approval.note`) when set, else the tool description from the registry. |
 | `agent` | string | Title of the agent that asked. |
-| `summary` | string | One-line argument summary for the compact card (about 80 characters). |
+| `summary` | string | The tool author's sentence (`meta.approval.summary`) with the call's values, at most 160 characters; else the one-line argument summary (about 80 characters). |
 | `arguments` | object | Argument preview: at most 8 KB and depth 6. Cut values state their full size. See "Argument preview" below. |
 | `cut` | array of string | JSON Pointer paths (into `arguments`) of values that were cut or replaced. |
 | `numbers` | array of string | JSON Pointer paths of numbers sent as strings to keep their exact value. |
@@ -305,6 +305,11 @@ client shows it as data, escaped, and never as HTML.
   escaped as above (`"customer_id": "c_1042", "hard": true`); objects show as
   `{<n> keys}` and arrays as `[<n> items]`. A call without arguments shows
   `no arguments`.
+- When the tool declares a sentence, `summary` is that sentence with the
+  call's values put in after the masks (rules in the README, "What the card
+  says"). Values use the escaping above and are never read as template text,
+  so markup or braces in an argument show literally. The live card and every
+  REST read render it from the stored arguments, so they show the same text.
 
 Exact numbers. Integers outside the JSON safe range (above `2^53 - 1` or
 below `-(2^53 - 1)`) are sent as strings with their exact decimal digits,
@@ -384,10 +389,11 @@ The Session checks, in this order: body size, that the sender owns the
 session, the stored receipt for `request_id`, that the request exists, that it
 is still pending, the deadline, the decision fields, the digest and the
 revision, and finally, in the commit, that the batch is still open and that the
-current agent policy still allows a grant of the offered scope. A batch that a
-message sent meanwhile has superseded is closed by that check: the decision
-gets `approval_not_pending` with the request in state `superseded`, and no
-grant is created.
+current agent policy still allows a grant of the offered scope. A steering
+message sent meanwhile supersedes the batch's waiting requests in that check:
+the decision gets `approval_not_pending` with the request in state
+`superseded`, and no grant is created. The batch stays open, and the gate
+releases the calls that asked nobody.
 
 Authority comes only from the connection. The session plugin forwards these
 commands only when they arrive through the user's authenticated relay, and it
@@ -398,6 +404,11 @@ owns the session. Nothing in `data` counts as identity.
 After the commit, the Session publishes a `tool_approval` event for every
 request the decision changed, the session `activity` (section 9), and then
 the `command_response`.
+
+In a conversation that another process runs (a channel or automation bridge),
+the session plugin decides itself: the `command_response` or the error comes
+first, and that process publishes the events after it. `approve_all` answers
+`invalid_decision` there.
 
 Fixtures: `decision_approve.json`, `decision_approve_all.json`,
 `decision_deny_stop.json`, `decision_deny_continue.json`.
@@ -547,7 +558,7 @@ starts, with `status`) and live session `update` events:
 
 ```json
 {
-  "activity": { "kind": "awaiting_tool_approval", "approval_ids": ["0199..."] },
+  "activity": { "kind": "awaiting_tool_approval", "approval_ids": ["0199..."], "expires_at": "2026-10-21T12:30:00Z" },
   "activity_revision": 7,
   "tool_approval": {
     "active": true,
@@ -563,7 +574,9 @@ starts, with `status`) and live session `update` events:
   `activity: null` with a higher `activity_revision`. Apply only a higher
   revision.
 - `activity.kind` is `awaiting_tool_approval`; `activity.approval_ids` lists the
-  pending requests. Each committed decision updates it.
+  pending requests and `activity.expires_at` (RFC 3339, additive) the earliest
+  deadline among them. Each committed decision updates it, also one made
+  outside a chat window (`wippy.session.approval:decide`).
 - `tool_approval` is always present. `tool_approval.active` is `true` once
   the session is protected; an unprotected session has
   `{ "active": false, "revision": 0, "grants": [] }`. `tool_approval.revision`
@@ -633,9 +646,9 @@ approval IDs, digests or grant IDs.
 | `not_run_batch_stopped` | a peer was stopped, or the batch was otherwise closed | ends |
 | `expired` | deadline | ends |
 | `stopped` | Stop | ends |
-| `superseded_by_user_message` | a steering message | continues with the message |
+| `superseded_by_user_message` | a steering message, for a call that asked the user (waiting or approved); calls that needed no approval or ran under a grant still run | continues with the message |
 | `interrupted` | finish, crash, process exit, handoff, deletion | ends |
-| `approval_ui_unavailable` | no live surface after the grace period, or never declared | ends, with a notice |
+| `approval_ui_unavailable` | no live surface after the grace period, or never declared; or, with `approval_delivery` bound, the request could not be delivered | ends, with a notice |
 | `limit` | per-turn cap | ends, with a notice |
 | `changed_before_run` | tool entry, browser binding, context or digest changed before release | continues |
 | `revoked` | the grant that allowed the call was revoked, or the session changed owner, before release | continues |

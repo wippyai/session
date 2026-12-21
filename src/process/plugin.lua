@@ -9,6 +9,7 @@ local consts = require("consts")
 local input_policy = require("input_policy")
 local session_status = require("session_status")
 local approval_recovery = require("approval_recovery")
+local approval_commands = require("approval_commands")
 local interruption_boundary = require("interruption_boundary")
 local funcs = require("funcs")
 local ui_action_broker = require("ui_action_broker")
@@ -1103,7 +1104,9 @@ local function run(args)
             user_metadata = state.user_metadata,
             conn_pid = payload_data.conn_pid,
             request_id = payload_data.request_id,
-            parent_pid = process.pid()
+            parent_pid = process.pid(),
+            -- This plugin relays the session's updates to the owner's windows.
+            relayed = true,
         }
         session_init.recovery_notice = recovery_notice
 
@@ -1183,6 +1186,33 @@ local function run(args)
             send_error(conn_pid, consts.ERROR_CODES.SESSION_NOT_FOUND,
                 "Cannot close session: session ID not found or invalid", request_id)
         end
+    end
+
+    -- Decides a tool approval request of a session that another live process
+    -- runs; a decision needs no session process of this plugin. Returns false
+    -- for a session this plugin runs or starts: its process recovers the calls
+    -- of a dead turn before it takes the command. The decision waits for the
+    -- session row, so it runs beside the plugin's loop.
+    local function decide_held(payload_data: any): boolean
+        local session_id = payload_data.session_id
+        if type(session_id) ~= "string" or session_id == "" then return false end
+        local session_info = state.active_sessions[session_id]
+        if session_info and session_info.open_notified then return false end
+        local holder = process.registry.lookup(consts.REGISTRY.SESSION .. session_id)
+        if not holder or (session_info and tostring(holder) == tostring(session_info.pid)) then return false end
+        local command: any = {}
+        for key, value in pairs(payload_data.data) do command[key] = value end
+        command.request_id = payload_data.request_id
+        command.sender_user_id = state.user_id
+        local conn_pid = payload_data.conn_pid
+        coroutine.spawn(function()
+            local woken = approval_commands.handle_held({ session_id = session_id, user_id = state.user_id,
+                upstream = upstream.new(session_id, conn_pid, conn_pid) }, command)
+            if woken then
+                process.send(holder :: string, consts.TOPICS.APPROVAL_CHANGED, { approval_id = command.approval_id })
+            end
+        end)
+        return true
     end
 
     local function handle_message_or_command(payload_data, topic_type, relay: boolean?)
@@ -1289,6 +1319,10 @@ local function run(args)
         if topic_type == consts.HANDLER_TYPES.COMMAND and type(payload_data.data) == "table"
             and APPROVAL_COMMANDS[payload_data.data.command] and not relay then
             logger:warn("tool approval command refused: not sent by the relay", { user_id = state.user_id })
+            return
+        end
+        if topic_type == consts.HANDLER_TYPES.COMMAND and type(payload_data.data) == "table"
+            and payload_data.data.command == consts.COMMANDS.TOOL_APPROVAL and decide_held(payload_data) then
             return
         end
 

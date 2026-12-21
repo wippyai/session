@@ -106,6 +106,16 @@ local function define_tests()
             for _, table_name in ipairs(TABLES) do test.eq(count(table_name, ctx.session_id), 0, table_name) end
         end)
 
+        it("names an agent the app's resolver supplies by its own name, not by its id", function()
+            local ctx, captured = new_ctx({ live = 1 })
+            local op = round(ctx, { { id = "call-1", registry_id = MARKED, args = { customer_id = "c_1042" } } })
+            op.agent = { id = "user_agent:0199aaaa-0000-7000-8000-000000000001", name = "Billing agent" }
+            local _, err = message_handlers.process_tools(ctx, op)
+            test.is_nil(err)
+            local pending = updates_of(captured, approval_events.TOOL_APPROVAL)[1]
+            test.eq(pending.payload.approval.display.agent, "Billing agent")
+        end)
+
         it("require marked: asks for a marked call and never runs it or its peers", function()
             local ctx, captured = new_ctx({ live = 1 })
             local op, batch = round(ctx, {
@@ -182,6 +192,44 @@ local function define_tests()
             test.eq(#updates_of(captured, consts.UPSTREAM_TYPES.FUNCTION_CALL), 1, "the public call is announced")
             test.eq(#updates_of(captured, approval_events.TOOL_APPROVAL), 0)
             test.eq(count("session_tool_approvals", ctx.session_id), 0)
+        end)
+
+        it("require marked: an action tool asks only for its listed action, with its sentence and note", function()
+            local action_tool = "app.approval:action_tool"
+            local ctx, captured = new_ctx({ live = 1 })
+            local op = round(ctx, {
+                { id = "call-1", registry_id = action_tool, name = "manage_issues", args = { action = "list_issues" } },
+            })
+            local result, err = message_handlers.process_tools(ctx, op)
+            test.is_nil(err)
+            test.eq(launches(op.caller), 1, "an unlisted declared action runs")
+            test.is_true(has_continue(result))
+            test.eq(#updates_of(captured, approval_events.TOOL_APPROVAL), 0)
+
+            local asking_ctx, asking = new_ctx({ live = 1 })
+            local asking_op = round(asking_ctx, {
+                { id = "call-2", registry_id = action_tool, name = "manage_issues",
+                    args = { action = "delete_issue", id = "<b>7</b>" } },
+            })
+            local _, asking_err = message_handlers.process_tools(asking_ctx, asking_op)
+            test.is_nil(asking_err)
+            test.eq(launches(asking_op.caller), 0, "the listed action does not run without approval")
+            local approvals = updates_of(asking, approval_events.TOOL_APPROVAL)
+            test.eq(approvals[1].payload.approval.state, "pending")
+            local display = approvals[1].payload.approval.display
+            test.eq(display.title, "Manage issues")
+            test.eq(display.summary, "Delete issue <b>7</b>")
+            test.eq(display.description, "Deleting an issue cannot be undone.")
+            test.is_nil(display.summary_template)
+
+            local padded_ctx, padded = new_ctx({ live = 1 })
+            local padded_op = round(padded_ctx, {
+                { id = "call-3", registry_id = action_tool, name = "manage_issues", args = { action = "list_issues " } },
+            })
+            assert(message_handlers.process_tools(padded_ctx, padded_op))
+            test.eq(launches(padded_op.caller), 0, "a value that is not exactly a declared action asks")
+            local padded_display = updates_of(padded, approval_events.TOOL_APPROVAL)[1].payload.approval.display
+            test.contains(padded_display.summary, "list_issues", "no sentence for an unlisted value: the automatic line")
         end)
 
         it("require all asks only public and delegation calls and never publishes private peers", function()
@@ -423,7 +471,7 @@ local function define_tests()
             test.eq(#captured.notices, 0)
         end)
 
-        it("runs nothing and asks nothing when the batch was stored closed by a pending steering message", function()
+        it("supersedes only the call that asks when a steering message is pending, and runs the rest", function()
             local ctx = new_ctx({ live = 1 })
             assert(ctx.writer:add_message(consts.MSG_TYPE.USER, "Use c_10 instead",
                 { input = { state = "pending" } }))
@@ -431,13 +479,32 @@ local function define_tests()
                 { id = "call-1", registry_id = MARKED, args = { n = 1 } },
                 { id = "call-2", registry_id = PLAIN, args = {} },
             })
-            test.eq(batch.state, "closed")
+            test.eq(batch.state, "open", "a steering message closes no batch")
             local result, err = message_handlers.process_tools(ctx, op)
             test.is_nil(err)
-            test.eq(launches(op.caller), 0)
-            test.eq(count("session_tool_approvals", ctx.session_id), 0)
+            test.is_nil(op.caller.launches["call-1"], "the call that asks is superseded")
+            test.is_true(op.caller.launches["call-2"], "the call that needs no approval runs")
             test.eq(row(op.call_message_ids["call-1"]).metadata.result.reason, "superseded_by_user_message")
+            local records = records_by_call(ctx.session_id, batch.batch_id)
+            test.eq(records["call-1"].state, "superseded")
+            test.eq(records["call-1"].disposition, "not_run")
+            test.eq(assert(approval_repo.get_batch(nil, batch.batch_id)).state, "released")
             test.is_true(has_continue(result), "steering continues the turn")
+        end)
+
+        it("releases a batch with no call that asks exactly like an unprotected round when a steering message is pending", function()
+            local ctx = new_ctx({ live = 1 })
+            assert(ctx.writer:add_message(consts.MSG_TYPE.USER, "Use c_10 instead",
+                { input = { state = "pending" } }))
+            local op, batch = round(ctx, {
+                { id = "call-1", registry_id = PLAIN, args = { n = 1 } },
+                { id = "call-2", registry_id = PLAIN, args = {} },
+            })
+            local _, err = message_handlers.process_tools(ctx, op)
+            test.is_nil(err)
+            test.eq(launches(op.caller), 2, "every call runs")
+            test.eq(count("session_tool_approvals", ctx.session_id), 0)
+            test.eq(assert(approval_repo.get_batch(nil, batch.batch_id)).state, "released")
         end)
 
         it("keeps the caller's error text for invalid calls and undecodable arguments, with no request", function()
@@ -539,10 +606,10 @@ local function define_tests()
             -- calls, switch back: the old grant must not match again.
             local ctx = new_ctx({ live = 1, declared = "2026-11-19T10:00:00Z" })
             local grant = create_tool_grant(ctx, GRANTED)
-            ctx.agent_ctx = { active_traits = { "other:trait" } }
+            ctx.agent_ctx = { get_current_traits = function() return { "other:trait" } end }
             assert(activation.apply(ctx, { id = fx.AGENT, agent_options = {} }))
             test.is_false(ctx.tool_approval_policy.agent_opted_in)
-            ctx.agent_ctx = { active_traits = { activation.TRAIT_ID } }
+            ctx.agent_ctx = { get_current_traits = function() return { activation.TRAIT_ID } end }
             assert(activation.apply(ctx, { id = fx.AGENT, agent_options = { tool_approval = { schema = 1 } } }))
             test.is_true(ctx.tool_approval_policy.agent_opted_in)
             local stored = assert(approval_repo.get_grant(nil, grant.grant_id))
@@ -559,11 +626,11 @@ local function define_tests()
             local grant = create_tool_grant(ctx, GRANTED)
             local saved_get = tool_meta._registry_get
             tool_meta._registry_get = function() error("registry unavailable") end
-            ctx.agent_ctx = { active_traits = { "other:trait" } }
+            ctx.agent_ctx = { get_current_traits = function() return { "other:trait" } end }
             local switched, switch_err = pcall(activation.apply, ctx, { id = fx.AGENT, agent_options = {} })
             tool_meta._registry_get = saved_get
             if not switched then error(switch_err) end
-            ctx.agent_ctx = { active_traits = { activation.TRAIT_ID } }
+            ctx.agent_ctx = { get_current_traits = function() return { activation.TRAIT_ID } end }
             assert(activation.apply(ctx, { id = fx.AGENT, agent_options = { tool_approval = { schema = 1 } } }))
             local stored = assert(approval_repo.get_grant(nil, grant.grant_id))
             test.eq(stored.status, "suspended")
@@ -581,7 +648,7 @@ local function define_tests()
                 local saved_get = tool_meta._registry_get
                 tool_meta._registry_get = failing_get
                 -- A switch to an opted-in agent whose Approve-all mode is narrower.
-                ctx.agent_ctx = { active_traits = { { id = activation.TRAIT_ID, context = { approve_all = "off" } } } }
+                ctx.agent_ctx = { get_current_traits = function() return { { id = activation.TRAIT_ID, context = { approve_all = "off" } } } end }
                 local applied, result, err, kind = pcall(activation.apply, ctx,
                     { id = fx.AGENT, agent_options = { tool_approval = { schema = 1 } } })
                 tool_meta._registry_get = saved_get
@@ -598,7 +665,10 @@ local function define_tests()
         it("stores the grant suspensions of the evaluation when the batch was already closed", function()
             local ctx = new_ctx({ live = 1, policy = { approve_all = "off" } })
             local grant = create_tool_grant(ctx, MARKED)
-            assert(ctx.writer:add_message(consts.MSG_TYPE.USER, "Use c_10 instead", { input = { state = "pending" } }))
+            local turn_id = assert(approval_gate.turn_id(ctx))
+            assert(approval_repo.transact(ctx.session_id, function(dbtx)
+                return approval_repo.write_turn_fence(dbtx, ctx.session_id, turn_id, "stop")
+            end))
             local op, batch = round(ctx, { { id = "call-1", registry_id = MARKED, args = { invoice = 7 } } })
             test.eq(batch.state, "closed")
             assert(message_handlers.process_tools(ctx, op))
@@ -645,7 +715,7 @@ local function define_tests()
                         created_by = ctx.user_id,
                     })
                 end))
-                ctx.agent_ctx = { active_traits = { { id = activation.TRAIT_ID, context = { approve_all = mode } } } }
+                ctx.agent_ctx = { get_current_traits = function() return { { id = activation.TRAIT_ID, context = { approve_all = mode } } } end }
                 -- The real registry (not found), then a registry that returns nothing.
                 local saved_get = tool_meta._registry_get
                 local ok, failure = pcall(function()
@@ -668,7 +738,7 @@ local function define_tests()
             local ctx = new_ctx({ live = 1, declared = "2026-11-19T10:00:00Z", policy = { approve_all = "tool" } })
             local grant = create_tool_grant(ctx, MARKED)
             local function switch(mode: string)
-                ctx.agent_ctx = { active_traits = { { id = activation.TRAIT_ID, context = { approve_all = mode } } } }
+                ctx.agent_ctx = { get_current_traits = function() return { { id = activation.TRAIT_ID, context = { approve_all = mode } } } end }
                 assert(activation.apply(ctx, { id = fx.AGENT, agent_options = { tool_approval = { schema = 1 } } }))
             end
             -- The tool leaves the registry while the mode narrows to "off".

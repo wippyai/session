@@ -412,12 +412,11 @@ local function run_checkpoint_stop_scenario(followup)
         assert(process.send(pid, consts.TOPICS.MESSAGE, {
             request_id = "checkpoint-stop-task", data = { text = original },
         }))
-        local held = receive_until(function(topic) return topic == "fixture:checkpoint_ready" end,
-            "first post-checkpoint generation")
+        receive_until(function(topic) return topic == "fixture:checkpoint_ready" end, "first post-checkpoint generation")
         test.eq(storage:get("checkpoints"), 1)
         assert(process.send(pid, consts.TOPICS.STOP, { request_id = "checkpoint-stop" }))
+        -- Stop ends the model call that is held; nothing else releases it.
         receive_until(function(_, data) return data.request_id == "checkpoint-stop" end, "committed Stop")
-        assert(process.send(held.pid, "fixture:checkpoint_release", true))
         receive_until(function(topic, data)
             return topic == "session:" .. session_id and data.status == consts.STATUS.IDLE
         end, "stopped checkpoint turn")

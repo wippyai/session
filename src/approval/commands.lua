@@ -50,7 +50,7 @@ commands.CODE = {
 }
 local CODE = commands.CODE
 
-local MESSAGE = {
+commands.MESSAGE = {
     [CODE.NOT_FOUND] = "No such approval request in this session.",
     [CODE.NOT_PENDING] = "This approval was already decided.",
     [CODE.STALE] = "The approval request changed. Review it again.",
@@ -61,6 +61,8 @@ local MESSAGE = {
     [CODE.FORBIDDEN] = "Only the session owner can send this command.",
     [consts.ERROR_CODES.STORAGE_ERROR] = "The command could not be stored. Try again.",
 }
+
+local MESSAGE = commands.MESSAGE
 
 local DECISION = consts.COMMANDS.TOOL_APPROVAL
 local REVOKE = consts.COMMANDS.TOOL_APPROVAL_GRANT_REVOKE
@@ -77,7 +79,7 @@ local FIELDS = {
 local STATE = approval_repo.STATE
 local SCOPE = policy.SCOPE
 
-local function body_of(payload: any): any
+function commands.body_of(payload: any): any
     local body = {}
     for _, key in ipairs(FIELDS[payload.command]) do body[key] = payload[key] end
     return body
@@ -125,7 +127,7 @@ end
 
 -- Receipts retain their original public values, but visibility is checked
 -- against stored identities on every retry, including receipts from 0.7.x.
-local function replay_reply(dbtx: any, ctx: any, stored: any): (any, any)
+function commands.replay_reply(dbtx: any, session_id: string, stored: any): (any, any)
     local grants, approvals = {}, {}
     local function read_approval(id)
         if approvals[id] then return approvals[id] end
@@ -135,13 +137,13 @@ local function replay_reply(dbtx: any, ctx: any, stored: any): (any, any)
         return record
     end
     local function private_record(record)
-        return record.session_id ~= ctx.session_id or tool_meta.private(record.row_type, record.registry_id, record)
+        return record.session_id ~= session_id or tool_meta.private(record.row_type, record.registry_id, record)
     end
     local function public_grant(id)
         if grants[id] ~= nil then return grants[id] end
         local grant, err = approval_repo.get_grant(dbtx, id)
         if not grant then return nil, err or "Receipt grant not found" end
-        local public = grant.session_id == ctx.session_id and grant_reply(grant) ~= nil
+        local public = grant.session_id == session_id and grant_reply(grant) ~= nil
         if grant.source_approval_id then
             local source, source_err = read_approval(grant.source_approval_id)
             if not source then return nil, source_err end
@@ -188,10 +190,9 @@ end
 -- The grant an Approve all of scope tool or session creates. A tool grant
 -- takes the request's grant identity; a session grant's manifest is the tool
 -- list the card disclosed (display.approve_all_scope.tools).
-local function new_grant(ctx: any, record: any, scope: string, sender: string): (any, string?)
+local function new_grant(owner: any, record: any, scope: string, sender: string): (any, string?)
     local grant_id, id_err = uuid.v7()
     if not grant_id then return nil, "Failed to generate a grant ID: " .. tostring(id_err) end
-    local owner = approval_gate.grant_scope(ctx)
     local grant: any = {
         grant_id = grant_id, session_id = owner.session_id, owner_id = owner.owner_id, epoch = owner.epoch,
         scope = scope, source_approval_id = record.approval_id, created_by = sender,
@@ -212,48 +213,76 @@ local function new_grant(ctx: any, record: any, scope: string, sender: string): 
     return grant, nil
 end
 
--- A decision, in the caller's transaction. Returns { error, approval } for a
--- refusal, { response, records, activity } after the writes, or nil and an
--- error (and the committed record of a conflict).
-local function decide(dbtx: any, ctx: any, data: any, sender: string): (any, any, any)
+-- A decision on a request of `session_id` by `sender`, in the caller's
+-- transaction (session row locked). One path for the chat's decision command
+-- and for wippy.session.approval:decide. `opts`:
+--   allow_approve_all   whether Approve all may be chosen (only the chat's command)
+--   by_deliverer        the deliverer decides and closes what it delivered;
+--                       the gate then does not tell it
+--   require_delivered   only a request the gate handed to approval_delivery
+--   policy              the session's current effective policy (for an Approve all grant)
+--   grant_scope         { session_id, owner_id, epoch } of a grant (for an Approve all grant)
+-- Returns { error, approval } for a refusal, { response, records, activity }
+-- after the writes, or nil and an error (and the committed record of a
+-- conflict).
+function commands.decide_tx(dbtx: any, session_id: string, data: any, sender: string, opts: any): (any, any, any)
+    opts = opts or {}
     if type(data.approval_id) ~= "string" or data.approval_id == "" then return { error = CODE.NOT_FOUND } end
     local record, read_err = approval_repo.get(dbtx, data.approval_id)
     if not record then
         if errors.is(read_err, errors.NOT_FOUND) then return { error = CODE.NOT_FOUND } end
         return nil, read_err
     end
-    if record.session_id ~= ctx.session_id then return { error = CODE.NOT_FOUND } end
+    if record.session_id ~= session_id then return { error = CODE.NOT_FOUND } end
     if record.state ~= STATE.PENDING then return { error = CODE.NOT_PENDING, approval = record } end
     if type(record.expires_at) ~= "string"
         or approval_repo.timestamp(activation.now()) >= record.expires_at then
         return { error = CODE.EXPIRED, approval = record }
     end
     if not valid_fields(data, record) then return { error = CODE.INVALID } end
+    if data.decision == "approve_all" and opts.allow_approve_all ~= true then return { error = CODE.INVALID } end
+    if opts.require_delivered and not (type(record.display) == "table" and record.display.delivered == true) then
+        return { error = CODE.FORBIDDEN }
+    end
     if data.intent_digest ~= record.intent_digest or data.expected_revision ~= record.revision then
         return { error = CODE.STALE }
     end
 
     -- The batch fence. A Stop, finish or stop denial closed the batch in its
-    -- own transaction; a stored steering message closes it here, so the
-    -- decision (and any grant) is refused with the committed state.
+    -- own transaction; a turn fence closes it here. A stored steering message
+    -- supersedes the batch's waiting requests here. Either way the decision
+    -- (and any grant) is refused with the committed state, and the waiting
+    -- gate settles the batch.
     local batch, batch_err = approval_repo.get_batch(dbtx, record.batch_id)
     if not batch then return nil, batch_err end
     if batch.state ~= approval_repo.BATCH_STATE.OPEN then return { error = CODE.NOT_PENDING, approval = record } end
-    local fence, fence_err = approval_repo.close_reason(dbtx, ctx.session_id, batch.turn_id,
-        message_repo.has_pending_input, nil)
+    local fence, fence_err = approval_repo.close_reason(dbtx, session_id, batch.turn_id, nil)
     if fence_err then return nil, fence_err end
+    local ended = nil
     if fence then
-        local closed, close_err = approval_recovery.close_batch(dbtx, ctx.session_id, batch.batch_id, fence)
+        local closed, close_err = approval_recovery.close_batch(dbtx, session_id, batch.batch_id, fence)
         if not closed then return nil, close_err end
+        ended = closed
+    else
+        local steering, steering_err = message_repo.has_pending_input(dbtx, session_id)
+        if steering == nil then return nil, steering_err end
+        if steering then
+            local superseded, supersede_err = approval_recovery.supersede_pending(dbtx, session_id,
+                batch.batch_id)
+            if not superseded then return nil, supersede_err end
+            ended = superseded
+        end
+    end
+    if ended then
         local current, current_err = approval_repo.get(dbtx, record.approval_id)
         if not current then return nil, current_err end
-        return { error = CODE.NOT_PENDING, approval = current, closed = true, closed_records = closed }
+        return { error = CODE.NOT_PENDING, approval = current, closed = true, closed_records = ended }
     end
 
     -- The current policy must still allow a grant of the offered scope.
     local scope = data.decision == "approve_all" and record.offered.approve_all.scope or nil
     if scope == SCOPE.TOOL or scope == SCOPE.SESSION then
-        local effective = ctx.tool_approval_policy
+        local effective = opts.policy
         local entry, entry_err = tool_meta.entry(record.registry_id)
         if entry_err then return nil, entry_err end
         if type(effective) ~= "table" or effective.enforcement ~= "enforce"
@@ -266,7 +295,7 @@ local function decide(dbtx: any, ctx: any, data: any, sender: string): (any, any
     local changed, grant, closed_records = {}, nil, {}
     if data.decision == "approve_all" then
         if scope == SCOPE.TOOL or scope == SCOPE.SESSION then
-            local built, build_err = new_grant(ctx, record, scope, sender)
+            local built, build_err = new_grant(opts.grant_scope, record, scope, sender)
             if not built then return nil, build_err end
             local created, create_err = approval_repo.create_grant(dbtx, built)
             if not created then return nil, create_err end
@@ -281,8 +310,8 @@ local function decide(dbtx: any, ctx: any, data: any, sender: string): (any, any
                 if not found and not errors.is(found_err, errors.NOT_FOUND) then return nil, found_err end
                 covered = found
             end
-            if covered and covered.session_id == ctx.session_id and covered.state == STATE.PENDING then
-                local decided, decide_err, current = approval_repo.decide(dbtx, ctx.session_id, covered.approval_id,
+            if covered and covered.session_id == session_id and covered.state == STATE.PENDING then
+                local decided, decide_err, current = approval_repo.decide(dbtx, session_id, covered.approval_id,
                     covered.revision, { state = STATE.APPROVED, decided_via = "approve_all",
                         grant_id = grant and grant.grant_id or nil, decided_at = now, decided_by = sender })
                 if not decided then return nil, decide_err, current end
@@ -291,12 +320,13 @@ local function decide(dbtx: any, ctx: any, data: any, sender: string): (any, any
         end
     else
         local denial = data.decision == "deny"
-        local decided, decide_err, current = approval_repo.decide(dbtx, ctx.session_id, record.approval_id,
+        local decided, decide_err, current = approval_repo.decide(dbtx, session_id, record.approval_id,
             record.revision, {
                 state = denial and STATE.DENIED or STATE.APPROVED, decided_via = "user",
                 ["then"] = denial and data["then"] or nil,
                 reason = denial and data["then"] == "continue" and data.reason or nil,
                 decided_at = now, decided_by = sender,
+                deliverer_closed = opts.by_deliverer == true,
             })
         if not decided then return nil, decide_err, current end
         changed[1] = decided.approval_id
@@ -304,7 +334,7 @@ local function decide(dbtx: any, ctx: any, data: any, sender: string): (any, any
         -- it runs. The other requests it closed get their row projection in
         -- this commit and their event from this command.
         if denial and data["then"] == "stop" then
-            local closed, close_err = approval_recovery.close_batch(dbtx, ctx.session_id, batch.batch_id,
+            local closed, close_err = approval_recovery.close_batch(dbtx, session_id, batch.batch_id,
                 "stop_denial")
             if not closed then return nil, close_err end
             for _, other in ipairs(closed) do
@@ -319,20 +349,16 @@ local function decide(dbtx: any, ctx: any, data: any, sender: string): (any, any
         local latest, latest_err = approval_repo.get(dbtx, approval_id)
         if not latest then return nil, latest_err end
         local _, row_err = message_repo.update_metadata(latest.tool_message_id,
-            { approval = approval_repo.projection(latest) }, ctx.session_id, { tx = dbtx })
+            { approval = approval_repo.projection(latest) }, session_id, { tx = dbtx })
         if row_err then return nil, row_err end
         records[#records + 1] = latest
         reply_records[#reply_records + 1] = events.command_record(latest)
         if approval_id == record.approval_id then latest_clicked = latest end
     end
-    local batch_records, list_err = approval_repo.list_by_batch(dbtx, ctx.session_id, batch.batch_id)
+    local batch_records, list_err = approval_repo.list_by_batch(dbtx, session_id, batch.batch_id)
     if not batch_records then return nil, list_err end
-    local pending_ids = {}
-    for _, other in ipairs(batch_records) do
-        if other.state == STATE.PENDING then pending_ids[#pending_ids + 1] = other.approval_id end
-    end
-    local activity, activity_err = approval_repo.write_activity(dbtx, ctx.session_id,
-        #pending_ids > 0 and { kind = "awaiting_tool_approval", approval_ids = pending_ids } or nil)
+    local activity, activity_err = approval_repo.write_activity(dbtx, session_id,
+        events.awaiting_activity(batch_records))
     if not activity then return nil, activity_err end
     return {
         response = {
@@ -380,6 +406,101 @@ local function refuse(ctx: any, request_id: any, code: string, outcome: any?)
     ctx.upstream:command_error(request_id, code, MESSAGE[code] or code, extra)
 end
 
+-- One command in one transaction: the stored owner, the receipt for
+-- request_id, then `apply`, whose response is stored as the receipt. Every
+-- decision runs through it: a chat window's (handle, handle_held) and the
+-- deliverer's (wippy.session.approval:decide). `replay` answers a repeated
+-- command from its stored receipt.
+function commands.transact(session_id: string, sender: string, request_id: string, body_hash: string,
+                           apply: any, replay: any?): (any, any, any)
+    return approval_repo.transact(session_id, function(dbtx)
+        local owner, owner_err = approval_repo.session_owner(dbtx, session_id)
+        if owner_err then return nil, owner_err end
+        if owner ~= sender then return { error = CODE.FORBIDDEN } end
+        local stored, receipt_err = approval_repo.lookup_receipt(dbtx, sender, session_id, request_id, body_hash)
+        if receipt_err then
+            if errors.is(receipt_err, errors.CONFLICT) then return { error = CODE.REQUEST_CONFLICT } end
+            return nil, receipt_err
+        end
+        if stored then
+            if replay then return replay(dbtx, stored) end
+            local reply, replay_err = commands.replay_reply(dbtx, session_id, stored)
+            if not reply then return nil, replay_err end
+            return { replay = reply }
+        end
+        local result, apply_err, apply_current = apply(dbtx)
+        if not result then return nil, apply_err, apply_current end
+        if result.response then
+            local _, store_err = approval_repo.store_receipt(dbtx, { owner_id = sender, session_id = session_id,
+                request_id = request_id, body_hash = body_hash, response = result.response })
+            if store_err then return nil, store_err end
+        end
+        return result
+    end)
+end
+
+-- Whether the client fields fit; refused otherwise.
+local function body_fits(ctx: any, payload: any): boolean
+    local encoded = json.encode(commands.body_of(payload))
+    if type(encoded) == "string" and #encoded <= commands.MAX_BODY_BYTES then return true end
+    refuse(ctx, payload.request_id, CODE.INVALID)
+    return false
+end
+
+-- The digest of the client fields, or nil after the refusal was sent.
+local function accepted_body(ctx: any, payload: any): string?
+    local request_id = payload.request_id
+    if type(request_id) ~= "string" or request_id == "" or #request_id > approval_repo.MAX_REQUEST_ID then
+        refuse(ctx, request_id, CODE.INVALID)
+        return nil
+    end
+    local body_hash = fingerprint.digest(commands.body_of(payload))
+    if not body_hash then refuse(ctx, request_id, CODE.INVALID) end
+    return body_hash
+end
+
+-- Refuses a command whose transaction did not commit.
+local function refuse_uncommitted(ctx: any, request_id: any, err: any, current: any)
+    local code = approval_repo.conflict_code(err)
+    if errors.is(err, errors.NOT_FOUND) and code == "session" then
+        refuse(ctx, request_id, CODE.FORBIDDEN)
+    elseif errors.is(err, errors.CONFLICT) and code == approval_repo.CONFLICT.NOT_PENDING then
+        refuse(ctx, request_id, CODE.NOT_PENDING, { approval = current })
+    elseif errors.is(err, errors.CONFLICT) then
+        refuse(ctx, request_id, CODE.STALE)
+    else
+        limited_log.emit(logger, "warn", "tool approval command failed", "command", "command_not_stored",
+            ctx, nil, nil, nil, nil, "storage")
+        refuse(ctx, request_id, consts.ERROR_CODES.STORAGE_ERROR)
+    end
+end
+
+-- Decides a request of a session that another live process runs (a channel or
+-- automation bridge), for the owner's chat window. The caller is the session
+-- plugin: `payload.sender_user_id` is the user of its authenticated relay and
+-- `ctx.upstream` answers the window. Returns true when the process that runs
+-- the session is to be woken; its gate rereads the committed state and
+-- publishes it. Approve all and grants need the policy of that process and
+-- are refused.
+function commands.handle_held(ctx: any, payload: any): boolean
+    local sender, request_id = payload.sender_user_id, payload.request_id
+    local body_hash = body_fits(ctx, payload) and accepted_body(ctx, payload) or nil
+    if not body_hash then return false end
+    local outcome, err, current = commands.transact(ctx.session_id, sender, request_id, body_hash, function(dbtx)
+        return commands.decide_tx(dbtx, ctx.session_id, payload, sender, {})
+    end)
+    if not outcome then
+        refuse_uncommitted(ctx, request_id, err, current)
+        return false
+    end
+    if outcome.error then
+        refuse(ctx, request_id, outcome.error, outcome)
+        return outcome.closed == true
+    end
+    ctx.upstream:command_success(request_id, outcome.replay or outcome.response)
+    return true
+end
+
 -- Handles a tool approval command that reached the session inbox from
 -- `from`. Returns false when `payload` is not one, so the caller routes it as
 -- before; true when it was handled (answered, or refused).
@@ -388,11 +509,7 @@ function commands.handle(ctx: any, from: any, payload: any): boolean
     local request_id = payload.request_id
 
     -- 1. Body size, of the client fields only.
-    local encoded = json.encode(body_of(payload))
-    if type(encoded) ~= "string" or #encoded > commands.MAX_BODY_BYTES then
-        refuse(ctx, request_id, CODE.INVALID)
-        return true
-    end
+    if not body_fits(ctx, payload) then return true end
     -- 2. The sender: only the parent plugin, which stamps the user of its
     -- authenticated relay as sender_user_id, and only the session owner.
     -- Nothing in the client payload counts as identity.
@@ -404,41 +521,17 @@ function commands.handle(ctx: any, from: any, payload: any): boolean
         refuse(ctx, request_id, CODE.FORBIDDEN)
         return true
     end
-    if type(request_id) ~= "string" or request_id == "" or #request_id > approval_repo.MAX_REQUEST_ID then
-        refuse(ctx, request_id, CODE.INVALID)
-        return true
-    end
-    local body_hash = fingerprint.digest(body_of(payload))
-    if not body_hash then
-        refuse(ctx, request_id, CODE.INVALID)
-        return true
-    end
+    local body_hash = accepted_body(ctx, payload)
+    if not body_hash then return true end
 
+    local function decide(dbtx: any, _ctx: any, data: any, decider: string): (any, any, any)
+        return commands.decide_tx(dbtx, ctx.session_id, data, decider, { allow_approve_all = true,
+            policy = ctx.tool_approval_policy, grant_scope = approval_gate.grant_scope(ctx) })
+    end
     local apply = payload.command == DECISION and decide or revoke
-    local completed, outcome, err, current = pcall(approval_repo.transact, ctx.session_id, function(dbtx)
-        local owner, owner_err = approval_repo.session_owner(dbtx, ctx.session_id)
-        if owner_err then return nil, owner_err end
-        if owner ~= sender then return { error = CODE.FORBIDDEN } end
-        -- 3. The receipt, scoped to the owner and the session.
-        local stored, receipt_err = approval_repo.lookup_receipt(dbtx, sender, ctx.session_id, request_id, body_hash)
-        if receipt_err then
-            if errors.is(receipt_err, errors.CONFLICT) then return { error = CODE.REQUEST_CONFLICT } end
-            return nil, receipt_err
-        end
-        if stored then
-            local reply, replay_err = replay_reply(dbtx, ctx, stored)
-            if not reply then return nil, replay_err end
-            return { replay = reply }
-        end
-        local result, apply_err, apply_current = apply(dbtx, ctx, payload, sender)
-        if not result then return nil, apply_err, apply_current end
-        if result.response then
-            local _, store_err = approval_repo.store_receipt(dbtx, { owner_id = sender, session_id = ctx.session_id,
-                request_id = request_id, body_hash = body_hash, response = result.response })
-            if store_err then return nil, store_err end
-        end
-        return result
-    end)
+    -- 3. The owner, the receipt and the command itself.
+    local completed, outcome, err, current = pcall(commands.transact, ctx.session_id, sender, request_id, body_hash,
+        function(dbtx) return apply(dbtx, ctx, payload, sender) end)
     if not completed then
         limited_log.emit(logger, "warn", "tool approval command failed", "command", "command_not_stored",
             ctx, nil, nil, nil, nil, "storage")
@@ -446,18 +539,7 @@ function commands.handle(ctx: any, from: any, payload: any): boolean
     end
 
     if not outcome then
-        local code = approval_repo.conflict_code(err)
-        if errors.is(err, errors.NOT_FOUND) and code == "session" then
-            refuse(ctx, request_id, CODE.FORBIDDEN)
-        elseif errors.is(err, errors.CONFLICT) and code == approval_repo.CONFLICT.NOT_PENDING then
-            refuse(ctx, request_id, CODE.NOT_PENDING, { approval = current })
-        elseif errors.is(err, errors.CONFLICT) then
-            refuse(ctx, request_id, CODE.STALE)
-        else
-            limited_log.emit(logger, "warn", "tool approval command failed", "command", "command_not_stored",
-                ctx, nil, nil, nil, nil, "storage")
-            refuse(ctx, request_id, consts.ERROR_CODES.STORAGE_ERROR)
-        end
+        refuse_uncommitted(ctx, request_id, err, current)
         return true
     end
     if outcome.replay then

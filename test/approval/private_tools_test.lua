@@ -243,7 +243,7 @@ local function define_tests()
             local settings = assert(trait_config.normalize({ require = "all_strict" }))
             local ctx = { session_id = "bind-session", config = { agent_id = "bind-agent",
                 tool_approval = activation.merge(nil, settings) },
-                agent_ctx = { active_traits = { { id = activation.TRAIT_ID, context = { require = "marked" } } } } }
+                agent_ctx = { get_current_traits = function() return { { id = activation.TRAIT_ID, context = { require = "marked" } } } end } }
             local agent = { agent_options = { tool_approval = {} }, tools = {
                 private = { registry_id = "private", meta = { private = true } },
                 public = { registry_id = "public" },
@@ -266,7 +266,7 @@ local function define_tests()
             end
             agent.tools.added = { registry_id = "added", meta = { private = true, approval = "required" } }
             test.is_nil(activation.bind(ctx, agent).tools.added)
-            ctx.agent_ctx.active_traits = { { id = activation.TRAIT_ID, context = { require = "all" } } }
+            ctx.agent_ctx.get_current_traits = function() return { { id = activation.TRAIT_ID, context = { require = "all" } } } end
             test.is_nil(activation.bind(ctx, agent).tools.private, "stored strict beats overlay all")
             ctx.config.tool_approval = nil
             local allowed = activation.bind(ctx, agent)
@@ -277,7 +277,7 @@ local function define_tests()
             activation._enforcement = function() return "off" end
             test.eq(activation.bind(ctx, agent), agent)
             test.not_nil(activation.bind(ctx, agent).tools.added)
-            ctx.agent_ctx.active_traits, agent.agent_options = {}, {}
+            ctx.agent_ctx.get_current_traits, agent.agent_options = function() return {} end, {}
             activation._enforcement = function() return "enforce" end
             test.eq(activation.bind(ctx, agent), agent)
             test.not_nil(activation.bind(ctx, agent).tools.added, "no trait also runs contradictory tools")
@@ -323,7 +323,7 @@ local function define_tests()
                 activation._enforcement = function() return mode == "off" and "off" or "enforce" end
                 local ctx, captured = fx.new_ctx({ protected = mode ~= "no_trait",
                     policy = { require = "marked", enforcement = mode == "off" and "off" or "enforce" } })
-                ctx.agent_ctx = { active_traits = mode == "off" and { activation.TRAIT_ID } or {} }
+                ctx.agent_ctx = { get_current_traits = function() return mode == "off" and { activation.TRAIT_ID } or {} end }
                 local agent = { agent_options = mode == "off" and { tool_approval = {} } or {}, tools = {
                     private = { registry_id = fx.PRIVATE, meta = { private = true, approval = "required" } },
                 } }
@@ -357,7 +357,7 @@ local function define_tests()
             for index = 1, 3 do
                 local ctx = { session_id = "all-session-" .. index, config = { agent_id = "all-agent-" .. index },
                     arguments = { secret = "SECRET arguments" },
-                    agent_ctx = { active_traits = { { id = activation.TRAIT_ID, context = { require = "all" } } } } }
+                    agent_ctx = { get_current_traits = function() return { { id = activation.TRAIT_ID, context = { require = "all" } } } end } }
                 test.eq(activation.bind(ctx, agent), agent)
                 test.eq(#logs, index, "exactly one combined line per agent use")
                 local line = logs[index]
@@ -517,8 +517,8 @@ local function define_tests()
             activation._enforcement = function() return "enforce" end
             tool_meta._registry_get, tool_meta._schema = function() return nil end, function() return nil end
             local ctx = { session_id = "strict-bind", config = { agent_id = "strict-agent" },
-                agent_ctx = { active_traits = { { id = activation.TRAIT_ID,
-                    context = { require = "all_strict" } } } } }
+                agent_ctx = { get_current_traits = function() return { { id = activation.TRAIT_ID,
+                    context = { require = "all_strict" } } } end } }
             local agent = { agent_options = { tool_approval = {} }, tools = {
                 required = { registry_id = "required-private", meta = { private = true, approval = "required" } },
             } }
@@ -536,8 +536,8 @@ local function define_tests()
             activation._enforcement = function() return "enforce" end
             tool_meta._registry_get, tool_meta._schema = function() return nil end, function() return nil end
             local ctx = { session_id = "strict-unmarked-bind", config = { agent_id = "strict-agent" },
-                agent_ctx = { active_traits = { { id = activation.TRAIT_ID,
-                    context = { require = "all_strict" } } } } }
+                agent_ctx = { get_current_traits = function() return { { id = activation.TRAIT_ID,
+                    context = { require = "all_strict" } } } end } }
             local agent = { agent_options = { tool_approval = {} }, tools = {
                 private = { registry_id = "unmarked-private", meta = { private = true } },
             } }
