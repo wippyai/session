@@ -647,15 +647,22 @@ local function define_tests()
                 else
                     fx.stop(ctx)
                 end
+                -- The command wakes the gate last, and the gate then settles the
+                -- batch on its own: the state the command leaves is read here.
+                local hub, left = ctx.approval_wake, nil
+                local notify = hub.notify
+                hub.notify = function(self: any, kind: string): boolean
+                    left = left or assert(approval_repo.get_batch(nil, batch.batch_id))
+                    return notify(self, kind)
+                end
                 local reply = send(ctx, captured, decision(record, { decision = "approve_all", approve_all_scope = "tool" }))
                 test.eq(reply.code, "approval_not_pending", case)
                 test.eq(reply.details.approval.state, case == "steering" and "superseded" or "cancelled", case)
                 test.eq(grants_of(ctx.session_id), 0, case .. ": no grant")
-                local stored = assert(approval_repo.get_batch(nil, batch.batch_id))
                 if case == "steering" then
-                    test.eq(stored.state, "open", "steering supersedes the request and closes no batch")
+                    test.eq(test.not_nil(left).state, "open", "steering supersedes the request and closes no batch")
                 else
-                    test.eq(stored.close_reason, case, case)
+                    test.eq(assert(approval_repo.get_batch(nil, batch.batch_id)).close_reason, case, case)
                 end
                 finish(handle)
                 test.eq(launches(op.caller), 0, case)

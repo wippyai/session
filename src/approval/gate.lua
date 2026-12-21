@@ -413,8 +413,10 @@ gate.display_for = display_for
 -- audit records.
 local function build_records(ctx: any, op: any, binding: any, items: {any}, ask_state: string,
                              now: number, deadline: number): ({any}?, string?)
-    local agent_id = type(op.agent) == "table" and op.agent.id or (ctx.config and ctx.config.agent_id)
-    local agent_title = tool_meta.title(tool_meta.entry(agent_id), agent_id)
+    local agent = type(op.agent) == "table" and op.agent or {}
+    local agent_id = agent.id or (ctx.config and ctx.config.agent_id)
+    -- An agent the app's resolver supplies has no registry entry: its loaded name is its title.
+    local agent_title = tool_meta.title(tool_meta.entry(agent_id), agent.name or agent_id)
     local by_call = {}
     for _, item in ipairs(items) do
         if item.kind == KIND.ASK or item.kind == KIND.GRANT then

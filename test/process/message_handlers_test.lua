@@ -1549,6 +1549,17 @@ local function define_tests()
             test.is_nil(after_step.payload.refs.event_id, "after_step keeps its original refs")
         end)
 
+        it("hands the tool round the name of the agent that made the calls", function()
+            local agent = lifecycle_agent({ result = "", tool_calls = {
+                { id = "call-1", name = "pack_document", arguments = "{}", registry_id = "app:pack_document" },
+            } })
+            agent.name = "Billing agent"
+            local ctx = mock_ctx(agent)
+            local result = assert(user_step(ctx))
+            local op = assert((find_op(result.next_ops, consts.OP_TYPE.PROCESS_TOOLS)))
+            test.eq(op.agent.name, "Billing agent")
+        end)
+
         it("dispatches after_persist for a tool step before the tool round runs", function()
             local ctx, captured = mock_ctx(lifecycle_agent({ result = "", tool_calls = {
                 { id = "call-1", name = "pack_document", arguments = "{}", registry_id = "app:pack_document" },
