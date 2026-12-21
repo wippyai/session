@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.9.11](https://github.com/wippyai/session/compare/v0.9.10...v0.9.11) (2026-12-21)
+
+
+### Features
+
+* **approval:** store component-tag packages without on* props in protected sessions ([#171](https://github.com/wippyai/session/issues/171)) ([1232afd](https://github.com/wippyai/session/commit/1232afd954fc394dd276205320ef1eb012384502))
+
 ## [0.9.10](https://github.com/wippyai/session/compare/v0.9.9...v0.9.10) (2026-12-21)
 
 
