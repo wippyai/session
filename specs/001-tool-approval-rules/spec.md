@@ -251,6 +251,7 @@ Sessions started on Session 0.7.x keep working after the upgrade, and any privat
 - **FR-032**: On the first start of the new Session, a private request left pending by Session 0.7.x MUST be closed as interrupted and not run, with its activity cleared, and logged with the configuration error. A call that may already have run MUST be marked unknown and never replayed.
 - **FR-033**: Hosts 1.0.72 to 1.0.74 MUST keep working with the new Session: cards, decided rows and not-run notes render, and no private tool appears.
 - **FR-034**: An agent or a stored session setting with `all_strict` MUST never run as a weaker level after a rollback. Session 0.7.4 already meets this: it rejects the unknown value with `tool_approval_config_invalid` before any model call.
+- **FR-035**: The operator setting `isolate_agent_content` (`SESSION_ISOLATE_AGENT_CONTENT`) MUST default to `protected`. Only the exact string `"off"` MUST disable the `isolation_required:` refusal of JSON or packaged web artifacts in protected sessions. Missing or invalid values MUST keep the refusal. The setting MUST leave the approval gate, stored activation and artifact-read `tool_approval` field unchanged. Operators MUST match the Web Host `toolApproval.isolateAgentContent` option. With both off, model-authored content again runs with the user's token and can act as the user.
 
 ### Key Entities
 

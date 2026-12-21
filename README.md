@@ -1094,8 +1094,8 @@ value `off` skips the approval gate for every session and logs a warning for
 each skipped check. This is a security downgrade, meant for rollback. Any other
 value reads as `enforce`. It skips only the gate. The trait is still
 validated, so an invalid context still fails the turn. The activation is still
-stored, so the Web Host still isolates content and the `isolation_required`
-refusal below still applies.
+stored. Content isolation and the `isolation_required` refusal below remain
+controlled separately by the Host and Session isolation settings.
 
 ```yaml
 - name: dep.wippy.session
@@ -1108,8 +1108,8 @@ refusal below still applies.
 
 ### Artifacts in protected sessions
 
-The Web Host cannot isolate JSON or packaged web content. In a protected
-session the Session refuses a `_control.artifacts` item that holds such
+The Web Host cannot isolate JSON or packaged web content. By default, in a
+protected session the Session refuses a `_control.artifacts` item that holds such
 content, new or as an update leaves it. That includes a number or a boolean,
 and text that parses as a JSON number, boolean or null. It allows HTML,
 markdown, a JSON string, a Session form tag (`wippy-form`) without `on*`
@@ -1117,6 +1117,28 @@ props, and `view_ref` items. One refused item refuses the whole
 `_control.artifacts` list of the call, and nothing is written. The tool call
 fails with an error that starts with `isolation_required:`, and the model can
 return HTML or markdown instead.
+
+The `isolate_agent_content` requirement of `wippy/session` (environment variable
+`SESSION_ISOLATE_AGENT_CONTENT`) is `protected` by default. Only the exact string
+`"off"` disables the refusal and stores package artifacts in protected sessions
+again. Missing or invalid values, including `"Off"` and `"false"`, select
+`protected`. Configure it as a package parameter, like `tool_approval_enforcement`:
+
+```yaml
+- name: dep.wippy.session
+  kind: ns.dependency
+  component: wippy/session
+  parameters:
+    - name: isolate_agent_content
+      value: "off"
+```
+
+The Session setting must match the Web Host `toolApproval.isolateAgentContent`
+option. An app that sets the Host option to `'off'` must also set the Session
+setting to `"off"` to store package artifacts. With both off, model-authored
+content in protected sessions again runs with the user's token and can act as
+the user. The Session setting changes only the artifact refusal. The approval
+gate, stored activation and `tool_approval` field in artifact reads stay the same.
 
 ### Known limits
 
