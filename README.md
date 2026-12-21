@@ -1099,10 +1099,17 @@ return HTML or markdown instead.
 
 ### Known limits
 
-- Only tool calls of chat sessions are checked. Dataflow, Temporal, CLI loops
-  and direct `funcs.call` are not. An agent step inside a workflow runs its
-  tools without asking: the person who built the workflow placed that step.
-- Tools that a delegated child agent calls are not checked.
+- Only the chat itself can ask. In work that a call of a protected session
+  starts (a delegated agent, a workflow, a code run) a tool that asks for
+  approval is refused, and the agent there reads why. Every other tool runs
+  there, also under `require: all`: approving the call covers them. The session
+  sets the context key `tool_approval_guard` for this (`wippy/agent`, "Approval
+  guard"); a module that starts such work must pass its context on.
+- Work that no protected session started is not checked: a workflow that a
+  person, a schedule or an event starts, Temporal, CLI loops and direct
+  `funcs.call`. This includes a schedule an agent created: the tool that creates
+  it is the one to mark.
+- Clients of an MCP server are not asked: the client has its own access rules.
 - A pending approval does not survive a Session process restart. Recovery
   reports the call as not run or as an unknown outcome. No call runs again.
   A request delivered through `approval_delivery` then gets no `settled`

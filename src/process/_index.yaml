@@ -242,6 +242,7 @@ entries:
       turn_context: wippy.agent:turn_context
       activation: wippy.session.approval:activation
       approval_gate: wippy.session.approval:gate
+      approval_guard: wippy.agent:approval_guard
       approval_recovery: wippy.session.approval:recovery
       tool_meta: wippy.session.approval:tool_meta
 

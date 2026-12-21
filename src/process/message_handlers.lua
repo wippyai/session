@@ -19,6 +19,7 @@ local time = require("time")
 local llm = require("llm")
 local activation = require("activation")
 local approval_gate = require("approval_gate")
+local approval_guard = require("approval_guard")
 local approval_recovery = require("approval_recovery")
 local tool_meta = require("tool_meta")
 local attention_availability = require("attention_availability")
@@ -2844,6 +2845,18 @@ function message_handlers.process_tools(ctx, op)
     -- rechecked. Only Stop, exit and deletion close the turn's cancellation
     -- channel, so released calls are not cancelled by steering or finish.
     if gated.session_context ~= nil then session_context = gated.session_context end
+
+    -- The gate decided every call it released, so the caller does not check
+    -- them again. What they start (a delegate, a workflow, a code run) can't
+    -- ask anyone: the approval guard in the context refuses there a tool that
+    -- asks for approval. It is set last, so no stored value replaces it.
+    if gated.released then
+        caller:set_approval_decided(true)
+        local guarded = {}
+        for key, value in pairs(session_context) do guarded[key] = value end
+        guarded[approval_guard.CONTEXT_KEY] = { set_by = "wippy.session" }
+        session_context = guarded
+    end
 
     local restore_timing
     durations, restore_timing = details_timing.attach(caller)
