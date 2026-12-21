@@ -21,9 +21,13 @@ local IFRAME_TAG = '{"specification":"wippy-component-tag-1.0","wippy":{"tagName
     .. '"props":{"src":"https://example.com"}}'
 local SAFE_FORM = '{"specification":"wippy-component-tag-1.0","wippy":{"tagName":"wippy-form"},'
     .. '"props":{"title":"Form"}}'
+-- A registry component tag: the Host mounts it isolated when the app trusts the tag.
+local REGISTRY_TAG = '{"specification":"wippy-component-tag-1.0","wippy":{"tagName":"example-reaction-bar"},'
+    .. '"props":{"count":"3"}}'
 local PLAIN_JSON = '{"rows":[1,2,3]}'
 -- The Host parses any content that parses as JSON, whatever its content
--- type, and mounts no value other than a string or a safe form while isolated.
+-- type, and while isolated mounts no value other than a string or a component
+-- tag without event props.
 local NOT_ISOLATABLE = {
     { name = "web-page package", content = WEB_PAGE },
     { name = "web-page package as text/html", content = WEB_PAGE, content_type = "text/html" },
@@ -36,7 +40,13 @@ local NOT_ISOLATABLE = {
     { name = "JSON boolean", content = "true" },
     { name = "JSON null", content = "null" },
     { name = "ES module package", content = ES_MODULE },
-    { name = "w-iframe tag", content = IFRAME_TAG },
+    { name = "component tag with onclick", content = '{"specification":"wippy-component-tag-1.0",'
+        .. '"wippy":{"tagName":"example-reaction-bar"},"props":{"count":"3","onclick":"parent.approve()"}}' },
+    { name = "component tag without a tag name", content = '{"specification":"wippy-component-tag-1.0","wippy":{}}' },
+    { name = "component tag with an empty tag name", content = '{"specification":"wippy-component-tag-1.0",'
+        .. '"wippy":{"tagName":""}}' },
+    { name = "component tag whose props are not an object", content = '{"specification":"wippy-component-tag-1.0",'
+        .. '"wippy":{"tagName":"example-reaction-bar"},"props":"count"}' },
     { name = "wippy-form with onclick", content = '{"specification":"wippy-component-tag-1.0",'
         .. '"wippy":{"tagName":"wippy-form"},"props":{"title":"Form","onclick":"parent.approve()"}}' },
     { name = "wippy-form with ONCLICK", content = '{"specification":"wippy-component-tag-1.0",'
@@ -981,7 +991,7 @@ local function define_tests()
                     stored = PLAIN_JSON, update = { content = ES_MODULE } },
                 -- The stored package, a title change only.
                 { name = "stored package", stored_type = consts.CONTENT_TYPES.JSON,
-                    stored = IFRAME_TAG, update = { title = "Renamed" } },
+                    stored = ES_MODULE, update = { title = "Renamed" } },
             }
             for _, case in ipairs(cases) do
                 local id = uuid.v7()
@@ -1021,7 +1031,7 @@ local function define_tests()
             -- A stored package that an earlier item replaces with HTML: a
             -- later item that changes only the title leaves HTML behind.
             local id = uuid.v7()
-            test.eq(ctx.writer:create_artifact(id, consts.ARTIFACT_TYPES.INLINE, "Data", IFRAME_TAG,
+            test.eq(ctx.writer:create_artifact(id, consts.ARTIFACT_TYPES.INLINE, "Data", ES_MODULE,
                 { content_type = consts.CONTENT_TYPES.JSON }), id)
             local result, err = control_handlers.control_artifacts(ctx, { artifacts = {
                 { id = id, content = "<p>Report</p>", content_type = consts.CONTENT_TYPES.HTML },
@@ -1049,7 +1059,7 @@ local function define_tests()
                 -- A stored package: the first item replaces its content with
                 -- the value, the second changes only the title.
                 local id = uuid.v7()
-                test.eq(ctx.writer:create_artifact(id, consts.ARTIFACT_TYPES.INLINE, "Data", IFRAME_TAG,
+                test.eq(ctx.writer:create_artifact(id, consts.ARTIFACT_TYPES.INLINE, "Data", ES_MODULE,
                     { content_type = consts.CONTENT_TYPES.JSON }), id, name)
                 local updated, update_err = control_handlers.control_artifacts(ctx, { artifacts = {
                     { id = id, content = value },
@@ -1058,7 +1068,7 @@ local function define_tests()
                 test.is_nil(update_err, name)
                 test.contains(rejected_text(updated), "isolation_required: ", name .. ": two-item update")
                 local artifact: any = assert(artifact_repo.get(id))
-                test.eq(artifact.content, IFRAME_TAG, name)
+                test.eq(artifact.content, ES_MODULE, name)
                 test.eq(artifact.title, "Data", name)
 
                 -- Not protected: the isolation check refuses nothing.
@@ -1076,24 +1086,29 @@ local function define_tests()
             end
         end)
 
-        it("stores a Session form tag without event props, HTML, markdown, a view_ref and a JSON string", function()
+        it("stores component tags without event props, HTML, markdown, a view_ref and a JSON string", function()
             local ctx = new_ctx(true)
             local before = stored_count()
             local result, err = control_handlers.control_artifacts(ctx, { artifacts = {
                 json_artifact(SAFE_FORM),
                 { title = "Page", content = "<p>Hello</p>", content_type = consts.CONTENT_TYPES.HTML },
                 { title = "Notes", content = "# Notes", content_type = consts.CONTENT_TYPES.MARKDOWN },
-                -- The Host renders a view_ref isolated; its params are not a package.
+                -- The Host renders a view_ref as an app page; its params are not a package.
                 { title = "App page", type = consts.ARTIFACT_TYPES.VIEW_REF, page_id = "app:report_page",
                     content_type = consts.CONTENT_TYPES.JSON, params = { specification = "wippy-component-1.0" },
                     instructions = false },
                 -- A JSON string renders as text.
                 json_artifact('"hello"'),
+                -- Any component tag without event props: the Host decides whether it trusts the tag.
+                json_artifact(REGISTRY_TAG),
+                json_artifact(IFRAME_TAG),
             } })
             test.is_nil(err)
             test.is_nil(result.rejected)
-            test.eq(#result.created_artifacts, 5)
-            test.eq(stored_count() - before, 5)
+            test.eq(#result.created_artifacts, 7)
+            test.eq(stored_count() - before, 7)
+            local tag: any = assert(artifact_repo.get(result.created_artifacts[6].artifact_id))
+            test.eq(tag.content, REGISTRY_TAG)
 
             -- An update of a stored Session form tag without event props.
             local form_id = result.created_artifacts[1].artifact_id

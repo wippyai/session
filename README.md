@@ -1108,12 +1108,16 @@ controlled separately by the Host and Session isolation settings.
 
 ### Artifacts in protected sessions
 
-The Web Host cannot isolate JSON or packaged web content. By default, in a
-protected session the Session refuses a `_control.artifacts` item that holds such
-content, new or as an update leaves it. That includes a number or a boolean,
-and text that parses as a JSON number, boolean or null. It allows HTML,
-markdown, a JSON string, a Session form tag (`wippy-form`) without `on*`
-props, and `view_ref` items. One refused item refuses the whole
+The Web Host cannot isolate web-page packages, ES module packages or other
+JSON content. By default, in a protected session the Session refuses a
+`_control.artifacts` item that holds such content, new or as an update leaves
+it. That includes a number or a boolean, and text that parses as a JSON
+number, boolean or null. It allows HTML, markdown, a JSON string, a
+component-tag package (`wippy-component-tag-1.0`) without `on*` props, and
+`view_ref` items. The Web Host (1.0.78 and later) mounts a component tag in a
+protected session only when it already trusts the tag in chat text:
+`wippy-form`, the app's declared tags and its registry components. For any
+other tag it shows a notice. One refused item refuses the whole
 `_control.artifacts` list of the call, and nothing is written. The tool call
 fails with an error that starts with `isolation_required:`, and the model can
 return HTML or markdown instead.
