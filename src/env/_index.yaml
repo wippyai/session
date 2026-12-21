@@ -119,6 +119,15 @@ entries:
       private: true
     variable: SESSION_TOOL_APPROVAL_ENFORCEMENT
 
+  # wippy.session.env:isolate_agent_content
+  - name: isolate_agent_content
+    kind: env.variable
+    meta:
+      comment: "Content isolation for protected sessions, protected (default) or off; off stores package artifacts in protected sessions again, for apps that set the Web Host toolApproval.isolateAgentContent: 'off'"
+      icon: tabler:shield
+      private: true
+    variable: SESSION_ISOLATE_AGENT_CONTENT
+
   # wippy.session.env:ui_action_ttl_seconds
   - name: ui_action_ttl_seconds
     kind: env.variable

@@ -304,8 +304,9 @@ function control_handlers.control_artifacts(ctx, op)
         return nil, "No artifacts provided"
     end
 
-    -- A protected session (tool approval active) shows model content isolated.
+    -- A protected session shows model content isolated unless the operator opts out.
     local protected = type(ctx.config) == "table" and ctx.config.tool_approval ~= nil
+        and consts.isolate_agent_content() ~= "off"
 
     -- The whole batch is checked before anything is written, so a refused
     -- item never leaves the earlier ones created and announced. `pending`
