@@ -833,10 +833,13 @@ local function define_tests()
 
     -- EE2-2712: a package runs with the user's token or in the Host realm,
     -- so it cannot be isolated. A protected session refuses it before
-    -- anything is written; an unprotected session stores it as before.
+    -- anything is written by default; an unprotected session or an explicit
+    -- isolate_agent_content = "off" stores it as before.
     describe("packaged content and tool approval (real writer + DB)", function()
         local session_id = uuid.v7()
         local context_id = uuid.v7()
+        local isolation_value = nil :: string?
+        local saved_isolation = consts._isolate_agent_content
 
         before_all(function()
             wait_for_boot.run()
@@ -851,6 +854,15 @@ local function define_tests()
         after_all(function()
             session_repo.delete(session_id)
             context_repo.delete(context_id)
+        end)
+
+        before_each(function()
+            isolation_value = nil
+            consts._isolate_agent_content = function() return isolation_value end
+        end)
+
+        after_each(function()
+            consts._isolate_agent_content = saved_isolation
         end)
 
         local function new_ctx(protected: boolean): any
@@ -875,6 +887,62 @@ local function define_tests()
         local function rejected_text(result: any): string
             return tostring(type(result) == "table" and result.rejected or nil)
         end
+
+        it("stores and announces component and web-page packages in protected sessions when isolate_agent_content is off", function()
+            isolation_value = "off"
+            for _, content in ipairs({ ES_MODULE, WEB_PAGE }) do
+                local ctx = new_ctx(true)
+                local announced, messages = {}, {}
+                ctx.upstream.update_session = function(_self, update)
+                    announced[#announced + 1] = update
+                end
+                ctx.upstream.send_message_update = function(_self, id, kind, payload)
+                    messages[#messages + 1] = { id = id, kind = kind, payload = payload }
+                end
+                local before = stored_count()
+                local result, err = control_handlers.control_artifacts(ctx, { artifacts = {
+                    json_artifact(content),
+                } })
+                test.is_nil(err)
+                test.is_nil(result.rejected)
+                test.eq(#result.created_artifacts, 1)
+                test.eq(stored_count() - before, 1)
+                local id = result.created_artifacts[1].artifact_id
+                local artifact: any = assert(artifact_repo.get(id))
+                test.eq(artifact.content, content)
+                test.eq(artifact.meta.content_type, consts.CONTENT_TYPES.JSON)
+                test.eq(#announced, 1)
+                test.eq(announced[1].artifact_added, id)
+                test.eq(#messages, 1)
+                test.eq(messages[1].kind, "artifact")
+                test.eq(messages[1].payload.artifact_id, id)
+                test.eq(messages[1].payload.message_id, messages[1].id)
+                test.not_nil(messages[1].id)
+                test.eq(ctx.config.tool_approval, PROTECTED_ACTIVATION)
+            end
+        end)
+
+        it("refuses packages in protected sessions when isolate_agent_content is missing or misspelt", function()
+            for _, setting in ipairs({ { name = "missing" }, { name = "Off", value = "Off" },
+                { name = "false", value = "false" } }) do
+                isolation_value = setting.value
+                for _, content in ipairs({ ES_MODULE, WEB_PAGE }) do
+                    local ctx = new_ctx(true)
+                    local announcements = 0
+                    ctx.upstream.update_session = function() announcements = announcements + 1 end
+                    ctx.upstream.send_message_update = function() announcements = announcements + 1 end
+                    local before = stored_count()
+                    local result, err = control_handlers.control_artifacts(ctx, { artifacts = {
+                        json_artifact(content),
+                    } })
+                    test.is_nil(err, setting.name)
+                    test.eq(string.sub(rejected_text(result), 1, #"isolation_required:"),
+                        "isolation_required:", setting.name)
+                    test.eq(stored_count(), before, setting.name)
+                    test.eq(announcements, 0, setting.name)
+                end
+            end
+        end)
 
         it("refuses each content that cannot run isolated, whatever its content type, and writes nothing", function()
             for _, case in ipairs(NOT_ISOLATABLE) do
