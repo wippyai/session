@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.9.10](https://github.com/wippyai/session/compare/v0.9.9...v0.9.10) (2026-12-21)
+
+
+### Bug Fixes
+
+* **attention:** answer a connection that cannot be monitored with its own code ([8339172](https://github.com/wippyai/session/commit/8339172433743ba90c3b88dd2da0f26ea66c63b9))
+
 ## [0.9.9](https://github.com/wippyai/session/compare/v0.9.8...v0.9.9) (2026-12-21)
 
 
