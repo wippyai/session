@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.9.8](https://github.com/wippyai/session/compare/v0.9.7...v0.9.8) (2026-12-21)
+
+
+### Bug Fixes
+
+* **approval:** a chat window decides and follows a conversation another process runs ([#165](https://github.com/wippyai/session/issues/165)) ([63f3526](https://github.com/wippyai/session/commit/63f35267025754847981750b8c8a43a64fa89947))
+* **approval:** an approval names an agent the app supplies by its title, not its id ([#163](https://github.com/wippyai/session/issues/163)) ([511226b](https://github.com/wippyai/session/commit/511226bbd300d33bc7a7626ee96be480c538a48c))
+
 ## [0.9.7](https://github.com/wippyai/session/compare/v0.9.6...v0.9.7) (2026-12-20)
 
 
