@@ -1,4 +1,4 @@
-version: "0.9.8" # x-release-please-version
+version: "0.9.9" # x-release-please-version
 namespace: wippy.session
 
 entries:
