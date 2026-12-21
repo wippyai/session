@@ -113,6 +113,9 @@ jobs:
         with:
           node-version: '22'
 
+      - name: Start with other host, router and server names
+        run: make test-names
+
       - name: Test UI packages
         run: make test-ui
 
