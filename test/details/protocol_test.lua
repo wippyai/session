@@ -17,6 +17,7 @@ local session_repo = require("session_repo")
 local message_repo = require("message_repo")
 local upstream = require("upstream")
 local gate = require("gate")
+local events = require("events")
 local get_session = require("get_session")
 local time = require("time")
 local fx = require("gate_fixtures")
@@ -1319,6 +1320,23 @@ local function define_tests()
             test.eq(reloaded.description, "Deleting cannot be undone.")
             test.is_nil(reloaded.summary_template, "the template is stored, never projected")
             test.is_nil((json.encode(reloaded):find("SECRET-ARGUMENT", 1, true)))
+        end)
+
+        it("shows the stored name again after a reload and never sends the names on their own", function()
+            local args = { api_key = "SECRET-ARGUMENT", invoice_id = "inv_42" }
+            local item = { name = "delete_invoice", row_type = "function", frozen = {
+                args = args, display_args = args, identity = { registry_id = "app.tools:delete_invoice" },
+                title = "Delete invoice", description = "", summary_template = "Delete invoice {invoice_id:name}",
+                names = { invoice_id = "March, ACME" },
+            } }
+            local live = gate.display_for(item, { item }, "Agent")
+            test.eq(live.summary, "Delete invoice \u{201C}March, ACME\u{201D}")
+            test.is_nil(events.public_display(live).names)
+            local row, config = stored("call_pending_approval_none", fixture("call_pending_approval_none"))
+            row.metadata.approval.display = masks.copy(live)
+            local reloaded = projection.row(row, config).metadata.approval.display
+            test.eq(reloaded.summary, live.summary)
+            test.is_nil(reloaded.names)
         end)
 
         it("keeps the automatic line for a tool without a sentence and for a malformed sentence", function()

@@ -16,6 +16,7 @@ local ui_action_broker = require("ui_action_broker")
 local events = require("approval_events")
 local approval_projection = require("approval_projection")
 local card_text = require("card_text")
+local object_names = require("names")
 local funcs = require("funcs")
 local logger = require("logger"):named("session.approval.gate")
 
@@ -355,7 +356,7 @@ local function approve_all_disclosure(ctx: any, offered: any, covered_items: {an
     local covered = {}
     for _, item in ipairs(covered_items) do
         local identity = item.frozen.identity
-        add_tool(identity.registry_id, call_title(item), identity.fingerprint, identity.target_agent_id)
+        add_tool(identity.registry_id, item.frozen.tool_title, identity.fingerprint, identity.target_agent_id)
         covered[#covered + 1] = { approval_id = item.approval_id, title = call_title(item) }
     end
     if offered.approve_all.scope == policy.SCOPE.SESSION then
@@ -376,7 +377,8 @@ local function display_for(item: any, items: {any}, agent_title: string): any
     local built = preview.build(args, marks.masks.arguments)
     local summary = built.summary
     if frozen.summary_template then
-        local sentence, sentence_err = card_text.render(frozen.summary_template, args, marks.masks.arguments)
+        local sentence, sentence_err = card_text.render(frozen.summary_template, args, marks.masks.arguments,
+            frozen.names)
         if sentence then
             summary = sentence
         else
@@ -395,6 +397,7 @@ local function display_for(item: any, items: {any}, agent_title: string): any
         agent = agent_title,
         summary = summary,
         summary_template = frozen.summary_template,
+        names = frozen.names,
         arguments = built.arguments == nil and {} or built.arguments,
         cut = built.cut,
         numbers = built.numbers,
@@ -1186,6 +1189,7 @@ function gate.run(ctx: any, op: any, env: any): (any, string?)
         return release(ctx, op, env, run)
     end
 
+    object_names.resolve(items)
     local now = activation.now()
     local deadline = now + effective.timeout_seconds
     if asks > 0 then

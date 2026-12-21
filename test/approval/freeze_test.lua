@@ -240,6 +240,20 @@ local function define_tests()
             end
         end)
 
+        it("asks for a listed action by its own title and keeps the tool's title beside it", function()
+            local schema = json.decode([[{"type":"object","properties":{
+                "action":{"type":"string","enum":["list_issues","delete_issue"]},"id":{"type":"string"}}}]])
+            local action_entry = entry({ meta = { type = "tool", title = "Issues", input_schema = schema,
+                approval = { required = true, when = { action = { "delete_issue" } }, title = { delete_issue = "Delete issue" },
+                    note = { delete_issue = "Deleting cannot be undone." } } } })
+            local listed = frozen_of(validated({ args = { action = "delete_issue", id = "7" } }), env({ entry = action_entry }))
+            test.eq(listed.title, "Delete issue")
+            test.eq(listed.tool_title, "Issues")
+            test.eq(listed.description, "Deleting cannot be undone.")
+            local other = frozen_of(validated({ args = { action = "list_issues" } }), env({ entry = action_entry }))
+            test.eq(other.title, "Issues")
+        end)
+
         it("keeps JSON nulls in the arguments the card shows, outside the digest", function()
             local frozen = frozen_of(validated({ args = '{"to":["a@x.com",null],"cc":null}' }), env())
             test.eq(frozen.display_args.to[2], json.null)

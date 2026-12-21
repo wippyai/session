@@ -165,7 +165,7 @@ function projection.approval(record: any, arguments: any, captured: boolean, lev
         local built = preview.build(arguments, paths)
         out.display.summary = built.summary
         if type(display.summary_template) == "string" then
-            out.display.summary = card_text.render(display.summary_template, arguments, paths) or built.summary
+            out.display.summary = card_text.render(display.summary_template, arguments, paths, display.names) or built.summary
         end
         if record.state == "pending" or level == "full" then
             out.display.arguments, out.display.cut, out.display.numbers = built.arguments, built.cut, built.numbers

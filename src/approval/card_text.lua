@@ -11,6 +11,9 @@ local preview = require("preview")
 -- The language:
 --   {name}            a top-level argument
 --   {a.b} {items.0}   walk objects and arrays (0-based array index)
+--   {id:name}         the name of the object the argument refers to, in quotes
+--                     (meta.approval.names); without one the argument and
+--                     "(name not available)"
 --   {{ and }}         literal braces
 -- Any other brace makes the template malformed; render() then returns nil
 -- and the reason, and the card keeps its default line.
@@ -28,6 +31,7 @@ card_text.VALUE_CHARS = 80
 card_text.SENTENCE_CHARS = 160
 card_text.ARRAY_ITEMS = 3
 card_text.NONE = "(none)"
+card_text.UNNAMED = " (name not available)"
 
 local ELLIPSIS = "\u{2026}"
 local UTF8_CHAR = "[%z\1-\127\194-\244][\128-\191]*"
@@ -82,8 +86,9 @@ local function parse(template: string): ({any}?, string?)
             local close = template:find("}", i + 1, true)
             if not close then return nil, "a { has no closing }" end
             local inner = template:sub(i + 1, close - 1)
-            local path = {}
-            for segment in (inner .. "."):gmatch("([^.]*)%.") do
+            local named = inner:match("^(.*):name$")
+            local path: any = { named = named ~= nil }
+            for segment in ((named or inner) .. "."):gmatch("([^.]*)%.") do
                 if not segment:match("^[%w_%-]+$") then
                     return nil, "{" .. inner .. "} is not an argument path"
                 end
@@ -170,9 +175,38 @@ local function value_tokens(value: any): {string}
     return tokens
 end
 
--- Renders `template` with `args` masked by `paths` (JSON Pointer masks).
--- Returns the sentence, or nil and why the template is malformed.
-function card_text.render(template: any, args: any, paths: any?): (string?, string?)
+-- The argument paths `template` names ({path:name}), each once.
+function card_text.named_paths(template: any): {string}
+    local parts = type(template) == "string" and parse(template) or {}
+    local out, seen = {}, {}
+    for _, part in ipairs(parts or {}) do
+        local path = type(part) == "table" and part.named and table.concat(part, ".") or nil
+        if path and not seen[path] then
+            seen[path] = true
+            out[#out + 1] = path
+        end
+    end
+    return out
+end
+
+local function named_tokens(value: any, name: any): {string}
+    if value == nil or value == json.null or value == masks.HIDDEN then return scalar_tokens(value) end
+    local tokens = {}
+    if type(name) == "string" and name:match("%S") then
+        append_text(tokens, "\u{201C}")
+        for _, token in ipairs(scalar_tokens(name)) do tokens[#tokens + 1] = token end
+        append_text(tokens, "\u{201D}")
+        return tokens
+    end
+    tokens = value_tokens(value)
+    append_text(tokens, card_text.UNNAMED)
+    return tokens
+end
+
+-- Renders `template` with `args` masked by `paths` (JSON Pointer masks) and
+-- `names` (argument path to name). Returns the sentence, or nil and why the
+-- template is malformed.
+function card_text.render(template: any, args: any, paths: any?, names: any?): (string?, string?)
     if type(template) ~= "string" or template == "" then return nil, "the sentence is not a string" end
     local parts, err = parse(template)
     if not parts then return nil, err end
@@ -183,7 +217,10 @@ function card_text.render(template: any, args: any, paths: any?): (string?, stri
         if type(part) == "string" then
             append_text(tokens, part)
         else
-            for _, token in ipairs(value_tokens(lookup(masked, part))) do tokens[#tokens + 1] = token end
+            local value = lookup(masked, part)
+            local shown = part.named and named_tokens(value, type(names) == "table" and names[table.concat(part, ".")] or nil)
+                or value_tokens(value)
+            for _, token in ipairs(shown) do tokens[#tokens + 1] = token end
         end
     end
     local out = {}
