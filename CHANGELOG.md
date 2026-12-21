@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.9.7](https://github.com/wippyai/session/compare/v0.9.6...v0.9.7) (2026-12-20)
+
+
+### Features
+
+* **approval:** requests no chat window can show go to approval_delivery and are decided through wippy.session.approval:decide ([#158](https://github.com/wippyai/session/issues/158)) ([d34b187](https://github.com/wippyai/session/commit/d34b187b0735daf385c77198004a2034618c5fa1))
+
+
+### Bug Fixes
+
+* **artifacts:** serve artifact content sandboxed with nosniff ([#155](https://github.com/wippyai/session/issues/155)) ([b58d138](https://github.com/wippyai/session/commit/b58d138274b651017d61c2ab2d2b9bd4714fdbe4))
+* **session:** store the artifacts a delegated agent created in the chat that delegated ([#160](https://github.com/wippyai/session/issues/160)) ([d43d06c](https://github.com/wippyai/session/commit/d43d06c25de087f030164ee6d79b03d5f77b2fe5))
+
 ## [0.9.6](https://github.com/wippyai/session/compare/v0.9.5...v0.9.6) (2026-12-20)
 
 
