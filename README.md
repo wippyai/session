@@ -1028,13 +1028,15 @@ above. When it is bound and a call asks while no surface is live:
    request as unavailable, and the turn ends with the notice "No one can
    approve {title} for this run."
 3. A delivered request waits for its deadline, without the grace period. A
-   chat window opened meanwhile shows the same card; the first committed
-   decision wins.
+   chat window opened meanwhile shows the same card and decides it; the first
+   committed decision wins and the other answers `approval_not_pending`. The
+   card offers no Approve all.
 4. When the request settles by expiry, Stop, steering or a decision in a chat
    window, the gate calls the function with `{ event = "settled",
    session_id, approval_id, state }`. A decision made through
    `wippy.session.approval:decide` gets no `settled` call: its caller already
-   closed what it delivered. An expiry ends the turn with the notice
+   closed what it delivered. An approval whose call then did not run is told
+   in both cases, with the state `not_run`. An expiry ends the turn with the notice
    `tool_approval_expired`, a denial with `tool_approval_denied`.
 
 `wippy.session.approval:decide` decides one request:
@@ -1056,6 +1058,25 @@ runs under the owner's normal access.
     - name: approval_delivery
       value: app.approvals:deliver
 ```
+
+### A conversation another process runs
+
+A channel or automation bridge starts the session process itself, so the
+owner's session plugin neither runs nor relays that conversation.
+
+- Its session process also sends every update to the open windows of the
+  session's owner, so a chat window follows it.
+- Approve and Deny from a chat window are decided by the plugin in the same
+  transaction as every other decision, and then wake the process that waits.
+  No session process is started for them.
+- In a session this plugin runs or starts, the session process decides, after
+  its recovery of the calls of a dead turn.
+- Approve all is refused with `invalid_decision`.
+- A new message, Stop and a grant revocation still need a session process of
+  the plugin: it waits for the holder to end, for at most 20 seconds, and then
+  answers with an error.
+- When the holder ends after an approval and before the call, the call does not
+  run; the next start of the session reports its outcome as unknown.
 
 ### Steering in protected sessions
 

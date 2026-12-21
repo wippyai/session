@@ -1065,14 +1065,12 @@ local function deliver(ctx: any, run: any, records: {any}, func_id: string, agen
     return true
 end
 
--- Tells the deliverer how each delivered request settled, except a request
--- decided through wippy.session.approval:decide: its deliverer already closed
--- that item. A decision is from this session's own chat windows when
--- commands.mark_decided_here recorded it.
+-- Tells the deliverer how each delivered request settled, except a request the
+-- deliverer decided itself (wippy.session.approval:decide), which it already
+-- closed: that decision stores display.delivered = false.
 local function settle_deliveries(ctx: any, run: any, func_id: string)
     if not run.delivered then return end
     local records = approval_repo.list_by_batch(nil, ctx.session_id, run.binding.batch_id)
-    local decided_here = ctx.approval_decided_here or {}
     for _, record in ipairs(records or {}) do
         local id = record.approval_id
         if run.delivered[id] and record.state ~= approval_repo.STATE.PENDING then
@@ -1080,8 +1078,8 @@ local function settle_deliveries(ctx: any, run: any, func_id: string)
             -- deliverer's item must not keep reading as approved.
             local approved_not_run = record.state == approval_repo.STATE.APPROVED
                 and record.disposition == approval_repo.DISPOSITION.NOT_RUN
-            local remote = record.decided_via == "user" and not decided_here[id] and not approved_not_run
-            if not remote then
+            local open = type(record.display) == "table" and record.display.delivered == true
+            if open or approved_not_run then
                 local _, err = delivery_call(func_id, { event = "settled", session_id = ctx.session_id,
                     approval_id = id, state = approved_not_run and "not_run" or record.state })
                 if err then
@@ -1245,7 +1243,16 @@ function gate.run(ctx: any, op: any, env: any): (any, string?)
     -- decide; the mark is stored with the card and never projected.
     if delivering then
         for _, request in ipairs(requests) do
-            if request.state == approval_repo.STATE.PENDING then request.display.delivered = true end
+            if request.state == approval_repo.STATE.PENDING then
+                request.display.delivered = true
+                -- Approve all needs a window of the process that waits.
+                request.display.approve_all_scope = nil
+                local decisions = {}
+                for _, name in ipairs(request.offered.decisions) do
+                    if name ~= "approve_all" then decisions[#decisions + 1] = name end
+                end
+                request.offered = { decisions = decisions }
+            end
         end
     end
     local hub = ctx.approval_wake

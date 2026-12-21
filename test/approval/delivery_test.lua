@@ -243,6 +243,71 @@ local function define_tests()
             test.eq(settled[1].state, "approved")
         end)
 
+        it("lets one of two simultaneous decisions win, from the chat window and from the deliverer", function()
+            for attempt = 1, 6 do
+                local calls = deliveries()
+                local ctx = new_ctx({ live = 0 })
+                local op, batch = round(ctx, { { id = "call-1", registry_id = MARKED, args = { customer_id = "c_1" } } })
+                local handle = start(ctx, op)
+                local requested = requested_for(calls, 1)[1]
+                as_running_session(ctx)
+                ctx.registered = true
+                local answers = {}
+                local window: any = { command_success = function() answers.chat = "decided" end,
+                    command_error = function(_self, _request_id, code) answers.chat = code end }
+                local done = channel.new(2)
+                local function from_chat()
+                    approval_commands.handle_held({ session_id = ctx.session_id, upstream = window }, {
+                        command = consts.COMMANDS.TOOL_APPROVAL, approval_id = requested.approval_id, decision = "deny",
+                        ["then"] = "stop", intent_digest = requested.intent_digest, expected_revision = requested.revision,
+                        request_id = "chat-" .. requested.approval_id, sender_user_id = ctx.user_id })
+                    done:send(true)
+                end
+                local function from_inbox()
+                    local _, err = decide(ctx, requested, "approve")
+                    answers.inbox = err and code_of(err) or "decided"
+                    done:send(true)
+                end
+                local first, second = from_chat, from_inbox
+                if attempt % 2 == 0 then first, second = second, first end
+                coroutine.spawn(first)
+                coroutine.spawn(second)
+                done:receive()
+                done:receive()
+                ctx.approval_wake:notify("decision")
+                finish(handle)
+                local state = records_by_call(ctx.session_id, batch.batch_id)["call-1"].state
+                local settled = events_of(calls, "settled")
+                if state == "denied" then
+                    test.eq(answers.chat, "decided")
+                    test.eq(answers.inbox, approval_commands.CODE.NOT_PENDING)
+                    test.eq(launches(op.caller), 0)
+                    test.eq(#settled, 1, "the deliverer closes its item")
+                    test.eq(settled[1].state, "denied")
+                else
+                    test.eq(state, "approved")
+                    test.eq(answers.inbox, "decided")
+                    test.eq(answers.chat, approval_commands.CODE.NOT_PENDING)
+                    test.eq(launches(op.caller), 1)
+                    test.eq(#settled, 0, "the deliverer closed its item itself")
+                end
+            end
+        end)
+
+        it("offers no Approve all on a delivered request", function()
+            local calls = deliveries()
+            local ctx = new_ctx({ live = 0, policy = { approve_all = "tool" } })
+            local op, batch = round(ctx, { { id = "call-1", registry_id = MARKED, args = { customer_id = "c_1" } } })
+            local handle = start(ctx, op)
+            local requested = requested_for(calls, 1)[1]
+            local record = records_by_call(ctx.session_id, batch.batch_id)["call-1"]
+            test.eq(table.concat(record.offered.decisions, ","), "approve,deny")
+            test.is_nil(record.offered.approve_all)
+            test.is_nil(record.display.approve_all_scope)
+            assert(decide(ctx, requested, "deny"))
+            finish(handle)
+        end)
+
         it("refuses a decision while the session does not run", function()
             local calls = deliveries()
             local ctx = new_ctx({ live = 0 })
