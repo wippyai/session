@@ -2380,6 +2380,7 @@ function message_handlers.agent_step(ctx, op)
             tokens = result.tokens,
             agent = {
                 id = agent.id,
+                name = agent.name,
                 model = agent.model,
                 agent_options = agent.agent_options,
             },

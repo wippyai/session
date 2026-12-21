@@ -106,6 +106,16 @@ local function define_tests()
             for _, table_name in ipairs(TABLES) do test.eq(count(table_name, ctx.session_id), 0, table_name) end
         end)
 
+        it("names an agent the app's resolver supplies by its own name, not by its id", function()
+            local ctx, captured = new_ctx({ live = 1 })
+            local op = round(ctx, { { id = "call-1", registry_id = MARKED, args = { customer_id = "c_1042" } } })
+            op.agent = { id = "user_agent:0199aaaa-0000-7000-8000-000000000001", name = "Billing agent" }
+            local _, err = message_handlers.process_tools(ctx, op)
+            test.is_nil(err)
+            local pending = updates_of(captured, approval_events.TOOL_APPROVAL)[1]
+            test.eq(pending.payload.approval.display.agent, "Billing agent")
+        end)
+
         it("require marked: asks for a marked call and never runs it or its peers", function()
             local ctx, captured = new_ctx({ live = 1 })
             local op, batch = round(ctx, {
