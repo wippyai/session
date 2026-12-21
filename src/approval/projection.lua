@@ -25,8 +25,10 @@ end
 
 -- A grant as clients see it (events.grant_object). The title is the tool's
 -- registry title; for a delegation grant it is the target agent's title,
--- because that is what the grant lets run.
-function projection.grant(grant: any): any
+-- because that is what the grant lets run. An agent the registry does not
+-- hold keeps the title the person saw on the card that created the grant.
+-- `conn` is the caller's transaction, if any.
+function projection.grant(grant: any, conn: any?): any
     if type(grant) ~= "table" then return nil end
     if not grant.target_agent_id and tool_meta.private("function", grant.registry_id) then return nil end
     for _, tool in ipairs(grant.manifest or {}) do
@@ -35,7 +37,12 @@ function projection.grant(grant: any): any
     local title = nil
     local titled = grant.target_agent_id or grant.registry_id
     if type(titled) == "string" and titled ~= "" then
-        title = tool_meta.title(tool_meta.entry(titled), titled)
+        local entry = tool_meta.entry(titled)
+        if not entry and grant.target_agent_id and grant.source_approval_id then
+            local source = approval_repo.get(conn, grant.source_approval_id)
+            title = source and type(source.display) == "table" and source.display.target_agent or nil
+        end
+        title = title or tool_meta.title(entry, titled)
     end
     return events.grant_object(grant, title)
 end

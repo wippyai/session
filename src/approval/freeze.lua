@@ -17,7 +17,9 @@ local consts = require("consts")
 --   row_type            "function" | "private_function" | "delegation"
 --   delegation_func_id  ctx.config.delegation_func_id
 --   entry               registry entry of validated.registry_id (its id must match)
---   target_entry        registry entry of the delegate target (delegation calls; its id must match)
+--   target              the resolved delegate target { agent_id, title, fingerprint } (delegation
+--                       calls; delegate.lua), its agent_id must match
+--   target_failure      { reason, error } when the target could not be resolved
 --   browser_binding     the stable Attention UI action binding, or nil
 -- The approval settings (meta.approval), the title, the description and the
 -- fingerprint all come from `entry`, so they describe the same deployment.
@@ -38,6 +40,8 @@ local consts = require("consts")
 --                                              never runs it and reports this error
 --   { outcome = "arguments", error }           arguments did not decode; error is the caller's text
 --   { outcome = "changed_before_run", error }  the call does not name what would run
+--   { outcome = "agent_not_found", error }     the delegate target is gone or not shared
+--   { outcome = "agent_unavailable", error }   the delegate target could not be loaded
 --   { outcome = "freeze_failed", error }       the Session could not freeze a valid call
 --                                              (malformed call, nesting, a value that is not
 --                                              JSON-shaped); the gate settles it as not run,
@@ -48,6 +52,8 @@ freeze.OUTCOME = {
     INVALID = "invalid",
     ARGUMENTS = "arguments",
     CHANGED = "changed_before_run",
+    AGENT_NOT_FOUND = "agent_not_found",
+    AGENT_UNAVAILABLE = "agent_unavailable",
     FREEZE_FAILED = "freeze_failed",
 }
 
@@ -218,19 +224,20 @@ function freeze.call(validated: any, env: any): (any, any)
             return changed("The execution context delegates to " .. tostring(merged.to_agent_id)
                 .. ", not to the requested agent " .. target)
         end
-        local target_entry = env.target_entry
-        if type(target_entry) ~= "table" then
-            return changed("The target agent " .. target .. " is not in the registry")
+        local resolved = env.target
+        if type(resolved) ~= "table" then
+            local missing = env.target_failure or {}
+            local message = "The target agent " .. target .. ": " .. tostring(missing.error or "not resolved")
+            if missing.reason == freeze.OUTCOME.AGENT_NOT_FOUND or missing.reason == freeze.OUTCOME.AGENT_UNAVAILABLE then
+                return failure(missing.reason, message)
+            end
+            return freeze_failed(message)
         end
-        if target_entry.id ~= target then
-            return changed("The registry entry " .. tostring(target_entry.id) .. " is not the target agent " .. target)
+        if resolved.agent_id ~= target then
+            return changed("The resolved agent " .. tostring(resolved.agent_id) .. " is not the target agent " .. target)
         end
-        local target_fingerprint, target_err = fingerprint.of_entry(target_entry)
-        if not target_fingerprint then
-            return freeze_failed("The target agent " .. target .. " can't be fingerprinted: " .. tostring(target_err))
-        end
-        delegate_target = { agent_id = target, fingerprint = target_fingerprint }
-        local grant_fingerprint, grant_err = fingerprint.delegation(tool_fingerprint, target_fingerprint)
+        delegate_target = { agent_id = target, fingerprint = resolved.fingerprint }
+        local grant_fingerprint, grant_err = fingerprint.delegation(tool_fingerprint, resolved.fingerprint)
         if not grant_fingerprint then return freeze_failed(grant_err) end
         identity = { registry_id = registry_id, fingerprint = grant_fingerprint, target_agent_id = target }
     end

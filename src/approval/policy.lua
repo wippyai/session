@@ -145,14 +145,21 @@ end
 -- grant for this tool at another deployment fingerprint is suspended with
 -- deployment_changed, so the entry returning to the old deployment does not
 -- restore it silently (only an authenticated user action restores a
--- suspended grant).
+-- suspended grant). The third result is true when a grant that is not revoked
+-- covered this tool at another deployment.
 local function match_grants(effective: any, approval: any, identity: any, grants: any, scope: any)
-    local matched = nil
+    local matched, changed = nil, false
     local suspend = {}
     for _, grant in ipairs(grants or {}) do
-        if type(grant) == "table" and grant.status == consts.GRANT_STATUS.ACTIVE and owned_by_scope(grant, scope) then
+        local owned = type(grant) == "table" and owned_by_scope(grant, scope)
+        if owned and grant.status == consts.GRANT_STATUS.SUSPENDED
+            and grant.suspension_reason == policy.SUSPENSION.DEPLOYMENT_CHANGED
+            and grant_relation(grant, identity) == "changed" then
+            changed = true
+        elseif owned and grant.status == consts.GRANT_STATUS.ACTIVE then
             local relation = grant_relation(grant, identity)
             if relation == "changed" then
+                changed = true
                 suspend[#suspend + 1] = { grant_id = grant.grant_id, reason = policy.SUSPENSION.DEPLOYMENT_CHANGED }
             elseif relation == "covers" then
                 local permitted, reason = grant_permitted(effective, approval.approve_all, grant.scope)
@@ -164,7 +171,7 @@ local function match_grants(effective: any, approval: any, identity: any, grants
             end
         end
     end
-    return matched, suspend
+    return matched, suspend, changed
 end
 
 -- Evaluates one call (built by freeze, with a scope built by the gate).
@@ -174,6 +181,7 @@ end
 --   grant_id   for reason grant
 --   max_scope  for ask: the table's scope before the per-batch rule
 --   suspend    { { grant_id, reason } } grants the caller must suspend
+--   changed_since_allowed  a grant covered this tool before its deployment changed
 --   warnings   tool meta warnings
 function policy.evaluate(call: any, effective: any, grants: any, scope: any): any
     local approval = call.approval
@@ -227,8 +235,9 @@ function policy.evaluate(call: any, effective: any, grants: any, scope: any): an
 
     -- A valid, matching grant. approve_all: false blocks every grant.
     result.identity = call.identity
-    local grant, suspend = match_grants(effective, approval, call.identity, grants, scope)
+    local grant, suspend, changed = match_grants(effective, approval, call.identity, grants, scope)
     result.suspend = suspend
+    result.changed_since_allowed = changed
     if grant then
         result.decision = policy.DECISION.ALLOW
         result.reason = policy.REASON.GRANT

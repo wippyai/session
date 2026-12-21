@@ -198,7 +198,7 @@ local function define_tests()
                     identity = { registry_id = MARKED },
                     delegate_target = { agent_id = "app.agents:target" },
                 },
-                target_entry = { meta = { title = "Billing\u{202E}Agent\nLine" } },
+                target = { title = "Billing\u{202E}Agent\nLine" },
             }, {}, "Caller\u{202E}Agent")
             test.eq(bidi_display.agent, "Caller\\u202eAgent")
             test.eq(bidi_display.target_agent, "Billing\\u202eAgent\\nLine")

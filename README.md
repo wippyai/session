@@ -1190,7 +1190,8 @@ activation and `tool_approval` field in artifact reads stay the same.
   not protect against code that already runs as the user in the browser, such
   as an app page.
 - Where the registry cannot pin a tool version, a small race remains between
-  the recheck at release and the start of the call.
+  the recheck at release and the start of the call. The same holds for the
+  target agent of a delegation: the delegation function loads it again by ID.
 - Deleting a session while its process runs ends that process with an error.
   This was already so before tool approval.
 

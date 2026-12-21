@@ -12,6 +12,7 @@ local REASONS = {
     "denied_by_user", "stopped_by_user", "not_run_batch_stopped", "expired", "stopped",
     "superseded_by_user_message", "interrupted", "approval_ui_unavailable", "limit",
     "changed_before_run", "revoked", "repeated_denied_call", "approval_check_failed",
+    "agent_not_found", "agent_unavailable",
 }
 
 local function define_tests()

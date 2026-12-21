@@ -26,6 +26,11 @@ local function agent_entry(id: string, prompt: string?)
         data = { prompt = prompt or "You help." } }
 end
 
+-- A registry agent as the gate passes it (delegate.lua).
+local function resolved_agent(id: string, prompt: string?)
+    return { agent_id = id, title = id, fingerprint = fingerprint.of_entry(agent_entry(id, prompt)) }
+end
+
 local function validated(overrides: any?)
     local value = {
         call_id = "call_1",
@@ -70,7 +75,7 @@ local function delegation_env(target: string, overrides: any?)
         row_type = "delegation",
         delegation_func_id = DELEGATE,
         entry = entry({ id = DELEGATE, meta = { type = "tool", title = "Delegate" }, data = { method = "run" } }),
-        target_entry = agent_entry(target),
+        target = resolved_agent(target),
     })
     for k, v in pairs(overrides or {}) do value[k] = v end
     return value
@@ -377,20 +382,20 @@ local function define_tests()
             test.neq(a.intent_digest, b.intent_digest)
             test.neq(a.denial_key, b.denial_key)
             local redeployed = frozen_of(delegation_call("app.agents:worker"), delegation_env("app.agents:worker",
-                { target_entry = agent_entry("app.agents:worker", "You help differently.") }))
+                { target = resolved_agent("app.agents:worker", "You help differently.") }))
             test.neq(redeployed.identity.fingerprint, a.identity.fingerprint)
         end)
 
-        it("settles as changed_before_run when the target entry is another agent", function()
+        it("settles as changed_before_run when the resolved target is another agent", function()
             local _, wrong = freeze.call(delegation_call("app.agents:worker"),
-                delegation_env("app.agents:worker", { target_entry = agent_entry("app.agents:admin") }))
+                delegation_env("app.agents:worker", { target = resolved_agent("app.agents:admin") }))
             test.eq(wrong.outcome, "changed_before_run")
         end)
 
         it("puts the full delegate target into the denial key", function()
             local a = frozen_of(delegation_call("app.agents:worker"), delegation_env("app.agents:worker"))
             local redeployed = frozen_of(delegation_call("app.agents:worker"), delegation_env("app.agents:worker",
-                { target_entry = agent_entry("app.agents:worker", "Changed prompt.") }))
+                { target = resolved_agent("app.agents:worker", "Changed prompt.") }))
             test.neq(a.denial_key, redeployed.denial_key)
         end)
 
@@ -398,9 +403,14 @@ local function define_tests()
             local _, no_target = freeze.call(delegation_call("app.agents:worker", { context = {} }),
                 delegation_env("app.agents:worker"))
             test.eq(no_target.outcome, "changed_before_run")
-            local _, no_entry = freeze.call(delegation_call("app.agents:worker"),
-                delegation_env("app.agents:worker", { target_entry = false }))
-            test.eq(no_entry.outcome, "changed_before_run")
+            for _, reason in ipairs({ "agent_not_found", "agent_unavailable" }) do
+                local _, unresolved = freeze.call(delegation_call("app.agents:worker"),
+                    delegation_env("app.agents:worker", { target = false, target_failure = { reason = reason, error = "x" } }))
+                test.eq(unresolved.outcome, reason)
+            end
+            local _, unreadable = freeze.call(delegation_call("app.agents:worker"), delegation_env("app.agents:worker",
+                { target = false, target_failure = { reason = "agent_unreadable", error = "x" } }))
+            test.eq(unreadable.outcome, "freeze_failed")
         end)
     end)
 

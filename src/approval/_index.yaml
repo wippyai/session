@@ -114,12 +114,23 @@ entries:
   - name: fingerprint
     kind: library.lua
     meta:
-      comment: sha256 of canonical JSON - registry entry deployment fingerprints, delegation grant fingerprints, digests
+      comment: sha256 of canonical JSON - registry entry deployment fingerprints, agent fingerprints, delegation grant fingerprints, digests
     source: file://fingerprint.lua
     modules:
       - hash
     imports:
       canonical_json: wippy.session.approval:canonical_json
+
+  # wippy.session.approval:delegate
+  - name: delegate
+    kind: library.lua
+    meta:
+      comment: Resolves the target agent of a delegation call - its registry entry, else the agent the app's resolver supplies - with its title and fingerprint
+    source: file://delegate.lua
+    imports:
+      agent_context: wippy.agent:context
+      fingerprint: wippy.session.approval:fingerprint
+      tool_meta: wippy.session.approval:tool_meta
 
   # wippy.session.approval:freeze
   - name: freeze
@@ -204,6 +215,7 @@ entries:
       card_text: wippy.session.approval:card_text
       names: wippy.session.approval:names
       approval_recovery: wippy.session.approval:recovery
+      delegate: wippy.session.approval:delegate
 
   # wippy.session.approval:commands
   - name: commands
