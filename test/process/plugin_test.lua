@@ -1273,6 +1273,105 @@ local function define_tests()
         end
     end)
 
+    -- A bridge (a bot, a channel) runs the conversation's only session process;
+    -- the owner's chat window shows the card of the request that waits there.
+    describe("Tool approval in a conversation another process holds", function()
+        local HUB, CONN, HOLDER = "window-hub", "window-1", "bridge-session"
+        local fixture = nil :: any
+
+        before_each(function()
+            local ctx, _, batch = fx.crashed_batch({ no_controls = true, calls = {
+                { id = "call-a", registry_id = fx.MARKED, args = { n = 1 } } }, requests = { ["call-a"] = "pending" } })
+            fixture = { ctx = ctx, batch = batch, request = fx.records_by_call(ctx.session_id, batch.batch_id)["call-a"] }
+        end)
+        after_all(function() fx.cleanup() end)
+
+        local function decision(request_id: string, fields: any): any
+            local data: any = { command = "tool_approval", approval_id = fixture.request.approval_id,
+                intent_digest = fixture.request.intent_digest, expected_revision = fixture.request.revision }
+            for key, value in pairs(fields) do data[key] = value end
+            return { topic = consts.PLUGIN_TOPICS.COMMAND, from = HUB, data = { session_id = fixture.ctx.session_id,
+                conn_pid = CONN, request_id = request_id, data = data } }
+        end
+
+        -- Runs the plugin of `user_id` (default the owner) while `holder` runs the session.
+        local function window(script: any, holder: string?, user_id: string?): any
+            local actor = { id = function() return user_id or fixture.ctx.user_id end }
+            mock("process.registry", { register = function() return true end, lookup = function(name)
+                if name == consts.REGISTRY.SESSION .. fixture.ctx.session_id then return holder end
+            end })
+            local ok, run = pcall(run_plugin_script, actor, HUB, script)
+            restore_mock("process.registry")
+            assert(ok, tostring(run))
+            return run
+        end
+
+        local function replies(run: any): {any}
+            local out = {}
+            for _, item in ipairs(run.sent) do
+                if item.payload and item.payload.type == consts.UPSTREAM_TYPES.COMMAND_RESPONSE then out[#out + 1] = item end
+            end
+            return out
+        end
+
+        local function stored(): any
+            return fx.records_by_call(fixture.ctx.session_id, fixture.batch.batch_id)["call-a"]
+        end
+
+        it("approves the waiting call, answers the window and wakes the process that waits, without starting a session", function()
+            local run = window({ decision("approve-1", { decision = "approve" }) }, HOLDER)
+            test.eq(#run.spawned, 0, "a decision needs no session process of its own")
+            test.eq(stored().state, "approved")
+            test.eq(stored().decided_by, fixture.ctx.user_id)
+            local answered = replies(run)
+            test.eq(#answered, 1)
+            test.eq(answered[1].pid, CONN)
+            test.is_true(answered[1].payload.success)
+            test.eq(answered[1].payload.request_id, "approve-1")
+            test.eq(answered[1].payload.approval.state, "approved")
+            local woken = 0
+            for _, item in ipairs(run.sent) do
+                if item.pid == HOLDER and item.topic == consts.TOPICS.APPROVAL_CHANGED then woken = woken + 1 end
+            end
+            test.eq(woken, 1)
+        end)
+
+        it("carries a denial that tells the assistant what to do instead", function()
+            local run = window({ decision("deny-1", { decision = "deny", ["then"] = "continue", reason = "Ask Ann first" }) }, HOLDER)
+            test.eq(#run.spawned, 0)
+            test.eq(stored().state, "denied")
+            test.eq(stored()["then"], "continue")
+            test.eq(stored().reason, "Ask Ann first")
+        end)
+
+        it("lets the first of two decisions win and shows the second what was decided", function()
+            local run = window({ decision("first", { decision = "deny", ["then"] = "stop" }),
+                decision("second", { decision = "approve" }) }, HOLDER)
+            test.eq(stored().state, "denied")
+            local answered = replies(run)
+            test.eq(#answered, 2)
+            test.is_false(answered[2].payload.success)
+            test.eq(answered[2].payload.code, "approval_not_pending")
+            test.eq(answered[2].payload.approval.state, "denied")
+        end)
+
+        it("refuses anyone but the owner of the conversation", function()
+            local run = window({ decision("foreign", { decision = "approve" }) }, HOLDER, "somebody-else")
+            test.eq(#run.spawned, 0)
+            test.eq(stored().state, "pending")
+            local answered = replies(run)
+            test.eq(#answered, 1)
+            test.eq(answered[1].payload.code, "forbidden")
+            test.is_nil(answered[1].payload.approval, "a refused person learns nothing about the request")
+        end)
+
+        it("starts the session as before when no process holds it, so its recovery settles the call", function()
+            local run = window({ decision("late", { decision = "approve" }) }, nil)
+            test.eq(#run.spawned, 1)
+            test.eq(stored().state, "pending")
+        end)
+    end)
+
     describe("Quick reopen after the holder already exited", function()
         for _, outcome in ipairs({ "absent", "not_found", "lookup_error", "deadline" }) do
             it("handles a duplicate refusal with holder lookup " .. outcome, function()
