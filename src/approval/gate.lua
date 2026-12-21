@@ -749,7 +749,8 @@ end
 gate.GRACE_SECONDS = 120
 
 function gate._wait(ctx: any, run: any, waiting: any): (any, string?)
-    local grace_from = nil
+    -- One timer covers the whole grace period, so a wake during it never ends it early.
+    local grace, grace_over = nil, false
     while true do
         local reason = signalled(ctx)
         if reason then return { close_reason = reason }, nil end
@@ -771,21 +772,21 @@ function gate._wait(ctx: any, run: any, waiting: any): (any, string?)
             events.publish_activity(ctx.upstream, current)
         end
         if checked_at >= waiting.deadline then return { close_reason = "deadline" }, nil end
-        -- The grace period and the timers use the clock after the read, so
-        -- the grace period starts no earlier than the gate saw no surface.
+        -- The timers start after the read, so the grace period starts no
+        -- earlier than the gate saw no surface.
         local now = activation.now()
         local cases = { waiting.waiter.channel:case_receive(), after(waiting.deadline - now):case_receive() }
         -- A delivered request waits for its deadline: the grace period is for
         -- a chat window that may come back.
         if activation.live_surfaces(ctx) == 0 and not waiting.delivered then
-            grace_from = grace_from or now
-            local left = grace_from + gate.GRACE_SECONDS - now
-            if left <= 0 then return { close_reason = "grace" }, nil end
-            cases[#cases + 1] = after(left):case_receive()
+            if grace_over then return { close_reason = "grace" }, nil end
+            grace = grace or after(gate.GRACE_SECONDS)
+            cases[#cases + 1] = grace:case_receive()
         else
-            grace_from = nil
+            grace, grace_over = nil, false
         end
-        channel.select(cases)
+        local selected = channel.select(cases)
+        grace_over = grace_over or (grace ~= nil and selected.channel == grace)
     end
 end
 

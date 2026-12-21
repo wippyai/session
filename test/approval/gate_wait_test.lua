@@ -257,6 +257,27 @@ local function define_tests()
             test.is_true(has_continue(result))
         end)
 
+        it("keeps the whole grace period when a wake comes just after a full second of the clock", function()
+            approval_gate.GRACE_SECONDS = 2
+            local ctx = new_ctx({ live = 1 })
+            local base, offset = time.now():unix(), 0
+            activation._now = function() return base + offset end
+            local op, batch = round(ctx, { { id = "call-a", registry_id = MARKED, args = { n = 1 } } })
+            local handle = start(ctx, op)
+            pending(ctx, batch.batch_id, 1)
+            local lost = time.now()
+            ctx.approval_surfaces = { live = 0, revision = 2 }
+            ctx.approval_wake:notify("surfaces")
+            time.sleep("300ms")
+            offset = 2
+            ctx.approval_wake:notify("surfaces")
+            local _, err = finish(handle)
+            test.is_nil(err)
+            test.eq(assert(approval_repo.get_batch(nil, batch.batch_id)).close_reason, "grace")
+            local waited = time.now():sub(lost):milliseconds()
+            test.is_true(waited >= 1900, "waited " .. tostring(waited) .. " ms")
+        end)
+
         it("starts the grace period when the gate sees no surface, not when its state read began", function()
             -- During the gate's first state read the clock moves past the
             -- grace period and the last surface goes away. The grace period
