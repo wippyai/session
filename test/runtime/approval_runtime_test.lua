@@ -1711,7 +1711,7 @@ local function define_attention_tests()
                     request_id = request_id, data = { text = "Continue.", runtime_context = { attention = {
                         host_instance_id = "host-1", agent_actions_enabled = true, availability = declaration,
                     } } } }))
-                local called = await(function(topic, data)
+                local called, called_at = await(function(topic, data)
                     return topic == "approval:provider_call" and data.session_id == session_id
                 end, "Attention model request", since)
                 local offered = await(function(topic, data)
@@ -1720,7 +1720,8 @@ local function define_attention_tests()
                 test.eq(#offered.tools, expected_tools)
                 local encoded = json.encode(called.messages)
                 test.eq(encoded:find("Attention is unavailable:", 1, true) ~= nil, expected_note)
-                await(status_of(session_id, STATUS.IDLE), "Attention turn idle", since)
+                -- An idle before the model call belongs to the start or to an earlier turn.
+                await(status_of(session_id, STATUS.IDLE), "Attention turn idle", called_at)
                 return since
             end
             local full = attention_fixtures.fixture("declaration_full.json")
@@ -1741,14 +1742,14 @@ local function define_attention_tests()
             local since = mark()
             assert(process.send(handle:session_pid(), consts.TOPICS.MESSAGE, { request_id = uuid.v7(),
                 data = { type = "user", text = "Continue without a browser." } }))
-            local called = await(function(topic, data) return topic == "approval:provider_call" and data.session_id == session_id end,
+            local called, called_at = await(function(topic, data) return topic == "approval:provider_call" and data.session_id == session_id end,
                 "non-browser model request", since)
             local offered = await(function(topic, data)
                 return topic == "attention:offered_tools" and data.session_id == session_id
             end, "non-browser Session tools", since)
             test.eq(#offered.tools, 0)
             test.contains(json.encode(called.messages), "Attention is unavailable:")
-            await(status_of(session_id, STATUS.IDLE), "non-browser turn idle", since)
+            await(status_of(session_id, STATUS.IDLE), "non-browser turn idle", called_at)
             test.eq(session_repo.get(session_id).config.attention_announced.message_id, before)
         end)
     end)
