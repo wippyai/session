@@ -36,6 +36,7 @@ local consts = {
         ON_SESSION_END_FUNC_ID = "wippy.session.env:on_session_end_func_id",
         UI_ACTION_TTL_SECONDS = "wippy.session.env:ui_action_ttl_seconds",
         TOOL_APPROVAL_ENFORCEMENT = "wippy.session.env:tool_approval_enforcement",
+        ISOLATE_AGENT_CONTENT = "wippy.session.env:isolate_agent_content",
         APPROVAL_DELIVERY_FUNC_ID = "wippy.session.env:approval_delivery_func_id",
         ENCRYPTION_KEY = "ENCRYPTION_KEY"
     },
@@ -387,6 +388,7 @@ local consts = {
         GC_INTERVAL = "300s",
         UI_ACTION_TTL_SECONDS = 120,
         TOOL_APPROVAL_ENFORCEMENT = "enforce",
+        ISOLATE_AGENT_CONTENT = "protected",
         SESSION_SHOW_TOOL_DETAILS = "none",
         SESSION_SHOW_THINKING = "none",
         DETAILS_VIEWER_CHECK = false,
@@ -495,6 +497,21 @@ function consts.tool_approval_enforcement(): string
     local value, _ = env.get(consts.ENV_IDS.TOOL_APPROVAL_ENFORCEMENT)
     if value == "off" then return "off" end
     return consts.DEFAULTS.TOOL_APPROVAL_ENFORCEMENT
+end
+
+-- Only the exact string "off" disables content isolation; a typo keeps it protected.
+-- Tests replace the raw setting through consts._isolate_agent_content.
+consts._isolate_agent_content = nil :: any
+
+function consts.isolate_agent_content(): string
+    local value
+    if consts._isolate_agent_content then
+        value = consts._isolate_agent_content()
+    else
+        value = env.get(consts.ENV_IDS.ISOLATE_AGENT_CONTENT)
+    end
+    if value == "off" then return "off" end
+    return consts.DEFAULTS.ISOLATE_AGENT_CONTENT
 end
 
 -- The function an approval request goes to when no chat window can show it

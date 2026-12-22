@@ -269,11 +269,15 @@ end
 
 -- True when the content can't run isolated. The Host does not decide from
 -- the content type: it parses any body that parses as JSON and sends every
--- value other than a string to the package loader, which, while isolated,
--- mounts only a Session form tag without event-handler props (every prop
--- becomes an attribute, so `onclick` would run script). Same rule as the
--- Host's isIsolationSafePackage. Content that doesn't parse as JSON, or
--- parses to a string, renders as text, HTML or markdown.
+-- value other than a string to the package loader. While isolated, the loader
+-- mounts only a component-tag package whose tag the Host already trusts in
+-- chat text (`wippy-form`, the app's declared tags and its registry
+-- components), without event-handler props (every prop becomes an attribute,
+-- so `onclick` would run script). The Session can't see the Host's tag list,
+-- so it accepts every component-tag package without such props, and the Host
+-- shows a notice for a tag it doesn't trust. Web-page and ES module packages
+-- and other JSON stay refused. Content that doesn't parse as JSON, or parses
+-- to a string, renders as text, HTML or markdown.
 local function needs_trusted_realm(content)
     local pkg = content
     if type(content) == "string" then
@@ -288,7 +292,7 @@ local function needs_trusted_realm(content)
         return true
     end
     if type(pkg) ~= "table" or pkg.specification ~= form_artifact.SPECIFICATION or type(pkg.wippy) ~= "table"
-        or pkg.wippy.tagName ~= form_artifact.TAG_NAME then
+        or type(pkg.wippy.tagName) ~= "string" or pkg.wippy.tagName == "" then
         return true
     end
     if pkg.props == nil then return false end
@@ -304,8 +308,9 @@ function control_handlers.control_artifacts(ctx, op)
         return nil, "No artifacts provided"
     end
 
-    -- A protected session (tool approval active) shows model content isolated.
+    -- A protected session shows model content isolated unless the operator opts out.
     local protected = type(ctx.config) == "table" and ctx.config.tool_approval ~= nil
+        and consts.isolate_agent_content() ~= "off"
 
     -- The whole batch is checked before anything is written, so a refused
     -- item never leaves the earlier ones created and announced. `pending`
@@ -334,8 +339,8 @@ function control_handlers.control_artifacts(ctx, op)
             if content == nil then content = before.content end
             pending[artifact_data.id] = { kind = kind, content = content }
         end
-        -- A view_ref renders an app page (isolated on the Host); its content is
-        -- page parameters, not a package.
+        -- A view_ref renders a registered app page; its content is page
+        -- parameters, not a package.
         if protected and kind ~= consts.ARTIFACT_TYPES.VIEW_REF and needs_trusted_realm(content) then
             return reject("isolation_required", "This session requires tool approval, so JSON or packaged web "
                 .. "content can't be shown. You can return the content as HTML or markdown instead.")

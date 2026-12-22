@@ -21,9 +21,13 @@ local IFRAME_TAG = '{"specification":"wippy-component-tag-1.0","wippy":{"tagName
     .. '"props":{"src":"https://example.com"}}'
 local SAFE_FORM = '{"specification":"wippy-component-tag-1.0","wippy":{"tagName":"wippy-form"},'
     .. '"props":{"title":"Form"}}'
+-- A registry component tag: the Host mounts it isolated when the app trusts the tag.
+local REGISTRY_TAG = '{"specification":"wippy-component-tag-1.0","wippy":{"tagName":"example-reaction-bar"},'
+    .. '"props":{"count":"3"}}'
 local PLAIN_JSON = '{"rows":[1,2,3]}'
 -- The Host parses any content that parses as JSON, whatever its content
--- type, and mounts no value other than a string or a safe form while isolated.
+-- type, and while isolated mounts no value other than a string or a component
+-- tag without event props.
 local NOT_ISOLATABLE = {
     { name = "web-page package", content = WEB_PAGE },
     { name = "web-page package as text/html", content = WEB_PAGE, content_type = "text/html" },
@@ -36,7 +40,13 @@ local NOT_ISOLATABLE = {
     { name = "JSON boolean", content = "true" },
     { name = "JSON null", content = "null" },
     { name = "ES module package", content = ES_MODULE },
-    { name = "w-iframe tag", content = IFRAME_TAG },
+    { name = "component tag with onclick", content = '{"specification":"wippy-component-tag-1.0",'
+        .. '"wippy":{"tagName":"example-reaction-bar"},"props":{"count":"3","onclick":"parent.approve()"}}' },
+    { name = "component tag without a tag name", content = '{"specification":"wippy-component-tag-1.0","wippy":{}}' },
+    { name = "component tag with an empty tag name", content = '{"specification":"wippy-component-tag-1.0",'
+        .. '"wippy":{"tagName":""}}' },
+    { name = "component tag whose props are not an object", content = '{"specification":"wippy-component-tag-1.0",'
+        .. '"wippy":{"tagName":"example-reaction-bar"},"props":"count"}' },
     { name = "wippy-form with onclick", content = '{"specification":"wippy-component-tag-1.0",'
         .. '"wippy":{"tagName":"wippy-form"},"props":{"title":"Form","onclick":"parent.approve()"}}' },
     { name = "wippy-form with ONCLICK", content = '{"specification":"wippy-component-tag-1.0",'
@@ -833,10 +843,13 @@ local function define_tests()
 
     -- EE2-2712: a package runs with the user's token or in the Host realm,
     -- so it cannot be isolated. A protected session refuses it before
-    -- anything is written; an unprotected session stores it as before.
+    -- anything is written by default; an unprotected session or an explicit
+    -- isolate_agent_content = "off" stores it as before.
     describe("packaged content and tool approval (real writer + DB)", function()
         local session_id = uuid.v7()
         local context_id = uuid.v7()
+        local isolation_value = nil :: string?
+        local saved_isolation = consts._isolate_agent_content
 
         before_all(function()
             wait_for_boot.run()
@@ -851,6 +864,15 @@ local function define_tests()
         after_all(function()
             session_repo.delete(session_id)
             context_repo.delete(context_id)
+        end)
+
+        before_each(function()
+            isolation_value = nil
+            consts._isolate_agent_content = function() return isolation_value end
+        end)
+
+        after_each(function()
+            consts._isolate_agent_content = saved_isolation
         end)
 
         local function new_ctx(protected: boolean): any
@@ -875,6 +897,62 @@ local function define_tests()
         local function rejected_text(result: any): string
             return tostring(type(result) == "table" and result.rejected or nil)
         end
+
+        it("stores and announces component and web-page packages in protected sessions when isolate_agent_content is off", function()
+            isolation_value = "off"
+            for _, content in ipairs({ ES_MODULE, WEB_PAGE }) do
+                local ctx = new_ctx(true)
+                local announced, messages = {}, {}
+                ctx.upstream.update_session = function(_self, update)
+                    announced[#announced + 1] = update
+                end
+                ctx.upstream.send_message_update = function(_self, id, kind, payload)
+                    messages[#messages + 1] = { id = id, kind = kind, payload = payload }
+                end
+                local before = stored_count()
+                local result, err = control_handlers.control_artifacts(ctx, { artifacts = {
+                    json_artifact(content),
+                } })
+                test.is_nil(err)
+                test.is_nil(result.rejected)
+                test.eq(#result.created_artifacts, 1)
+                test.eq(stored_count() - before, 1)
+                local id = result.created_artifacts[1].artifact_id
+                local artifact: any = assert(artifact_repo.get(id))
+                test.eq(artifact.content, content)
+                test.eq(artifact.meta.content_type, consts.CONTENT_TYPES.JSON)
+                test.eq(#announced, 1)
+                test.eq(announced[1].artifact_added, id)
+                test.eq(#messages, 1)
+                test.eq(messages[1].kind, "artifact")
+                test.eq(messages[1].payload.artifact_id, id)
+                test.eq(messages[1].payload.message_id, messages[1].id)
+                test.not_nil(messages[1].id)
+                test.eq(ctx.config.tool_approval, PROTECTED_ACTIVATION)
+            end
+        end)
+
+        it("refuses packages in protected sessions when isolate_agent_content is missing or misspelt", function()
+            for _, setting in ipairs({ { name = "missing" }, { name = "Off", value = "Off" },
+                { name = "false", value = "false" } }) do
+                isolation_value = setting.value
+                for _, content in ipairs({ ES_MODULE, WEB_PAGE }) do
+                    local ctx = new_ctx(true)
+                    local announcements = 0
+                    ctx.upstream.update_session = function() announcements = announcements + 1 end
+                    ctx.upstream.send_message_update = function() announcements = announcements + 1 end
+                    local before = stored_count()
+                    local result, err = control_handlers.control_artifacts(ctx, { artifacts = {
+                        json_artifact(content),
+                    } })
+                    test.is_nil(err, setting.name)
+                    test.eq(string.sub(rejected_text(result), 1, #"isolation_required:"),
+                        "isolation_required:", setting.name)
+                    test.eq(stored_count(), before, setting.name)
+                    test.eq(announcements, 0, setting.name)
+                end
+            end
+        end)
 
         it("refuses each content that cannot run isolated, whatever its content type, and writes nothing", function()
             for _, case in ipairs(NOT_ISOLATABLE) do
@@ -913,7 +991,7 @@ local function define_tests()
                     stored = PLAIN_JSON, update = { content = ES_MODULE } },
                 -- The stored package, a title change only.
                 { name = "stored package", stored_type = consts.CONTENT_TYPES.JSON,
-                    stored = IFRAME_TAG, update = { title = "Renamed" } },
+                    stored = ES_MODULE, update = { title = "Renamed" } },
             }
             for _, case in ipairs(cases) do
                 local id = uuid.v7()
@@ -953,7 +1031,7 @@ local function define_tests()
             -- A stored package that an earlier item replaces with HTML: a
             -- later item that changes only the title leaves HTML behind.
             local id = uuid.v7()
-            test.eq(ctx.writer:create_artifact(id, consts.ARTIFACT_TYPES.INLINE, "Data", IFRAME_TAG,
+            test.eq(ctx.writer:create_artifact(id, consts.ARTIFACT_TYPES.INLINE, "Data", ES_MODULE,
                 { content_type = consts.CONTENT_TYPES.JSON }), id)
             local result, err = control_handlers.control_artifacts(ctx, { artifacts = {
                 { id = id, content = "<p>Report</p>", content_type = consts.CONTENT_TYPES.HTML },
@@ -981,7 +1059,7 @@ local function define_tests()
                 -- A stored package: the first item replaces its content with
                 -- the value, the second changes only the title.
                 local id = uuid.v7()
-                test.eq(ctx.writer:create_artifact(id, consts.ARTIFACT_TYPES.INLINE, "Data", IFRAME_TAG,
+                test.eq(ctx.writer:create_artifact(id, consts.ARTIFACT_TYPES.INLINE, "Data", ES_MODULE,
                     { content_type = consts.CONTENT_TYPES.JSON }), id, name)
                 local updated, update_err = control_handlers.control_artifacts(ctx, { artifacts = {
                     { id = id, content = value },
@@ -990,7 +1068,7 @@ local function define_tests()
                 test.is_nil(update_err, name)
                 test.contains(rejected_text(updated), "isolation_required: ", name .. ": two-item update")
                 local artifact: any = assert(artifact_repo.get(id))
-                test.eq(artifact.content, IFRAME_TAG, name)
+                test.eq(artifact.content, ES_MODULE, name)
                 test.eq(artifact.title, "Data", name)
 
                 -- Not protected: the isolation check refuses nothing.
@@ -1008,24 +1086,29 @@ local function define_tests()
             end
         end)
 
-        it("stores a Session form tag without event props, HTML, markdown, a view_ref and a JSON string", function()
+        it("stores component tags without event props, HTML, markdown, a view_ref and a JSON string", function()
             local ctx = new_ctx(true)
             local before = stored_count()
             local result, err = control_handlers.control_artifacts(ctx, { artifacts = {
                 json_artifact(SAFE_FORM),
                 { title = "Page", content = "<p>Hello</p>", content_type = consts.CONTENT_TYPES.HTML },
                 { title = "Notes", content = "# Notes", content_type = consts.CONTENT_TYPES.MARKDOWN },
-                -- The Host renders a view_ref isolated; its params are not a package.
+                -- The Host renders a view_ref as an app page; its params are not a package.
                 { title = "App page", type = consts.ARTIFACT_TYPES.VIEW_REF, page_id = "app:report_page",
                     content_type = consts.CONTENT_TYPES.JSON, params = { specification = "wippy-component-1.0" },
                     instructions = false },
                 -- A JSON string renders as text.
                 json_artifact('"hello"'),
+                -- Any component tag without event props: the Host decides whether it trusts the tag.
+                json_artifact(REGISTRY_TAG),
+                json_artifact(IFRAME_TAG),
             } })
             test.is_nil(err)
             test.is_nil(result.rejected)
-            test.eq(#result.created_artifacts, 5)
-            test.eq(stored_count() - before, 5)
+            test.eq(#result.created_artifacts, 7)
+            test.eq(stored_count() - before, 7)
+            local tag: any = assert(artifact_repo.get(result.created_artifacts[6].artifact_id))
+            test.eq(tag.content, REGISTRY_TAG)
 
             -- An update of a stored Session form tag without event props.
             local form_id = result.created_artifacts[1].artifact_id

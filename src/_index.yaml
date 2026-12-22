@@ -1,4 +1,4 @@
-version: "0.9.8" # x-release-please-version
+version: "0.9.11" # x-release-please-version
 namespace: wippy.session
 
 entries:
@@ -170,6 +170,8 @@ entries:
     targets:
       - entry: wippy.session.process:context_cleanup.service
         path: .host
+      - entry: wippy.session.process:private_tools_scan.service
+        path: .host
       - entry: wippy.session.env:default_host
         path: ".default"
     default: "app:processes"
@@ -237,6 +239,15 @@ entries:
         path: ".default"
     default: "enforce"
 
+  - name: isolate_agent_content
+    kind: ns.requirement
+    meta:
+      description: "Content isolation for protected sessions: protected (default) or off. Must match the Web Host toolApproval.isolateAgentContent option; with both off, model-authored content runs with the user's token and can act as the user"
+    targets:
+      - entry: wippy.session.env:isolate_agent_content
+        path: ".default"
+    default: "protected"
+
   - name: delegation_func_id
     kind: ns.requirement
     meta:
@@ -294,6 +305,8 @@ entries:
       - entry: wippy.session.env:ui_action_ttl_seconds
         path: ".storage"
       - entry: wippy.session.env:tool_approval_enforcement
+        path: ".storage"
+      - entry: wippy.session.env:isolate_agent_content
         path: ".storage"
       - entry: wippy.session.env:approval_delivery_func_id
         path: ".storage"
