@@ -147,22 +147,20 @@ local function define_tests()
             test.eq(#events_of(calls, "settled"), 0, "a decision from the delivery path closes its own item")
         end)
 
-        it("delivers every argument in full beside the shortened card", function()
+        it("names the arguments of a 1 MB call without carrying their values", function()
             local calls = deliveries()
             local ctx = new_ctx({ live = 0 })
-            local note = string.rep("A long note.\n", 1000)
+            local note = string.rep("0123456789abcde\n", 65536)
             local op = round(ctx, {
                 { id = "call-1", registry_id = ACTION, name = "manage_issues",
                     args = { action = "delete_issue", id = "7", note = note } },
             })
             local handle = start(ctx, op)
             local requested = requested_for(calls, 1)[1]
-            test.is_true(#requested.display.cut > 0, "the card preview is shortened")
-            test.eq(#requested.arguments, 3)
-            test.eq(requested.arguments[1].name, "id", "the sentence names it")
-            test.eq(requested.arguments[1].value, "7")
-            test.eq(requested.arguments[3].name, "note")
-            test.eq(requested.arguments[3].value, note)
+            local names = {}
+            for index, argument in ipairs(requested.arguments) do names[index] = argument.name end
+            test.eq(table.concat(names, ","), "id,action,note", "the sentence's argument comes first")
+            test.is_true(#json.encode(requested) < 16384, "the request stays small")
             assert(decide(ctx, requested, "deny"))
             finish(handle)
         end)

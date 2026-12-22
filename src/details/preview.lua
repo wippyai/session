@@ -162,24 +162,6 @@ function preview.escape(s: string): string
     return table.concat(tokens)
 end
 
--- A whole string as readable text: line breaks, tabs, quotes and backslashes
--- stay, every other invisible character shows as its escape.
-function preview.plain(s: string): string
-    local out, i = {}, 1
-    while i <= #s do
-        local cp, len = decode_at(s, i)
-        if cp == nil then
-            out[#out + 1] = string.format("\\x%02x", s:byte(i))
-        elseif cp ~= 0x0A and cp ~= 0x09 and hidden(cp) then
-            out[#out + 1] = escape_codepoint(cp)
-        else
-            out[#out + 1] = s:sub(i, i + len - 1)
-        end
-        i = i + len
-    end
-    return table.concat(out)
-end
-
 -- The display tokens of a string, at most `limit` of them: each token is one
 -- character or one escape, so a cut at a token never splits either.
 function preview.tokens(s: string, limit: integer?): {string}
@@ -402,21 +384,16 @@ local function render_string(s: string, path: string, budget: integer, state: an
     return table.concat(kept) .. note, total + cost(note) + 2
 end
 
--- The decimal text of a number a JSON client can't hold exactly, or nil.
-function preview.exact_digits(value: number): string?
-    if math.type(value) == "integer" then
-        if value > SAFE_INTEGER or value < -SAFE_INTEGER then return string.format("%d", value) end
-    elseif value >= TWO_53 or value <= -TWO_53 then
-        return string.format("%.17g", value)
-    end
-    return nil
-end
-
 local function render_number(value: number, path: string, state: any): (any, integer)
-    local digits = preview.exact_digits(value)
-    if digits then
+    if math.type(value) == "integer" then
+        if value > SAFE_INTEGER or value < -SAFE_INTEGER then
+            state.numbers[#state.numbers + 1] = path
+            local text, text_cost = marker(string.format("%d", value))
+            return text, text_cost
+        end
+    elseif value >= TWO_53 or value <= -TWO_53 then
         state.numbers[#state.numbers + 1] = path
-        local text, text_cost = marker(digits)
+        local text, text_cost = marker(string.format("%.17g", value))
         return text, text_cost
     end
     return value, #(json.encode(value) or "0")
