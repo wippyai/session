@@ -78,6 +78,47 @@ local function define_tests()
                 "Notify ana@x.com, (none), bob@x.com")
         end)
 
+        it("lists every argument uncut, the sentence's arguments first", function()
+            local body = string.rep("Dear team,\nthe \"plan\" is in C:\\share.\n", 400)
+            local list = card_text.arguments(
+                { subject = "Plan", to = { "ana@x.com", "bob@x.com", "eve@x.com", "warehouse@x.com" }, body = body, cc = json.null },
+                nil, "Send mail to {to}: {subject}", { properties = { to = { title = "Recipients" } } })
+            local names = {}
+            for index, argument in ipairs(list) do names[index] = argument.name end
+            test.eq(table.concat(names, ","), "to,subject,body,cc")
+            test.eq(list[1].label, "Recipients")
+            test.eq(list[2].label, "subject", "an argument without a title keeps its name")
+            test.eq(#list[1].value, 4)
+            test.eq(list[1].value[4], "warehouse@x.com")
+            test.eq(list[3].value, body, "a long text keeps its lines, quotes and backslashes")
+            test.is_nil(list[4].value)
+        end)
+
+        it("lists arguments with masks, exact digits and visible invisible characters", function()
+            local list = card_text.arguments({
+                api_key = "SECRET", auth = { token = "T0KEN", user = "ana" }, file = "abc\u{202E}txt.exe",
+                id = 9007199254740993, deep = { a = { b = { c = { d = { e = { f = { g = "end" } } } } } } }, on = false,
+            }, { "/api_key", "/auth/token" })
+            local values = {}
+            for _, argument in ipairs(list) do values[argument.name] = argument.value end
+            test.eq(values.api_key, "[hidden: sensitive]")
+            test.eq(values.auth.token, "[hidden: sensitive]")
+            test.eq(values.auth.user, "ana")
+            test.eq(values.file, "abc\\u202etxt.exe")
+            test.eq(values.id, "9007199254740993")
+            test.eq(values.deep.a.b.c.d.e.f.g, "end")
+            test.eq(values.on, false)
+        end)
+
+        it("lists nothing for a call without arguments and one entry for arguments that are no object", function()
+            test.eq(#card_text.arguments({}), 0)
+            local list = card_text.arguments({ "a", "b" })
+            test.eq(#list, 1)
+            test.eq(list[1].label, "Arguments")
+            test.eq(list[1].value[2], "b")
+            test.eq(card_text.arguments({ key = "x" }, { "" })[1].value, "[hidden: sensitive]")
+        end)
+
         it("refuses a malformed template so the card keeps its default line", function()
             for _, template in ipairs({ "Send {to", "Send to}", "Send {}", "Send {a..b}", "Send {a b}", "{a{b}}" }) do
                 local text, err = card_text.render(template, { to = "x" })
