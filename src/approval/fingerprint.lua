@@ -31,8 +31,27 @@ function fingerprint.of_entry(entry: any): (string?, string?)
     return fingerprint.digest({ kind = entry.kind, meta = entry.meta or {}, data = entry.data or {} })
 end
 
+-- How an agent is presented and when it was edited: not part of what it does.
+local AGENT_PRESENTATION = {
+    name = true, title = true, description = true, comment = true, icon = true,
+    created_at = true, updated_at = true,
+}
+
+-- Fingerprint of an agent spec, for an agent no registry entry holds. It
+-- covers every field but the presentation ones (instructions, model, tools,
+-- traits with their context, delegates, options), so a field added later is
+-- covered too.
+function fingerprint.of_agent(spec: any): (string?, string?)
+    if type(spec) ~= "table" then return nil, "an agent spec is required" end
+    local covered = {}
+    for key, value in pairs(spec) do
+        if not AGENT_PRESENTATION[key] then covered[key] = value end
+    end
+    return fingerprint.digest({ agent = covered })
+end
+
 -- The grant fingerprint of a delegation call: the delegation function's
--- entry and the target agent's entry together, so a change to either one
+-- entry and the target agent's fingerprint together, so a change to either one
 -- needs fresh consent (a delegation grant key holds the delegation function
 -- ID, the resolved target agent ID and its fingerprint).
 function fingerprint.delegation(function_fingerprint: string, target_fingerprint: string): (string?, string?)

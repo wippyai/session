@@ -121,8 +121,8 @@ local function valid_fields(data: any, record: any): boolean
     return data.approve_all_scope == nil
 end
 
-local function grant_reply(grant: any): any
-    return approval_projection.grant(grant)
+local function grant_reply(grant: any, dbtx: any?): any
+    return approval_projection.grant(grant, dbtx)
 end
 
 -- Receipts retain their original public values, but visibility is checked
@@ -143,7 +143,7 @@ function commands.replay_reply(dbtx: any, session_id: string, stored: any): (any
         if grants[id] ~= nil then return grants[id] end
         local grant, err = approval_repo.get_grant(dbtx, id)
         if not grant then return nil, err or "Receipt grant not found" end
-        local public = grant.session_id == session_id and grant_reply(grant) ~= nil
+        local public = grant.session_id == session_id and grant_reply(grant, dbtx) ~= nil
         if grant.source_approval_id then
             local source, source_err = read_approval(grant.source_approval_id)
             if not source then return nil, source_err end
@@ -364,7 +364,7 @@ function commands.decide_tx(dbtx: any, session_id: string, data: any, sender: st
         response = {
             approval = events.command_record(latest_clicked or record),
             approvals = reply_records,
-            grant = grant_reply(grant),
+            grant = grant_reply(grant, dbtx),
         },
         records = records,
         closed_records = closed_records,
@@ -390,7 +390,7 @@ local function revoke(dbtx: any, ctx: any, data: any, sender: string): (any, any
     local revoked, revoke_err, current = approval_repo.revoke_grant(dbtx, ctx.session_id, grant.grant_id,
         grant.revision, sender)
     if not revoked then return nil, revoke_err, current end
-    return { response = { grant = grant_reply(revoked) }, grant_changed = true }
+    return { response = { grant = grant_reply(revoked, dbtx) }, grant_changed = true }
 end
 
 -- Replies with an error code and the committed records that go with it.

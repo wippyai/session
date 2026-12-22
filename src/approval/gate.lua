@@ -4,6 +4,7 @@ local consts = require("consts")
 local approval_repo = require("approval_repo")
 local message_repo = require("message_repo")
 local approval_recovery = require("approval_recovery")
+local delegate = require("delegate")
 local freeze = require("freeze")
 local fingerprint = require("fingerprint")
 local policy = require("policy")
@@ -126,17 +127,43 @@ local function browser_binding(op: any, registry_id: any): any
     }
 end
 
+-- The not-run reason of a delegation whose target agent does not resolve, by
+-- freeze outcome.
+local AGENT_REASON: {[string]: string} = {
+    [freeze.OUTCOME.AGENT_NOT_FOUND] = events.REASON.AGENT_NOT_FOUND,
+    [freeze.OUTCOME.AGENT_UNAVAILABLE] = events.REASON.AGENT_UNAVAILABLE,
+}
+
+local CHANGED_AGENT_NOTE = "This agent was changed since you allowed it."
+
+-- Resolves the target agent of a delegation call: { target } or { failure };
+-- nil for any other call. Never inside a transaction (delegate.lua). An agent
+-- that was evaluated as a registry entry and has none any more is changed,
+-- whatever the resolver answers for its id.
+local function resolve_target(item: any): any
+    if item.row_type ~= consts.MSG_TYPE.DELEGATION then return nil end
+    local target_id = freeze.delegate_target_id(item.validated)
+    if not target_id then return nil end
+    local target, failure = delegate.resolve(target_id)
+    local evaluated = item.target
+    if evaluated and evaluated.registered and (target or failure).registered == false then
+        return { failure = { reason = freeze.OUTCOME.CHANGED, error = "it is no longer registered" } }
+    end
+    return { target = target, failure = failure }
+end
+
 -- The freeze environment of one call (freeze.lua). The tool entry and the
 -- delegate target's entry are read now, so a release recheck sees the
 -- deployment that would run.
-local function freeze_env(ctx: any, op: any, item: any, session_context: any): any
-    local target_id = item.row_type == consts.MSG_TYPE.DELEGATION and freeze.delegate_target_id(item.validated) or nil
+local function freeze_env(ctx: any, op: any, item: any, session_context: any, resolved: any): any
+    resolved = resolved or {}
     return {
         session_context = session_context,
         row_type = item.row_type,
         delegation_func_id = ctx.config and ctx.config.delegation_func_id,
         entry = tool_meta.entry(item.registry_id),
-        target_entry = target_id and tool_meta.entry(target_id) or nil,
+        target = resolved.target,
+        target_failure = resolved.failure,
         browser_binding = browser_binding(op, item.registry_id),
     }
 end
@@ -186,8 +213,8 @@ local function freeze_calls(ctx: any, op: any, env: any): ({any}?, string?)
         elseif type(validated) ~= "table" then
             failure = { outcome = freeze.OUTCOME.FREEZE_FAILED, error = "The call has no validated entry" }
         else
-            local call_env = freeze_env(ctx, op, item, env.session_context)
-            item.target_entry = call_env.target_entry
+            local call_env = freeze_env(ctx, op, item, env.session_context, resolve_target(item))
+            item.target = call_env.target
             frozen, failure = freeze.call(validated, call_env)
         end
         if frozen then
@@ -208,6 +235,12 @@ local function freeze_calls(ctx: any, op: any, env: any): ({any}?, string?)
             elseif outcome == freeze.OUTCOME.CHANGED then
                 item.kind = KIND.NOT_RUN
                 item.reason = events.REASON.CHANGED_BEFORE_RUN
+            elseif AGENT_REASON[outcome] then
+                item.kind = KIND.NOT_RUN
+                item.reason = AGENT_REASON[outcome]
+                ;(gate._logger or logger):warn("the target agent of a delegation could not be resolved; it does not run", {
+                    session_id = ctx.session_id, call_id = call.id, outcome = outcome,
+                })
             else
                 item.kind = KIND.NOT_RUN
                 item.reason = events.REASON.APPROVAL_CHECK_FAILED
@@ -306,15 +339,14 @@ local function session_scope_tools(ctx: any): {any}
             local target = tool.agent_id
             if type(target) == "string" and target ~= "" then
                 local entry = tool_meta.entry(delegation_id)
-                local target_entry = tool_meta.entry(target)
+                local resolved = delegate.resolve(target)
                 local function_fingerprint = entry and fingerprint.of_entry(entry) or nil
-                local target_fingerprint = target_entry and fingerprint.of_entry(target_entry) or nil
-                local grant_fingerprint = function_fingerprint and target_fingerprint
-                    and fingerprint.delegation(function_fingerprint, target_fingerprint) or nil
+                local grant_fingerprint = function_fingerprint and resolved
+                    and fingerprint.delegation(function_fingerprint, resolved.fingerprint) or nil
                 local required = ctx.tool_approval_policy and ctx.tool_approval_policy.require
                 if grant_fingerprint and (required == "all" or required == "all_strict")
                     and tool_meta.approve_all(entry) ~= false then
-                    tools[#tools + 1] = { registry_id = delegation_id, title = tool_meta.title(target_entry, target),
+                    tools[#tools + 1] = { registry_id = delegation_id, title = resolved.title,
                         fingerprint = grant_fingerprint, target_agent_id = target }
                 end
             else
@@ -404,7 +436,11 @@ local function display_for(item: any, items: {any}, agent_title: string): any
         batch_peers = peers,
     }
     if frozen.delegate_target then
-        display.target_agent = preview.escape(tool_meta.title(item.target_entry, frozen.delegate_target.agent_id))
+        display.target_agent = preview.escape(tostring(item.target and item.target.title or frozen.delegate_target.agent_id))
+        if item.evaluation and item.evaluation.changed_since_allowed then
+            display.description = display.description == "" and CHANGED_AGENT_NOTE
+                or CHANGED_AGENT_NOTE .. " " .. display.description
+        end
     end
     return display
 end
@@ -818,10 +854,11 @@ end
 -- run, else the disposition reason: `revoked` when the grant that allowed it
 -- is no longer active or no longer belongs to the session's current owner
 -- (`owner`, read in the release transaction), session and epoch,
--- `intent_changed` when the tool entry, the effective context, the delegate
--- target or the browser binding differ from what was approved.
+-- `agent_not_found` or `agent_unavailable` when the delegate target no longer
+-- resolves, `intent_changed` when the tool entry, the effective context, the
+-- delegate target or the browser binding differ from what was approved.
 local function recheck(dbtx: any, ctx: any, op: any, item: any, record: any, session_context: any, now: number,
-                       owner: string): string?
+                       owner: string, resolved: any): string?
     if record.decided_via == "grant" then
         local grant = approval_repo.get_grant(dbtx, record.grant_id)
         local scope = gate.grant_scope(ctx)
@@ -830,7 +867,8 @@ local function recheck(dbtx: any, ctx: any, op: any, item: any, record: any, ses
             return "revoked"
         end
     end
-    local frozen = freeze.call(item.validated, freeze_env(ctx, op, item, session_context))
+    local frozen, failure = freeze.call(item.validated, freeze_env(ctx, op, item, session_context, resolved))
+    if failure and AGENT_REASON[failure.outcome] then return failure.outcome end
     if not frozen or frozen.intent_digest ~= record.intent_digest then return "intent_changed" end
     if frozen.identity.fingerprint ~= record.fingerprint then return "intent_changed" end
     if frozen.browser_binding ~= nil then
@@ -844,6 +882,8 @@ local DISPOSITION_REASON = {
     revoked = events.REASON.REVOKED,
     intent_changed = events.REASON.CHANGED_BEFORE_RUN,
     superseded = events.REASON.SUPERSEDED,
+    agent_not_found = events.REASON.AGENT_NOT_FOUND,
+    agent_unavailable = events.REASON.AGENT_UNAVAILABLE,
 }
 
 -- The release transaction of a batch: with the session row locked, it
@@ -870,6 +910,9 @@ local function release(ctx: any, op: any, env: any, run: any): (any, string?)
         if session_gone(batch_err) then return deleted_result(items), nil end
         return nil, "Failed to read the session context for the release: " .. tostring(context_err)
     end
+    -- Before the transaction: the resolver reads storage itself.
+    local targets = {}
+    for _, item in ipairs(items) do targets[item.message_id] = resolve_target(item) end
     local now = activation.now()
     local outcome, err = approval_repo.transact(ctx.session_id, function(dbtx)
         local suspended, suspend_err = approval_repo.suspend_grants(dbtx, ctx.session_id, run.suspend)
@@ -933,10 +976,12 @@ local function release(ctx: any, op: any, env: any, run: any): (any, string?)
                 -- during the wait (newly marked, or replaced) may now need
                 -- approval. Only the tool fingerprint counts, not the context.
                 -- No fingerprint fails closed.
-                local frozen = freeze.call(item.validated, freeze_env(ctx, op, item, session_context))
+                local frozen, failure = freeze.call(item.validated,
+                    freeze_env(ctx, op, item, session_context, targets[item.message_id]))
                 local current = frozen and frozen.identity and frozen.identity.fingerprint
                 if type(item.run_fingerprint) ~= "string" or current ~= item.run_fingerprint then
-                    changed_runs[item.message_id] = true
+                    changed_runs[item.message_id] = failure and AGENT_REASON[failure.outcome]
+                        or events.REASON.CHANGED_BEFORE_RUN
                 end
             elseif record then
                 local disposition, why = approval_repo.DISPOSITION.NOT_RUN, nil
@@ -945,7 +990,8 @@ local function release(ctx: any, op: any, env: any, run: any): (any, string?)
                     why = "superseded"
                 elseif record.state == approval_repo.STATE.APPROVED then
                     why = item.reason == events.REASON.PRIVATE_CONFIG_INVALID and "intent_changed"
-                        or recheck(dbtx, ctx, op, item, record, session_context, now, owner)
+                        or recheck(dbtx, ctx, op, item, record, session_context, now, owner,
+                            targets[item.message_id])
                     if not why then disposition = approval_repo.DISPOSITION.DISPATCHED end
                 elseif record.state == approval_repo.STATE.DENIED then
                     why = "denied"
@@ -972,7 +1018,7 @@ local function release(ctx: any, op: any, env: any, run: any): (any, string?)
             if item.kind == KIND.NOT_RUN then
                 call_reason = item.reason
             elseif changed_runs[item.message_id] then
-                call_reason = events.REASON.CHANGED_BEFORE_RUN
+                call_reason = changed_runs[item.message_id]
             elseif why then
                 call_reason = DISPOSITION_REASON[why]
                 if why == "denied" then feedback = record.reason end

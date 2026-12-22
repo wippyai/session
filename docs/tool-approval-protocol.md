@@ -653,6 +653,8 @@ approval IDs, digests or grant IDs.
 | `approval_ui_unavailable` | no live surface after the grace period, or never declared; or, with `approval_delivery` bound, the request could not be delivered | ends, with a notice |
 | `limit` | per-turn cap | ends, with a notice |
 | `changed_before_run` | tool entry, browser binding, context or digest changed before release | continues |
+| `agent_not_found` | the agent a delegation names no longer exists or is not shared with the user (the agent resolver answers a typed `NOT_FOUND` error) | continues |
+| `agent_unavailable` | the agent a delegation names could not be loaded for another reason, or the failure had no type | continues |
 | `revoked` | the grant that allowed the call was revoked, or the session changed owner, before release | continues |
 | `repeated_denied_call` | same call as one denied earlier in this turn | continues |
 | `approval_check_failed` | the Session could not prepare a valid call for the approval check (for example a value that is not JSON-shaped) | continues |
@@ -685,6 +687,14 @@ otherwise clients read them through REST.
 `intent_changed`. The word `stale` is not used for it. A call in the batch
 that needed no approval also settles as `changed_before_run`, with no approval
 record, when its tool entry changed before the release.
+
+A delegation names its target agent. An agent the registry holds is compared by
+its registry entry. Any other agent is loaded through the app's agent resolver,
+the way it is loaded to run, and compared by what it does: every field of its
+spec except name, title, description, comment, icon and timestamps. After such
+a change an Approve all grant for the agent is suspended
+(`deployment_changed`), and the `display.description` of the next request
+starts with "This agent was changed since you allowed it."
 
 `approval_check_failed` comes with the instruction "The tool did not run. Do
 not call it again with the same arguments. The call could not be prepared for

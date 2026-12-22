@@ -55,6 +55,8 @@ events.REASON = {
     REPEATED_DENIED_CALL = "repeated_denied_call",
     APPROVAL_CHECK_FAILED = "approval_check_failed",
     PRIVATE_CONFIG_INVALID = "private_approval_config_invalid",
+    AGENT_NOT_FOUND = "agent_not_found",
+    AGENT_UNAVAILABLE = "agent_unavailable",
 }
 local REASON = events.REASON
 
@@ -106,6 +108,14 @@ local TEXT = {
     [REASON.CHANGED_BEFORE_RUN] = {
         instruction = "The tool did not run, because the call changed before it could run.",
         text = "Not run: the call changed before it could run.",
+    },
+    [REASON.AGENT_NOT_FOUND] = {
+        instruction = DO_NOT_REPEAT .. " The agent it names no longer exists, or it is not shared with the user.",
+        text = "Not run: the agent no longer exists, or it is not shared with you.",
+    },
+    [REASON.AGENT_UNAVAILABLE] = {
+        instruction = "The tool did not run, because the agent it names could not be loaded.",
+        text = "Not run: the agent could not be loaded.",
     },
     [REASON.REVOKED] = {
         instruction = "The tool did not run, because the permission that allowed it was withdrawn.",
