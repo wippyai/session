@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.9.11](https://github.com/wippyai/session/compare/v0.9.10...v0.9.11) (2026-12-21)
+
+
+### Features
+
+* **approval:** store component-tag packages without on* props in protected sessions ([#171](https://github.com/wippyai/session/issues/171)) ([1232afd](https://github.com/wippyai/session/commit/1232afd954fc394dd276205320ef1eb012384502))
+
+## [0.9.10](https://github.com/wippyai/session/compare/v0.9.9...v0.9.10) (2026-12-21)
+
+
+### Bug Fixes
+
+* **attention:** answer a connection that cannot be monitored with its own code ([8339172](https://github.com/wippyai/session/commit/8339172433743ba90c3b88dd2da0f26ea66c63b9))
+
+## [0.9.9](https://github.com/wippyai/session/compare/v0.9.8...v0.9.9) (2026-12-21)
+
+
+### Features
+
+* **approval:** isolate_agent_content setting turns the package refusal off ([#167](https://github.com/wippyai/session/issues/167)) ([cb5f2bb](https://github.com/wippyai/session/commit/cb5f2bb9ed79a7283fc94be8ff5a35b0e2567a3c))
+
 ## [0.9.8](https://github.com/wippyai/session/compare/v0.9.7...v0.9.8) (2026-12-21)
 
 

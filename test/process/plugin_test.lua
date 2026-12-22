@@ -3731,6 +3731,22 @@ local function define_tests()
             test.eq(replies[1].code, "surface_unavailable")
         end)
 
+        it("answers an attention declaration whose connection can't be monitored with its own code", function()
+            local groups = {}
+            for _, group in ipairs(attention_availability.GROUPS) do groups[group] = { available = true } end
+            local attention = { topic = consts.PLUGIN_TOPICS.COMMAND, from = SURFACE_HUB, data = {
+                session_id = first, conn_pid = "conn-1", request_id = "req-attention",
+                data = { command = "attention_availability", availability = {
+                    surface_id = "surface-1", revision = 1, groups = groups,
+                } },
+            } }
+            local run = run_surfaces({ open(first, "conn-1"), attention }, "not allowed to monitor")
+            local replies = sent_to(run, "conn-1", consts.TOPIC_PREFIXES.SESSION .. first)
+            test.eq(#replies, 1)
+            test.is_false(replies[1].success)
+            test.eq(replies[1].code, "attention_connection_unmonitorable")
+        end)
+
         it("records a declaration sent after a reopen of a live session", function()
             local run = run_surfaces({ open(first, "conn-1"), open(first, "conn-2"), declare(first, "conn-2") })
             test.eq(#run.spawned, 1, "the live session is reopened, not started again")

@@ -13,7 +13,7 @@ permissions:
 
 env:
   WIPPY_TEST_REQUIRE_ADMISSION: "1"
-  FRAMEWORK_REF: 99f518ed45ed3d74c6840e533a907aabd36b5365
+  FRAMEWORK_REF: 2bd926fe21c8d822eed587b5d3349adc7941a30f
 
 jobs:
   lint:
@@ -112,6 +112,9 @@ jobs:
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '22'
+
+      - name: Start with other host, router and server names
+        run: make test-names
 
       - name: Test UI packages
         run: make test-ui

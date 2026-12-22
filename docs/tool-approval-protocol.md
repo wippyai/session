@@ -715,22 +715,42 @@ object copied from that session:
 
 - `tool_approval.active` is `true` when the artifact's session is protected,
   and `false` for an unprotected session or an artifact without a session.
-- A client isolates the content of an artifact whose `tool_approval.active` is
-  `true`, and mounts no content before this read. A missing `tool_approval`
-  (an older Session) means not protected: older Sessions can't protect a
-  session.
+- By default, a client isolates the content of an artifact whose
+  `tool_approval.active` is `true`, and mounts no content before this read. The
+  Web Host option `toolApproval.isolateAgentContent: 'off'` disables isolation.
+  A missing `tool_approval` (an older Session) means not protected: older
+  Sessions can't protect a session.
 - When the Session can't read the session's protection, the read fails with
   status 500; it never reports `active: false` instead.
 - The artifact update event does not carry `tool_approval`; a client reads it
   here.
 
-In a protected session the Session refuses a new or updated
+By default, in a protected session the Session refuses a new or updated
 `_control.artifacts` item (not a `view_ref`) whose content parses as JSON to
-anything other than a string or a `wippy-form` tag without `on*` props,
+anything other than a string or a component-tag package
+(`wippy-component-tag-1.0`, a non-empty `wippy.tagName`) without `on*` props,
 whatever its content type, before it writes any item of the batch. A client
-parses such content as a package, which runs with the user's token or in the
-Host realm and can't be isolated. The call becomes a tool error that starts
+parses such content as a package; a web-page or ES module package runs with
+the user's token or in the Host realm and can't be isolated. The Web Host
+mounts a component tag in a protected session only when it trusts the tag in
+chat text (`wippy-form`, declared tags, registry components); the Session
+can't see that list and leaves the tag check to the Host. The call becomes a tool error that starts
 with `isolation_required:` and asks the model for HTML or markdown instead;
 the turn goes on.
+
+The Session package parameter `isolate_agent_content` (environment variable
+`SESSION_ISOLATE_AGENT_CONTENT`) defaults to `protected`.
+Only the exact string `"off"` disables the
+`isolation_required:` refusal and allows package artifacts to be stored in
+protected sessions again. Missing or invalid values, including `"Off"` and
+`"false"`, keep `protected`.
+
+The Session setting must match the Web Host `toolApproval.isolateAgentContent`
+option. If the Host option is `'off'`, set the Session setting to `"off"` too.
+With both off, model-authored content in protected sessions again runs with the
+user's token and can act as the user. The Session setting changes only the
+artifact refusal. It does not change the approval gate, stored activation or
+the `tool_approval` field above. Setting `tool_approval_enforcement` to `"off"`
+alone does not disable the refusal.
 
 Fixture: `rest_artifact.json`.
