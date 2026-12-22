@@ -774,7 +774,7 @@ local function define_tests()
             local meta = { system_action = "turn_failed", response_id = "reply-1", source_id = "ask-1",
                 error_code = "PROVIDER_ERROR", error_details = { internal = "SECRET-DETAIL" },
                 error_data = { kind = "SECRET-KIND", provider_failure = { code = "rate_limited", next_step = "retry_later",
-                    message = "The model provider's request limit is reached.", internal = "SECRET-FIELD" } },
+                    message = "The model provider's request limit is reached." } },
                 memory_recall_error = "SECRET-RECALL" }
             local projected = projection.row({ type = "system", data = "Turn failed: Provider unavailable",
                 metadata = masks.copy(meta) }, {})

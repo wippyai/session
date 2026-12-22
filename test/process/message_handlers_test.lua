@@ -1348,7 +1348,7 @@ local function define_tests()
 
         it("carries the description of a failed provider call beside the unchanged failure text", function()
             local described = { code = "rate_limited", next_step = "retry_later",
-                message = "The model provider's request limit is reached." }
+                message = "The model provider's request limit is reached.", internal = "SECRET-FIELD" }
             for _, details in ipairs({ { error_type = "rate_limit_exceeded", provider_failure = described }, { error_type = "rate_limit_exceeded" } }) do
                 local agent = fake_agent(nil)
                 agent.step = function() return nil, "vendor text", details end
@@ -1362,9 +1362,15 @@ local function define_tests()
                 local notice = stored_of_type(captured, consts.MSG_TYPE.SYSTEM)[1]
                 test.eq(notice.content, "Turn failed: vendor text")
                 if details.provider_failure then
-                    test.eq(captured.message_errors[1].details.provider_failure.code, "rate_limited")
+                    local row = details_projection.row({ type = "system", data = notice.content, metadata = notice.metadata }, {})
+                    for _, carried in ipairs({ captured.message_errors[1].details.provider_failure,
+                        notice.metadata.error_data.provider_failure, row.metadata.provider_failure }) do
+                        test.eq(carried.code, "rate_limited")
+                        test.eq(carried.message, "The model provider's request limit is reached.")
+                        test.eq(carried.next_step, "retry_later")
+                        test.is_nil(carried.internal)
+                    end
                     test.is_nil(captured.message_errors[1].details.error_type)
-                    test.eq(notice.metadata.error_data.provider_failure.next_step, "retry_later")
                 else
                     test.is_nil(captured.message_errors[1].details)
                     test.is_nil(notice.metadata.error_data)

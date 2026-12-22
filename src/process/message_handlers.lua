@@ -1181,6 +1181,13 @@ local function native_error_details(err: any): table?
     return { kind = err:kind(), retryable = err:retryable(), details = err:details() }
 end
 
+-- The description of a failed provider call: its code, sentence and next step for clients.
+local function provider_failure(details: any): table?
+    local described = type(details) == "table" and details.provider_failure or nil
+    if type(described) ~= "table" then return nil end
+    return { code = described.code, message = described.message, next_step = described.next_step }
+end
+
 -- Inline artifacts are created by a tool round, then normally referenced by
 -- the model in its following response. A terminal response carries the
 -- system-issued references as presentation metadata as well. The renderer owns
@@ -1993,7 +2000,7 @@ function message_handlers.agent_step(ctx, op)
             error_code = exec_details.error_type
             error_details = exec_details
         end
-        local described = type(exec_details) == "table" and exec_details.provider_failure or nil
+        local described = provider_failure(exec_details)
         return fail_turn(ctx, op, agent, response_id, error_code,
             exec_err or "Agent step returned no result", {
                 after_step = true,
