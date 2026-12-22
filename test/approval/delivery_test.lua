@@ -147,6 +147,66 @@ local function define_tests()
             test.eq(#events_of(calls, "settled"), 0, "a decision from the delivery path closes its own item")
         end)
 
+        it("names the arguments of a 1 MB call without carrying their values", function()
+            local calls = deliveries()
+            local ctx = new_ctx({ live = 0 })
+            local note = string.rep("0123456789abcde\n", 65536)
+            local op = round(ctx, {
+                { id = "call-1", registry_id = ACTION, name = "manage_issues",
+                    args = { action = "delete_issue", id = "7", note = note } },
+            })
+            local handle = start(ctx, op)
+            local requested = requested_for(calls, 1)[1]
+            local names = {}
+            for index, argument in ipairs(requested.arguments) do names[index] = argument.name end
+            test.eq(table.concat(names, ","), "id,action,note", "the sentence's argument comes first")
+            test.is_true(#json.encode(requested) < 16384, "the request stays small")
+            assert(decide(ctx, requested, "deny"))
+            finish(handle)
+        end)
+
+        it("keeps delivered requests bounded and escaped against hostile argument keys and agent titles", function()
+            local calls = deliveries()
+            local ctx = new_ctx({ live = 0 })
+            local bidi_key = "note\u{202E}txt"
+            local huge_key = string.rep("k", 100000)
+            local args: any = { action = "delete_issue", id = "7", [bidi_key] = "v", [huge_key] = "v" }
+            for i = 1, 120 do
+                args[string.format("k_%03d", i)] = i
+            end
+            local op = round(ctx, {
+                { id = "call-1", registry_id = ACTION, name = "manage_issues", args = args },
+            })
+            op.agent = { id = "app.agents:custom_bidi", name = "Ops\u{202E}Bot\nAdmin" }
+            local handle = start(ctx, op)
+            local requested = requested_for(calls, 1)[1]
+
+            test.is_true(#json.encode(requested) < 16384, "huge keys and many keys cannot bloat the delivery request")
+            local first_arg = assert(requested.arguments[1]) :: any
+            test.eq(first_arg.name, "id", "template argument still comes first")
+            test.eq(requested.display.agent, "Ops\\u202eBot\\nAdmin", "display.agent escapes bidi and newlines")
+
+            local bidi_display = approval_gate.display_for({
+                call_id = "c-1",
+                registry_id = MARKED,
+                name = "delegate",
+                row_type = consts.MSG_TYPE.DELEGATION,
+                frozen = {
+                    title = "Delegate",
+                    description = "Delegate",
+                    display_args = {},
+                    identity = { registry_id = MARKED },
+                    delegate_target = { agent_id = "app.agents:target" },
+                },
+                target_entry = { meta = { title = "Billing\u{202E}Agent\nLine" } },
+            }, {}, "Caller\u{202E}Agent")
+            test.eq(bidi_display.agent, "Caller\\u202eAgent")
+            test.eq(bidi_display.target_agent, "Billing\\u202eAgent\\nLine")
+
+            assert(decide(ctx, requested, "deny"))
+            finish(handle)
+        end)
+
         it("refuses a decision by anyone but the session owner and runs nothing", function()
             local calls = deliveries()
             local ctx = new_ctx({ live = 0, policy = { timeout_seconds = 30 } })

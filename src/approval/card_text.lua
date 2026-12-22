@@ -27,6 +27,8 @@ local card_text = {}
 card_text.VALUE_CHARS = 80
 card_text.SENTENCE_CHARS = 160
 card_text.ARRAY_ITEMS = 3
+card_text.ARG_MAX_COUNT = 64
+card_text.ARG_MAX_BYTES = 4096
 card_text.NONE = "(none)"
 
 local ELLIPSIS = "\u{2026}"
@@ -189,6 +191,52 @@ function card_text.render(template: any, args: any, paths: any?): (string?, stri
     local out = {}
     append_cut(out, tokens, card_text.SENTENCE_CHARS)
     return table.concat(out), nil
+end
+
+-- Names every argument of a call as { name, label }: the ones the sentence
+-- names first, in its order, then the others by name. `label` is the
+-- argument's title in the input schema (a table or its JSON text), else its
+-- name, escaped and bounded through preview.key_text. Oversized keys and
+-- excessive argument counts are bounded so a delivered request stays small.
+-- Empty for arguments that are not an object.
+function card_text.arguments(args: any, template: any?, input_schema: any?): {any}
+    if type(args) ~= "table" or args == json.null or preview.array_length(args) then return {} end
+    local names, listed = {}, {}
+    for _, part in ipairs(type(template) == "string" and parse(template) or {}) do
+        local name = type(part) == "table" and part[1] or nil
+        if name and args[name] ~= nil and not listed[name] then
+            listed[name] = true
+            names[#names + 1] = name
+        end
+    end
+    local others = {}
+    for key in pairs(args) do
+        if not listed[key] then others[#others + 1] = tostring(key) end
+    end
+    table.sort(others)
+    for _, name in ipairs(others) do names[#names + 1] = name end
+
+    local schema = type(input_schema) == "string" and json.decode(input_schema) or input_schema
+    local properties = type(schema) == "table" and schema.properties or nil
+    local out, used = {}, 2
+    for _, name in ipairs(names) do
+        if #out >= card_text.ARG_MAX_COUNT then break end
+        local property = type(properties) == "table" and properties[name] or nil
+        local title = type(property) == "table" and property.title or nil
+        local raw_label = type(title) == "string" and title ~= "" and title or name
+        local label: string = preview.key_text(raw_label)
+        local shown_name = name
+        if #shown_name > preview.KEY_MAX then
+            shown_name = preview.key_text(shown_name)
+        end
+        local entry = { name = shown_name, label = label }
+        local encoded = json.encode(entry) or ""
+        local added = #encoded + (#out > 0 and 1 or 0)
+        if #out > 0 and used + added > card_text.ARG_MAX_BYTES then break end
+        out[#out + 1] = entry
+        used = used + added
+    end
+    return out
 end
 
 return card_text

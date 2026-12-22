@@ -418,6 +418,8 @@ local function key_text_of(key: any): (string, boolean)
     return table.concat(short), false
 end
 
+preview.key_text = key_text_of
+
 -- Keys of one object, in canonical order, made unique after shortening.
 local function display_keys(keys: {any}): ({string}, {boolean})
     local texts, shortened, taken = {}, {}, {}
