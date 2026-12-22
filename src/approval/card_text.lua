@@ -212,7 +212,7 @@ end
 
 -- Lists every argument of a call in full as { name, label, value }: the ones
 -- the sentence names first, in its order, then the others by name. `label` is
--- the argument's title in the input schema, else its name; `value` is absent
+-- the argument's title in the input schema (a table or its JSON text), else its name; `value` is absent
 -- for null. Values masked by `paths` show as "[hidden: sensitive]". Arguments
 -- that are not an object make one entry.
 function card_text.arguments(args: any, paths: any?, template: any?, input_schema: any?): {any}
@@ -237,7 +237,8 @@ function card_text.arguments(args: any, paths: any?, template: any?, input_schem
     table.sort(others, function(a, b) return tostring(a) < tostring(b) end)
     for _, name in ipairs(others) do names[#names + 1] = name end
 
-    local properties = type(input_schema) == "table" and input_schema.properties or nil
+    local schema = type(input_schema) == "string" and json.decode(input_schema) or input_schema
+    local properties = type(schema) == "table" and schema.properties or nil
     local out = {}
     for index, name in ipairs(names) do
         local property = type(properties) == "table" and properties[name] or nil

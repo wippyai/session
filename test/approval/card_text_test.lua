@@ -92,6 +92,8 @@ local function define_tests()
             test.eq(list[1].value[4], "warehouse@x.com")
             test.eq(list[3].value, body, "a long text keeps its lines, quotes and backslashes")
             test.is_nil(list[4].value)
+            local texted = card_text.arguments({ to = "ana@x.com" }, nil, nil, '{"properties":{"to":{"title":"Recipients"}}}')
+            test.eq(texted[1].label, "Recipients", "a schema kept as JSON text counts too")
         end)
 
         it("lists arguments with masks, exact digits and visible invisible characters", function()
