@@ -242,7 +242,7 @@ entries:
   - name: isolate_agent_content
     kind: ns.requirement
     meta:
-      description: "Content isolation for protected sessions: protected (default) or off. Must match the Web Host toolApproval.isolateAgentContent option; with both off, model-authored content runs with the user's token and can act as the user"
+      description: "Which sessions refuse packaged artifacts because agent content runs isolated: protected (default, sessions with tool approval), all, or off. Must match the Web Host toolApproval.isolateAgentContent option; with both off, model-authored content runs with the user's token and can act as the user"
     targets:
       - entry: wippy.session.env:isolate_agent_content
         path: ".default"

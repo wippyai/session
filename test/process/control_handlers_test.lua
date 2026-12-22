@@ -954,6 +954,67 @@ local function define_tests()
             end
         end)
 
+        it("refuses packages in every session when isolate_agent_content is all, and stores what can run isolated", function()
+            isolation_value = "all"
+            for _, protected in ipairs({ false, true }) do
+                local name = protected and "protected" or "not protected"
+                for _, case in ipairs(NOT_ISOLATABLE) do
+                    local before = stored_count()
+                    local result, err = control_handlers.control_artifacts(new_ctx(protected), { artifacts = {
+                        json_artifact(case.content, case.content_type),
+                    } })
+                    test.is_nil(err, name .. ", " .. case.name)
+                    local text = rejected_text(result)
+                    test.contains(text, "isolation_required: ", name .. ", " .. case.name)
+                    test.contains(text, "HTML or markdown", name .. ", " .. case.name)
+                    test.is_nil(string.find(text, "tool approval", 1, true), name .. ", " .. case.name)
+                    test.eq(stored_count(), before, name .. ", " .. case.name .. ": no artifact row")
+                end
+                for _, item in ipairs({
+                    { title = "Report", content = "<p>Report</p>", content_type = consts.CONTENT_TYPES.HTML, instructions = false },
+                    json_artifact('{"specification":"wippy-component-tag-1.0","wippy":{"tagName":"wc-chart"},"props":{"kind":"bar"}}'),
+                }) do
+                    local result, err = control_handlers.control_artifacts(new_ctx(protected), { artifacts = { item } })
+                    test.is_nil(err, name)
+                    test.is_nil(result.rejected, name)
+                    test.eq(#result.created_artifacts, 1, name)
+                end
+            end
+        end)
+
+        it("stores packages in a session without tool approval unless isolate_agent_content is all", function()
+            for _, value in ipairs({ "protected", "off", "All" }) do
+                isolation_value = value
+                local result, err = control_handlers.control_artifacts(new_ctx(false), { artifacts = { json_artifact(WEB_PAGE) } })
+                test.is_nil(err, value)
+                test.is_nil(result.rejected, value)
+                test.eq(#result.created_artifacts, 1, value)
+            end
+        end)
+
+        it("reads an unknown isolate_agent_content as protected and warns once for each value", function()
+            local warnings: {string} = {}
+            local saved_warn = consts._isolation_warn
+            consts._isolation_warn = function(message) warnings[#warnings + 1] = message end
+            for _, value in ipairs({ "", "protected", "off", "all" }) do
+                isolation_value = value
+                test.eq(consts.isolate_agent_content(), value == "" and "protected" or value)
+            end
+            isolation_value = nil
+            test.eq(consts.isolate_agent_content(), "protected")
+            test.eq(#warnings, 0)
+            for _, value in ipairs({ "ALL", "ALL", "everything" }) do
+                isolation_value = value
+                test.eq(consts.isolate_agent_content(), "protected", value)
+            end
+            consts._isolation_warn = saved_warn
+            test.eq(#warnings, 2)
+            for _, message in ipairs(warnings) do
+                test.contains(message, "isolate_agent_content")
+                test.contains(message, "protected, all or off")
+            end
+        end)
+
         it("refuses each content that cannot run isolated, whatever its content type, and writes nothing", function()
             for _, case in ipairs(NOT_ISOLATABLE) do
                 local ctx = new_ctx(true)

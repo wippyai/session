@@ -308,9 +308,11 @@ function control_handlers.control_artifacts(ctx, op)
         return nil, "No artifacts provided"
     end
 
-    -- A protected session shows model content isolated unless the operator opts out.
-    local protected = type(ctx.config) == "table" and ctx.config.tool_approval ~= nil
-        and consts.isolate_agent_content() ~= "off"
+    -- Model content runs isolated in a protected session, or in every session,
+    -- as the operator set it.
+    local mode = consts.isolate_agent_content()
+    local isolated = mode == "all"
+        or mode ~= "off" and type(ctx.config) == "table" and ctx.config.tool_approval ~= nil
 
     -- The whole batch is checked before anything is written, so a refused
     -- item never leaves the earlier ones created and announced. `pending`
@@ -341,8 +343,9 @@ function control_handlers.control_artifacts(ctx, op)
         end
         -- A view_ref renders a registered app page; its content is page
         -- parameters, not a package.
-        if protected and kind ~= consts.ARTIFACT_TYPES.VIEW_REF and needs_trusted_realm(content) then
-            return reject("isolation_required", "This session requires tool approval, so JSON or packaged web "
+        if isolated and kind ~= consts.ARTIFACT_TYPES.VIEW_REF and needs_trusted_realm(content) then
+            return reject("isolation_required", (mode == "all" and "This application isolates agent content"
+                or "This session requires tool approval") .. ", so JSON or packaged web "
                 .. "content can't be shown. You can return the content as HTML or markdown instead.")
         end
     end

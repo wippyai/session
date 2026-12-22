@@ -123,7 +123,7 @@ entries:
   - name: isolate_agent_content
     kind: env.variable
     meta:
-      comment: "Content isolation for protected sessions, protected (default) or off; off stores package artifacts in protected sessions again, for apps that set the Web Host toolApproval.isolateAgentContent: 'off'"
+      comment: "Which sessions refuse packaged artifacts because agent content runs isolated, protected (default), all or off; all refuses them in every session, for apps that set the Web Host toolApproval.isolateAgentContent: 'all'; off stores package artifacts in protected sessions again, for apps that set the Web Host toolApproval.isolateAgentContent: 'off'"
       icon: tabler:shield
       private: true
     variable: SESSION_ISOLATE_AGENT_CONTENT
