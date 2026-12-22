@@ -1035,15 +1035,13 @@ local function asking_title(run: any): string
     return "this tool"
 end
 
--- Every argument of the call behind `record`, in full under the current masks.
-local function full_arguments(run: any, record: any): {any}
+-- The names and labels of the arguments of the call behind `record`.
+local function argument_labels(run: any, record: any): {any}
     for _, item in ipairs(run.items) do
         if item.message_id == record.tool_message_id and item.frozen then
-            local frozen = item.frozen
-            local marks = details_policy.current({}, nil, frozen.identity.registry_id, frozen.display_args)
-            local entry = tool_meta.entry(frozen.registry_id)
+            local entry = tool_meta.entry(item.frozen.registry_id)
             local schema = entry and type(entry.meta) == "table" and entry.meta.input_schema or nil
-            return card_text.arguments(frozen.display_args, marks.masks.arguments, frozen.summary_template, schema)
+            return card_text.arguments(item.frozen.display_args, item.frozen.summary_template, schema)
         end
     end
     return {}
@@ -1067,7 +1065,7 @@ local function deliver(ctx: any, run: any, records: {any}, func_id: string, agen
                 expires_at = record.expires_at,
                 agent_id = agent_id,
                 display = events.public_display(record.display),
-                arguments = full_arguments(run, record),
+                arguments = argument_labels(run, record),
             })
             if err or type(result) ~= "table" or result.delivered ~= true then
                 (gate._logger or logger):warn("tool approval request was not delivered", { session_id = ctx.session_id,

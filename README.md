@@ -1023,12 +1023,12 @@ above. When it is bound and a call asks while no surface is live:
    function under the session's own actor and scope with
    `{ event = "requested", session_id, approval_id, intent_digest, revision,
    expires_at, agent_id, display, arguments }` (`display` is the card: title,
-   sentence, note, agent and the masked argument preview). `arguments` lists
-   every argument in full as `{ name, label, value }`, the ones the sentence
-   names first: `label` is the argument's title in the input schema, else its
-   name, and `value` is absent for null. Sensitive values stay masked, line
-   breaks stay, other invisible characters show as `\u202e`, and integers
-   outside the JSON safe range are strings.
+   sentence, note, agent and the masked argument preview). `arguments` names
+   every argument as `{ name, label }`, the ones the sentence names first;
+   `label` is the argument's title in the input schema, else its name. The
+   values are not copied: the owner's client reads them in full from
+   `GET /sessions/messages`, in the row whose `metadata.approval.approval_id`
+   is this request.
 2. An answer other than `{ delivered = true }`, or an error, settles the
    request as unavailable, and the turn ends with the notice "No one can
    approve {title} for this run."

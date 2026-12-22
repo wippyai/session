@@ -191,50 +191,25 @@ function card_text.render(template: any, args: any, paths: any?): (string?, stri
     return table.concat(out), nil
 end
 
--- A value in full, as a JSON client can show it: strings as readable text,
--- numbers with their exact digits, an array's null in its place.
-local function full_value(value: any): any
-    if type(value) == "string" then return preview.plain(value) end
-    if type(value) == "number" then return preview.exact_digits(value) or value end
-    if type(value) ~= "table" or value == json.null then return value end
-    local out = {}
-    local length = preview.array_length(value)
-    if length then
-        for index = 1, length do
-            local item = value[index]
-            out[index] = item == nil and json.null or full_value(item)
-        end
-        return out
-    end
-    for key, member in pairs(value) do out[preview.plain(tostring(key))] = full_value(member) end
-    return out
-end
-
--- Lists every argument of a call in full as { name, label, value }: the ones
--- the sentence names first, in its order, then the others by name. `label` is
--- the argument's title in the input schema (a table or its JSON text), else its name; `value` is absent
--- for null. Values masked by `paths` show as "[hidden: sensitive]". Arguments
--- that are not an object make one entry.
-function card_text.arguments(args: any, paths: any?, template: any?, input_schema: any?): {any}
-    local masked = args
-    if paths and #paths > 0 then masked = masks.apply(args, paths) end
-    if type(masked) ~= "table" or masked == json.null or preview.array_length(masked) then
-        if masked == nil or masked == json.null then return {} end
-        return { { name = "arguments", label = "Arguments", value = full_value(masked) } }
-    end
+-- Names every argument of a call as { name, label }: the ones the sentence
+-- names first, in its order, then the others by name. `label` is the
+-- argument's title in the input schema (a table or its JSON text), else its
+-- name. Empty for arguments that are not an object.
+function card_text.arguments(args: any, template: any?, input_schema: any?): {any}
+    if type(args) ~= "table" or args == json.null or preview.array_length(args) then return {} end
     local names, listed = {}, {}
     for _, part in ipairs(type(template) == "string" and parse(template) or {}) do
         local name = type(part) == "table" and part[1] or nil
-        if name and masked[name] ~= nil and not listed[name] then
+        if name and args[name] ~= nil and not listed[name] then
             listed[name] = true
             names[#names + 1] = name
         end
     end
     local others = {}
-    for key in pairs(masked) do
-        if not listed[key] then others[#others + 1] = key end
+    for key in pairs(args) do
+        if not listed[key] then others[#others + 1] = tostring(key) end
     end
-    table.sort(others, function(a, b) return tostring(a) < tostring(b) end)
+    table.sort(others)
     for _, name in ipairs(others) do names[#names + 1] = name end
 
     local schema = type(input_schema) == "string" and json.decode(input_schema) or input_schema
@@ -243,11 +218,7 @@ function card_text.arguments(args: any, paths: any?, template: any?, input_schem
     for index, name in ipairs(names) do
         local property = type(properties) == "table" and properties[name] or nil
         local title = type(property) == "table" and property.title or nil
-        local shown = preview.plain(tostring(name))
-        local value = masked[name]
-        if value == json.null then value = nil end
-        out[index] = { name = shown, label = type(title) == "string" and title ~= "" and title or shown,
-            value = full_value(value) }
+        out[index] = { name = name, label = type(title) == "string" and title ~= "" and title or name }
     end
     return out
 end
