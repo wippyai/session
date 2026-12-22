@@ -489,6 +489,23 @@ entries:
       - process
     method: run
 
+  - name: has_delivery_test
+    kind: function.lua
+    meta:
+      name: Tool approval delivery setting
+      type: test
+      suite: session
+      comment: wippy.session.approval:has_delivery answers any caller whether approval_delivery names a function
+    source: file://has_delivery_test.lua
+    modules:
+      - env
+      - funcs
+      - security
+    imports:
+      test: wippy.test:test
+      consts: wippy.session:consts
+    method: run
+
   - name: gate_wait_test
     kind: function.lua
     meta:

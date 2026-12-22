@@ -228,4 +228,36 @@ function card_text.render(template: any, args: any, paths: any?, names: any?): (
     return table.concat(out), nil
 end
 
+-- Names every argument of a call as { name, label }: the ones the sentence
+-- names first, in its order, then the others by name. `label` is the
+-- argument's title in the input schema (a table or its JSON text), else its
+-- name. Empty for arguments that are not an object.
+function card_text.arguments(args: any, template: any?, input_schema: any?): {any}
+    if type(args) ~= "table" or args == json.null or preview.array_length(args) then return {} end
+    local names, listed = {}, {}
+    for _, part in ipairs(type(template) == "string" and parse(template) or {}) do
+        local name = type(part) == "table" and part[1] or nil
+        if name and args[name] ~= nil and not listed[name] then
+            listed[name] = true
+            names[#names + 1] = name
+        end
+    end
+    local others = {}
+    for key in pairs(args) do
+        if not listed[key] then others[#others + 1] = tostring(key) end
+    end
+    table.sort(others)
+    for _, name in ipairs(others) do names[#names + 1] = name end
+
+    local schema = type(input_schema) == "string" and json.decode(input_schema) or input_schema
+    local properties = type(schema) == "table" and schema.properties or nil
+    local out = {}
+    for index, name in ipairs(names) do
+        local property = type(properties) == "table" and properties[name] or nil
+        local title = type(property) == "table" and property.title or nil
+        out[index] = { name = name, label = type(title) == "string" and title ~= "" and title or name }
+    end
+    return out
+end
+
 return card_text

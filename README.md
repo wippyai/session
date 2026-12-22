@@ -1034,8 +1034,13 @@ above. When it is bound and a call asks while no surface is live:
    session `activity` carries `expires_at`. After the commit the gate calls the
    function under the session's own actor and scope with
    `{ event = "requested", session_id, approval_id, intent_digest, revision,
-   expires_at, agent_id, display }` (`display` is the card: title, sentence,
-   note, agent and the masked argument preview).
+   expires_at, agent_id, display, arguments }` (`display` is the card: title,
+   sentence, note, agent and the masked argument preview). `arguments` names
+   every argument as `{ name, label }`, the ones the sentence names first;
+   `label` is the argument's title in the input schema, else its name. The
+   values are not copied: the owner's client reads them in full from
+   `GET /sessions/messages`, in the row whose `metadata.approval.approval_id`
+   is this request.
 2. An answer other than `{ delivered = true }`, or an error, settles the
    request as unavailable, and the turn ends with the notice "No one can
    approve {title} for this run."
@@ -1061,6 +1066,11 @@ Approve all; Deny stops the batch. It returns `{ approval }`, or an error whose
 `approval_expired`, `approval_stale`, `invalid_decision`, `request_conflict`
 or `forbidden`, with the chat's message. Approval only blocks: the call then
 runs under the owner's normal access.
+
+`wippy.session.approval:has_delivery` takes no input and returns whether
+`approval_delivery` names a function, for a module that gives an agent the
+approval trait only where such a request reaches somebody. Any caller may ask;
+a setting that cannot be read is an error.
 
 ```yaml
 - name: dep.wippy.session
