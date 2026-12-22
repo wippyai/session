@@ -773,6 +773,8 @@ local function define_tests()
         it("keeps the reply, source and error code of a stored turn failure and drops its internal fields", function()
             local meta = { system_action = "turn_failed", response_id = "reply-1", source_id = "ask-1",
                 error_code = "PROVIDER_ERROR", error_details = { internal = "SECRET-DETAIL" },
+                error_data = { kind = "SECRET-KIND", provider_failure = { code = "rate_limited", next_step = "retry_later",
+                    message = "The model provider's request limit is reached." } },
                 memory_recall_error = "SECRET-RECALL" }
             local projected = projection.row({ type = "system", data = "Turn failed: Provider unavailable",
                 metadata = masks.copy(meta) }, {})
@@ -780,6 +782,9 @@ local function define_tests()
             test.eq(projected.metadata.response_id, "reply-1")
             test.eq(projected.metadata.source_id, "ask-1")
             test.eq(projected.metadata.error_code, "PROVIDER_ERROR")
+            test.eq(projected.metadata.provider_failure.code, "rate_limited")
+            test.eq(projected.metadata.provider_failure.next_step, "retry_later")
+            test.eq(projected.metadata.provider_failure.message, "The model provider's request limit is reached.")
             test.is_nil((json.encode(projected):find("SECRET-", 1, true)))
             for _, case in ipairs({ { type = "user", action = "turn_failed" }, { type = "system", action = "turn_limit" } }) do
                 local other = masks.copy(meta)
@@ -788,6 +793,7 @@ local function define_tests()
                 test.is_nil(row.metadata.response_id, case.type .. ":" .. case.action)
                 test.is_nil(row.metadata.source_id, case.type .. ":" .. case.action)
                 test.is_nil(row.metadata.error_code, case.type .. ":" .. case.action)
+                test.is_nil(row.metadata.provider_failure, case.type .. ":" .. case.action)
             end
         end)
 
