@@ -487,6 +487,27 @@ local function define_tests()
             end
         end)
 
+        it("stores a system message naming the previous and the new agent of a switch", function()
+            local ctx = mock_ctx()
+            ctx.config = { agent_id = "agent:old" }
+            local stored = {}
+            ctx.writer.add_message = function(_self, kind, _content, metadata)
+                stored[#stored + 1] = { type = kind, metadata = metadata }
+                return "stored-message"
+            end
+            local result, err = control_handlers.control_config(ctx, { config_changes = { agent = "agent:writer" } })
+            test.is_nil(err)
+            test.is_true(result.completed)
+            local changes = {}
+            for _, message in ipairs(stored) do
+                if message.type == consts.MSG_TYPE.SYSTEM then changes[#changes + 1] = message.metadata end
+            end
+            test.eq(#changes, 1)
+            test.eq(changes[1].system_action, "config_change")
+            test.eq(changes[1].previous_agent, "agent:old")
+            test.eq(changes[1].new_agent, "agent:writer")
+        end)
+
         it("applies active traits declared in config", function()
             local ctx, captured = mock_ctx()
 
