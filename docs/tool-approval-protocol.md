@@ -254,7 +254,7 @@ data and must be shown escaped, never as HTML):
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `title` | string | Tool title from the registry. |
+| `title` | string | The tool author's title for the call (`meta.approval.title`) when set, else the tool title from the registry. A request that offers `approve_all` with scope `tool` or `session` always has the tool title: the grant covers every action of the tool. |
 | `description` | string | The tool author's note (`meta.approval.note`) when set, else the tool description from the registry. |
 | `agent` | string | Title of the agent that asked. |
 | `summary` | string | The tool author's sentence (`meta.approval.summary`) with the call's values, at most 160 characters; else the one-line argument summary (about 80 characters). |
@@ -310,6 +310,8 @@ client shows it as data, escaped, and never as HTML.
   says"). Values use the escaping above and are never read as template text,
   so markup or braces in an argument show literally. The live card and every
   REST read render it from the stored arguments, so they show the same text.
+  A name in the sentence (`“Weekly invoice run”`) comes from the application,
+  not from the call. It was read when the request was made and stays as it was.
 
 Exact numbers. Integers outside the JSON safe range (above `2^53 - 1` or
 below `-(2^53 - 1)`) are sent as strings with their exact decimal digits,

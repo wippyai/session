@@ -4,8 +4,8 @@ local card_text = require("card_text")
 
 -- The card sentence renderer: values, escaping, masks, cuts and malformed templates.
 
-local function render(template: string, args: any, paths: any?): string
-    local text, err = card_text.render(template, args, paths)
+local function render(template: string, args: any, paths: any?, names: any?): string
+    local text, err = card_text.render(template, args, paths, names)
     test.is_nil(err, err)
     return text :: string
 end
@@ -24,6 +24,30 @@ local function define_tests()
                 "Move Launch to Done")
             test.eq(render("First file {files.0}", { files = { "a.txt", "b.txt" } }), "First file a.txt")
             test.eq(render("Plain sentence", {}), "Plain sentence")
+        end)
+
+        it("shows the name of the object an argument refers to, else the argument and that it has no name", function()
+            local args = { id = "wf-1", target = { flow = { id = "wf-2" } }, count = 7 }
+            local names = { id = "Weekly invoice run", ["target.flow.id"] = "Say \"hi\" {id}", count = "Seven" }
+            test.eq(render("Delete {id:name} ({id})", args, nil, names), "Delete \u{201C}Weekly invoice run\u{201D} (wf-1)")
+            test.eq(render("Run {target.flow.id:name}", args, nil, names), "Run \u{201C}Say \\\"hi\\\" {id}\u{201D}")
+            for _, without in ipairs({ {}, { id = "  " }, { id = 7 }, { other = "Name" } }) do
+                test.eq(render("Delete {id:name}", args, nil, without), "Delete wf-1 (name not available)")
+            end
+            test.eq(render("Delete {id:name}", args), "Delete wf-1 (name not available)")
+            test.eq(render("Delete {nope:name}", args, nil, { nope = "Invented" }), "Delete (none)",
+                "a name never stands for an argument the call does not have")
+            test.eq(render("Delete {id:name}", args, { "/id" }, names), "Delete [hidden: sensitive]")
+            local long = render("{id:name}", args, nil, { id = string.rep("x", 200) })
+            test.eq(chars(long), 82, "80 characters and the quotes")
+        end)
+
+        it("lists the arguments a sentence names", function()
+            test.eq(table.concat(card_text.named_paths("Move {card.id:name} from {lane} to {lane:name}"), ","), "card.id,lane")
+            test.eq(#card_text.named_paths("Delete {id}"), 0)
+            test.eq(#card_text.named_paths("Delete {id:name"), 0)
+            test.is_nil(card_text.render("Delete {id:title}", { id = "1" }))
+            test.is_nil(card_text.render("Delete {:name}", { id = "1" }))
         end)
 
         it("shows markup and template braces from a value literally", function()

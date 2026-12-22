@@ -232,6 +232,54 @@ local function define_tests()
             test.contains(padded_display.summary, "list_issues", "no sentence for an unlisted value: the automatic line")
         end)
 
+        it("asks for an action by its title and names its object; the stored card survives a rename", function()
+            local ctx, captured = new_ctx({ live = 1 })
+            local op, batch = round(ctx, {
+                { id = "call-1", registry_id = "app.approval:named_tool", name = "manage_flows",
+                    args = { action = "delete", id = "flow-1" } },
+            })
+            local _, err = message_handlers.process_tools(ctx, op)
+            test.is_nil(err)
+            local display = updates_of(captured, approval_events.TOOL_APPROVAL)[1].payload.approval.display
+            test.eq(display.title, "Delete flow")
+            test.eq(display.summary, "Delete \u{201C}Weekly invoice run\u{201D}")
+            test.eq(display.description, "This cannot be undone.")
+            test.eq(display.arguments.id, "flow-1", "the arguments keep the id")
+            test.is_nil(display.names)
+            local record = records_by_call(ctx.session_id, batch.batch_id)["call-1"]
+            test.eq(record.display.names.id, "Weekly invoice run")
+        end)
+
+        it("offers Approve all for the tool, not for the one action", function()
+            local ctx = new_ctx({ live = 1, policy = { approve_all = "tool" } })
+            local op, batch = round(ctx, {
+                { id = "call-1", registry_id = "app.approval:named_tool", name = "manage_flows",
+                    args = { action = "delete", id = "flow-1" } },
+            })
+            local _, err = message_handlers.process_tools(ctx, op)
+            test.is_nil(err)
+            local display = records_by_call(ctx.session_id, batch.batch_id)["call-1"].display
+            local scope = display.approve_all_scope
+            test.eq(display.title, "Manage flows", "a grant for the tool is not asked for in the action's name")
+            test.eq(display.summary, "Delete \u{201C}Weekly invoice run\u{201D}", "the sentence still says what this call does")
+            test.eq(scope.tools[1].title, "Manage flows")
+            test.eq(scope.covered[1].title, "Delete flow")
+        end)
+
+        it("keeps the action's title when Approve all covers only the pending calls", function()
+            local ctx = new_ctx({ live = 1, policy = { approve_all = "batch" } })
+            local op, batch = round(ctx, {
+                { id = "call-1", registry_id = "app.approval:named_tool", name = "manage_flows",
+                    args = { action = "delete", id = "flow-1" } },
+                { id = "call-2", registry_id = MARKED, args = { n = 1 } },
+            })
+            local _, err = message_handlers.process_tools(ctx, op)
+            test.is_nil(err)
+            local record = records_by_call(ctx.session_id, batch.batch_id)["call-1"]
+            test.eq(record.offered.approve_all.scope, "batch")
+            test.eq(record.display.title, "Delete flow")
+        end)
+
         it("require all asks only public and delegation calls and never publishes private peers", function()
             local ctx, captured = new_ctx({ live = 1, policy = { require = "all" } })
             local op, batch = round(ctx, {
