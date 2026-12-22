@@ -170,6 +170,8 @@ entries:
     targets:
       - entry: wippy.session.process:context_cleanup.service
         path: .host
+      - entry: wippy.session.process:private_tools_scan.service
+        path: .host
       - entry: wippy.session.env:default_host
         path: ".default"
     default: "app:processes"

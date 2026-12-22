@@ -56,7 +56,7 @@ BENCH_FRAMEWORK_REVISION ?= $(if $(FRAMEWORK_DIR),$(shell git -C "$(FRAMEWORK_DI
 UI_DIR ?= frontend/wippy-form
 UI_ANSWERS_DIR ?= frontend/wippy-form-answers
 
-.PHONY: test test-runtime test-postgres test-postgres-full bench lint install prepare clean build-ui ui-dev ui-dev-answers test-ui lint-ui check-ui verify
+.PHONY: test test-names test-runtime test-postgres test-postgres-full bench lint install prepare clean build-ui ui-dev ui-dev-answers test-ui lint-ui check-ui verify
 
 # TEST_FILTER (and POSTGRES_TEST_FILTER below) hold one or more space-separated
 # filters. They reach the runtime unquoted as the words after `--`, so each word
@@ -72,6 +72,10 @@ test: clean
 		-o "app:env_storage:file_path=$(abspath $(TEST_ARTIFACTS))/test.env" \
 		-o "app.runtime:benchmark_output:directory=$(abspath $(TEST_ARTIFACTS))/benchmarks" \
 		$(if $(strip $(TEST_FILTER)),-- $(TEST_FILTER))
+
+# Starts the module in an app whose process host, router and web server have names of their own.
+test-names:
+	WIPPY="$(WIPPY)" node --test scripts/other_names_test.mjs
 
 test-runtime: TEST_FILTER = app.runtime:handoff_runtime app.runtime:approval_runtime
 test-runtime:
