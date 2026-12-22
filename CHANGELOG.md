@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.9.14](https://github.com/wippyai/session/compare/v0.9.13...v0.9.14) (2026-12-22)
+
+
+### Bug Fixes
+
+* **approval:** resolve delegation targets through the app's agent resolver ([#184](https://github.com/wippyai/session/issues/184)) ([72902b7](https://github.com/wippyai/session/commit/72902b79790bf96e820acebcd7932c5db210c4f8))
+
 ## [0.9.13](https://github.com/wippyai/session/compare/v0.9.12...v0.9.13) (2026-12-22)
 
 
