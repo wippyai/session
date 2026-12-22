@@ -64,8 +64,17 @@ local function invalid(detail: string): string
     return activation.ERROR_CODE .. ": " .. detail
 end
 
--- The clock of activation and the approval gate, in unix seconds (the test
--- seam activation._now replaces it).
+-- The moment a period of activation or the approval gate is measured from, a
+-- time object: subtracting two of them gives the elapsed time, in full
+-- precision and by the monotonic clock (the test seam activation._now
+-- replaces it).
+function activation.instant(): any
+    if activation._now then return time.unix(activation._now(), 0) end
+    return time.now()
+end
+
+-- The clock of stored timestamps and deadlines, in whole unix seconds (the
+-- test seam activation._now replaces it).
 function activation.now(): number
     if activation._now then return activation._now() end
     return time.now():unix()

@@ -301,6 +301,65 @@ local function define_tests()
             test.is_true(has_continue(result))
         end)
 
+        it("keeps the whole grace period when it starts late in a second and the gate is woken in between", function()
+            -- The period starts in the last part of a second. A wake-up just
+            -- after the second full second makes the gate read the clock
+            -- before the period has passed.
+            approval_gate.GRACE_SECONDS = 2
+            local ctx = new_ctx({ live = 1 })
+            local op, batch = round(ctx, { { id = "call-a", registry_id = MARKED, args = { n = 1 } } })
+            local function fraction(): number
+                return time.now():unix_nano() % 1000000000 / 1000000000
+            end
+            local function sleep(seconds: number)
+                if seconds > 0 then time.sleep(tostring(math.ceil(seconds * 1000)) .. "ms") end
+            end
+            local revision = 1
+            local function surfaces(live: number)
+                revision = revision + 1
+                ctx.approval_surfaces = { live = live, revision = revision }
+                ctx.approval_wake:notify("surfaces")
+            end
+            local saved_live = activation.live_surfaces
+            local empty: {any} = {}
+            activation.live_surfaces = function(read_ctx)
+                local live = saved_live(read_ctx)
+                if read_ctx == ctx and live == 0 then empty[#empty + 1] = time.now() end
+                return live
+            end
+            local handle = start(ctx, op)
+            local ok, failure = pcall(function()
+                pending(ctx, batch.batch_id, 1)
+                local late = 0
+                for _ = 1, 10 do
+                    sleep((0.7 - fraction()) % 1)
+                    empty = {}
+                    surfaces(0)
+                    for _ = 1, 2000 do
+                        if #empty > 0 then break end
+                        sleep(0.005)
+                    end
+                    test.is_true(#empty > 0, "the gate reads that no surface is live")
+                    late = empty[1]:unix_nano() % 1000000000 / 1000000000
+                    if late >= 0.6 and late < 0.95 then break end
+                    surfaces(1)
+                    sleep(0.05)
+                end
+                test.is_true(late >= 0.6 and late < 0.95, "the period starts late in a second, at " .. tostring(late))
+                sleep(2.02 - late - time.now():sub(empty[1]):seconds())
+                ctx.approval_wake:notify("surfaces")
+                local _, err = finish(handle)
+                test.is_nil(err)
+            end)
+            activation.live_surfaces = saved_live
+            if not ok then error(failure) end
+            test.is_true(#empty >= 2, "the gate was woken during the period")
+            local stored = assert(approval_repo.get_batch(nil, batch.batch_id))
+            test.eq(stored.close_reason, "grace")
+            local kept = empty[#empty]:sub(empty[1]):seconds()
+            test.is_true(kept >= 1.95, "the gate kept the period for " .. tostring(kept) .. " s of 2 s")
+        end)
+
         it("ends the wait on Stop within 10 s when Stop commits first, and refuses a later decision", function()
             local ctx, captured = new_ctx({ live = 1 })
             local op, batch = round(ctx, { { id = "call-a", registry_id = MARKED, args = { n = 1 } } })
