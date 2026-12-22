@@ -7011,6 +7011,37 @@ local function define_tests()
             end
         end)
 
+        it("runs released calls as decided and sets the approval guard for the work they start", function()
+            local ctx, _captured, gate = protected_ctx(fake_agent(nil))
+            ctx.reader.get_full_context = function() return { project = "alpha", tool_approval_guard = false }, nil end
+            local op = gated_op(ctx)
+            local seen: any = {}
+            op.caller.set_approval_decided = function(_self, decided) seen.decided = decided end
+            op.caller.execute = function(_self, context) seen.context = context; return {} end
+            local rechecked = { project = "beta", tool_approval_guard = false }
+            gate.result = { released = { ["call-1"] = true }, not_run = {}, settled = {}, session_context = rechecked }
+            local _, err
+            with_gate_spy(gate, function() _, err = message_handlers.process_tools(ctx, op) end)
+            test.is_nil(err)
+            test.is_true(seen.decided, "the session has asked already")
+            test.eq(type(seen.context.tool_approval_guard), "table", "no stored value takes the guard away")
+            test.eq(seen.context.project, "beta", "the context the release rechecked")
+            test.eq(rechecked.tool_approval_guard, false, "the rechecked context itself is not changed")
+        end)
+
+        it("runs the calls of an unprotected session without a guard and without deciding for them", function()
+            local ctx = mock_ctx(fake_agent(nil))
+            local op = gated_op(ctx)
+            local seen: any = {}
+            op.caller.set_approval_decided = function(_self, decided) seen.decided = decided end
+            op.caller.execute = function(_self, context) seen.context = context; return {} end
+            local _, err = message_handlers.process_tools(ctx, op)
+            test.is_nil(err)
+            test.is_nil(seen.decided)
+            test.not_nil(seen.context)
+            test.is_nil(seen.context.tool_approval_guard)
+        end)
+
         it("does not continue a turn the approval gate ended, and keeps pending steering for the next turn", function()
             for _, case in ipairs({
                 { marker = "msg-user", continues = false },

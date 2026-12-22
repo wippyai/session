@@ -13,7 +13,7 @@ permissions:
 
 env:
   WIPPY_TEST_REQUIRE_ADMISSION: "1"
-  FRAMEWORK_REF: 99f518ed45ed3d74c6840e533a907aabd36b5365
+  FRAMEWORK_REF: 2bd926fe21c8d822eed587b5d3349adc7941a30f
 
 jobs:
   lint:

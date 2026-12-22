@@ -135,6 +135,7 @@ end
 local function fake_caller(): any
     local caller: any = { executed = {}, launches = {}, runs = 0 }
     function caller:set_strategy() end
+    function caller:set_approval_decided(decided) self.decided = decided end
     function caller:set_runtime_context_resolver() end
     function caller:execute(_context, tools, _cancel)
         self.runs = self.runs + 1

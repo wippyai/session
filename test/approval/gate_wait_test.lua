@@ -78,6 +78,7 @@ end
 local function slow_caller(): any
     local caller: any = { launches = {}, executed = {}, runs = 0, launched = channel.new(1), cancel = nil }
     function caller:set_strategy() end
+    function caller:set_approval_decided(decided) self.decided = decided end
     function caller:set_runtime_context_resolver() end
     function caller:execute(_context, tools, cancel)
         self.runs = self.runs + 1
