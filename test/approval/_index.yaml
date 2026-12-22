@@ -314,7 +314,6 @@ entries:
             type: string
       approval:
         required: true
-        approve_all: true
         when:
           action: [delete]
         title:
