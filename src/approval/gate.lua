@@ -476,6 +476,21 @@ local function build_records(ctx: any, op: any, binding: any, items: {any}, ask_
     return records, nil
 end
 
+-- A request that offers a grant carries the tool's title: the card names what
+-- Approve all allows with display.title, and a grant covers every action.
+local function title_grant_offers(requests: {any}, items: {any})
+    local tool_titles = {}
+    for _, item in ipairs(items) do
+        if item.approval_id then tool_titles[item.approval_id] = item.frozen.tool_title end
+    end
+    for _, request in ipairs(requests) do
+        local offer = request.offered and request.offered.approve_all
+        if offer and offer.scope ~= policy.SCOPE.BATCH then
+            request.display.title = tool_titles[request.approval_id]
+        end
+    end
+end
+
 -- Stores the records and their row projections (metadata.approval) in
 -- `dbtx`; with pending requests also the session activity. The batch must
 -- still be open. Returns { records, activity } or (nil, err).
@@ -1272,6 +1287,7 @@ function gate.run(ctx: any, op: any, env: any): (any, string?)
             end
         end
     end
+    title_grant_offers(requests, items)
     local hub = ctx.approval_wake
     local waiter = asks > 0 and hub:arm(binding.batch_id) or nil
     local function disarm()

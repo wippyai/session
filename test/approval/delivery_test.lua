@@ -357,10 +357,12 @@ local function define_tests()
         it("offers no Approve all on a delivered request", function()
             local calls = deliveries()
             local ctx = new_ctx({ live = 0, policy = { approve_all = "tool" } })
-            local op, batch = round(ctx, { { id = "call-1", registry_id = MARKED, args = { customer_id = "c_1" } } })
+            local op, batch = round(ctx, { { id = "call-1", registry_id = "app.approval:named_tool", name = "manage_flows",
+                args = { action = "delete", id = "flow-1" } } })
             local handle = start(ctx, op)
             local requested = requested_for(calls, 1)[1]
             local record = records_by_call(ctx.session_id, batch.batch_id)["call-1"]
+            test.eq(record.display.title, "Delete flow", "without Approve all the request is for the one action")
             test.eq(table.concat(record.offered.decisions, ","), "approve,deny")
             test.is_nil(record.offered.approve_all)
             test.is_nil(record.display.approve_all_scope)

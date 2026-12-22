@@ -969,8 +969,8 @@ meta:
 ```
 
 - `title` replaces the tool's title on the card and in the notices
-  (`display.title`). An Approve all offer still names the tool, because it
-  covers all its actions.
+  (`display.title`). A request that offers Approve all for the tool or the
+  session keeps the tool's title, because a grant covers all its actions.
 - `summary` replaces the card's automatic line (`display.summary`). `{name}`
   is a top-level argument, `{a.b}` and `{items.0}` walk objects and arrays,
   `{{` and `}}` are literal braces. Values are shown after the masks (schema
