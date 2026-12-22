@@ -27,6 +27,8 @@ local card_text = {}
 card_text.VALUE_CHARS = 80
 card_text.SENTENCE_CHARS = 160
 card_text.ARRAY_ITEMS = 3
+card_text.ARG_MAX_COUNT = 64
+card_text.ARG_MAX_BYTES = 4096
 card_text.NONE = "(none)"
 
 local ELLIPSIS = "\u{2026}"
@@ -194,7 +196,9 @@ end
 -- Names every argument of a call as { name, label }: the ones the sentence
 -- names first, in its order, then the others by name. `label` is the
 -- argument's title in the input schema (a table or its JSON text), else its
--- name. Empty for arguments that are not an object.
+-- name, escaped and bounded through preview.key_text. Oversized keys and
+-- excessive argument counts are bounded so a delivered request stays small.
+-- Empty for arguments that are not an object.
 function card_text.arguments(args: any, template: any?, input_schema: any?): {any}
     if type(args) ~= "table" or args == json.null or preview.array_length(args) then return {} end
     local names, listed = {}, {}
@@ -214,11 +218,23 @@ function card_text.arguments(args: any, template: any?, input_schema: any?): {an
 
     local schema = type(input_schema) == "string" and json.decode(input_schema) or input_schema
     local properties = type(schema) == "table" and schema.properties or nil
-    local out = {}
-    for index, name in ipairs(names) do
+    local out, used = {}, 2
+    for _, name in ipairs(names) do
+        if #out >= card_text.ARG_MAX_COUNT then break end
         local property = type(properties) == "table" and properties[name] or nil
         local title = type(property) == "table" and property.title or nil
-        out[index] = { name = name, label = type(title) == "string" and title ~= "" and title or name }
+        local raw_label = type(title) == "string" and title ~= "" and title or name
+        local label: string = preview.key_text(raw_label)
+        local shown_name = name
+        if #shown_name > preview.KEY_MAX then
+            shown_name = preview.key_text(shown_name)
+        end
+        local entry = { name = shown_name, label = label }
+        local encoded = json.encode(entry) or ""
+        local added = #encoded + (#out > 0 and 1 or 0)
+        if #out > 0 and used + added > card_text.ARG_MAX_BYTES then break end
+        out[#out + 1] = entry
+        used = used + added
     end
     return out
 end

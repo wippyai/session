@@ -392,7 +392,7 @@ local function display_for(item: any, items: {any}, agent_title: string): any
     local display: any = {
         title = frozen.title,
         description = frozen.description,
-        agent = agent_title,
+        agent = preview.escape(tostring(agent_title or "")),
         summary = summary,
         summary_template = frozen.summary_template,
         arguments = built.arguments == nil and {} or built.arguments,
@@ -401,7 +401,7 @@ local function display_for(item: any, items: {any}, agent_title: string): any
         batch_peers = peers,
     }
     if frozen.delegate_target then
-        display.target_agent = tool_meta.title(item.target_entry, frozen.delegate_target.agent_id)
+        display.target_agent = preview.escape(tool_meta.title(item.target_entry, frozen.delegate_target.agent_id))
     end
     return display
 end

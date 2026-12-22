@@ -96,6 +96,37 @@ local function define_tests()
             test.eq(#card_text.arguments("text"), 0)
         end)
 
+        it("escapes invisible characters and bounds oversized keys and large argument lists", function()
+            local bidi_key = "note\u{202E}txt\nnext"
+            local huge_key = string.rep("k", 10000)
+            local args: any = {
+                to = "ana@x.com",
+                [bidi_key] = "x",
+                [huge_key] = "y",
+            }
+            for i = 1, 100 do
+                args[string.format("extra_%03d", i)] = i
+            end
+            local schema = { properties = { to = { title = "To\u{202E}Admin\nLine" } } }
+            local list = card_text.arguments(args, "Send to {to}", schema)
+
+            local first = assert(list[1]) :: any
+            test.eq(first.name, "to", "template argument stays first")
+            test.eq(first.label, "To\\u202eAdmin\\nLine", "schema title escapes bidi and newlines")
+            test.is_true(#list <= card_text.ARG_MAX_COUNT, "argument count is capped")
+            test.is_true(#(json.encode(list) or "") <= card_text.ARG_MAX_BYTES, "encoded argument list stays within budget")
+
+            local small = card_text.arguments({ [bidi_key] = "x", [huge_key] = "y" }, nil, nil)
+            local by_label = {}
+            for _, item in ipairs(small) do
+                test.is_true(#item.name <= 131, "oversized key name is bounded")
+                test.is_true(#item.label <= 131, "oversized label is bounded")
+                by_label[item.label] = item
+            end
+            test.not_nil(by_label["note\\u202etxt\\nnext"], "raw argument key label escapes bidi and newlines")
+            test.not_nil(by_label[string.rep("k", 128) .. "\u{2026}"], "oversized key label is cut cleanly with ellipsis")
+        end)
+
         it("refuses a malformed template so the card keeps its default line", function()
             for _, template in ipairs({ "Send {to", "Send to}", "Send {}", "Send {a..b}", "Send {a b}", "{a{b}}" }) do
                 local text, err = card_text.render(template, { to = "x" })
