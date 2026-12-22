@@ -298,7 +298,9 @@ client shows it as data, escaped, and never as HTML.
 - Sizes are the exact JSON bytes of a string, an object or an array as the
   server encodes them, and the decoded bytes of binary data: `512 B`,
   `1.4 KB`, `2.0 MB`.
-- No key is redacted. The full arguments are in the REST row `data`.
+- No key is redacted. The full arguments are in the REST row `data`, and a
+  request handed to `approval_delivery` carries them in `arguments` (README,
+  "Nobody is there to approve").
 - `summary` is one line: the first keys in sorted order with their values, as
   many as fit in about 80 characters, then ` +<n> more` for the rest,
   including keys the 8 KB budget left out. Keys and strings are quoted and

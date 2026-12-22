@@ -1022,8 +1022,13 @@ above. When it is bound and a call asks while no surface is live:
    session `activity` carries `expires_at`. After the commit the gate calls the
    function under the session's own actor and scope with
    `{ event = "requested", session_id, approval_id, intent_digest, revision,
-   expires_at, agent_id, display }` (`display` is the card: title, sentence,
-   note, agent and the masked argument preview).
+   expires_at, agent_id, display, arguments }` (`display` is the card: title,
+   sentence, note, agent and the masked argument preview). `arguments` lists
+   every argument in full as `{ name, label, value }`, the ones the sentence
+   names first: `label` is the argument's title in the input schema, else its
+   name, and `value` is absent for null. Sensitive values stay masked, line
+   breaks stay, other invisible characters show as `\u202e`, and integers
+   outside the JSON safe range are strings.
 2. An answer other than `{ delivered = true }`, or an error, settles the
    request as unavailable, and the turn ends with the notice "No one can
    approve {title} for this run."
