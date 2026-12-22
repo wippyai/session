@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.9.13](https://github.com/wippyai/session/compare/v0.9.12...v0.9.13) (2026-12-22)
+
+
+### Features
+
+* **approval:** name the arguments of a delivered request ([#176](https://github.com/wippyai/session/issues/176)) ([945e220](https://github.com/wippyai/session/commit/945e220b8d3d331330547b50609b17b23b8b6500))
+* **approval:** tell whether approval requests have a delivery function ([#179](https://github.com/wippyai/session/issues/179)) ([5455e7e](https://github.com/wippyai/session/commit/5455e7e627130557948a9b6ab85b314477e6246e))
+* **approval:** the card asks for the action by its title and names its object ([#168](https://github.com/wippyai/session/issues/168)) ([a875f4d](https://github.com/wippyai/session/commit/a875f4d905a67234f3345c90ca1ed9a8cfd52894))
+* **approval:** work a released call starts can't run a tool that asks for approval ([#162](https://github.com/wippyai/session/issues/162)) ([3d26418](https://github.com/wippyai/session/commit/3d2641857edda3a980876d545c57b806495608a3))
+
 ## [0.9.12](https://github.com/wippyai/session/compare/v0.9.11...v0.9.12) (2026-12-22)
 
 
