@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.9.12](https://github.com/wippyai/session/compare/v0.9.11...v0.9.12) (2026-12-22)
+
+
+### Features
+
+* **approval:** agents are told when an artifact cannot be shown ([#175](https://github.com/wippyai/session/issues/175)) ([ff9ca26](https://github.com/wippyai/session/commit/ff9ca26605933f1672667ddfcab51b8526652fe1))
+* **session:** a failed turn describes the failed provider call ([#177](https://github.com/wippyai/session/issues/177)) ([cdfa805](https://github.com/wippyai/session/commit/cdfa80574250557e4e3566e0b5fcf7c174add06e))
+
+
+### Bug Fixes
+
+* **approval:** refuse component tags in chats with tool approval until the Web Host can show them ([df4c535](https://github.com/wippyai/session/commit/df4c535fc4cfb9bb62feda8ab1de17d99a454573))
+* **approval:** the grace period of a closed chat window lasts its full length ([#180](https://github.com/wippyai/session/issues/180)) ([d365a3c](https://github.com/wippyai/session/commit/d365a3c822d9b198558117afbe7ceba5f0f98718))
+* **process:** the private tools scan runs on the process host the app names ([2d847be](https://github.com/wippyai/session/commit/2d847bed6278bc0d52131caf5925bd0e91a6bc66))
+* **process:** the private tools scan runs on the process host the app names ([a83c469](https://github.com/wippyai/session/commit/a83c469aba6606e1c6f6e044a0fb1af3ba93605b))
+
+
+### Updating
+
+* Chats that are open during the update switch to the new version after all your KickSide windows have been closed for half a minute, or after 30 minutes without activity. Reloading the page is not enough
+
 ## [0.9.11](https://github.com/wippyai/session/compare/v0.9.10...v0.9.11) (2026-12-21)
 
 
