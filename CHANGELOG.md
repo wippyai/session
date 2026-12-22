@@ -16,6 +16,11 @@
 * **process:** the private tools scan runs on the process host the app names ([2d847be](https://github.com/wippyai/session/commit/2d847bed6278bc0d52131caf5925bd0e91a6bc66))
 * **process:** the private tools scan runs on the process host the app names ([a83c469](https://github.com/wippyai/session/commit/a83c469aba6606e1c6f6e044a0fb1af3ba93605b))
 
+
+### Updating
+
+* Chats that are open during the update switch to the new version after all your KickSide windows have been closed for half a minute, or after 30 minutes without activity. Reloading the page is not enough
+
 ## [0.9.11](https://github.com/wippyai/session/compare/v0.9.10...v0.9.11) (2026-12-21)
 
 
