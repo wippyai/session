@@ -725,14 +725,10 @@ object copied from that session:
 
 By default, in a protected session the Session refuses a new or updated
 `_control.artifacts` item (not a `view_ref`) whose content parses as JSON to
-anything other than a string or a component-tag package
-(`wippy-component-tag-1.0`, a non-empty `wippy.tagName`) without `on*` props,
+anything other than a string or a Session form tag (`wippy-form`) without `on*` props,
 whatever its content type, before it writes any item of the batch. A client
 parses such content as a package; a web-page or ES module package runs with
-the user's token or in the Host realm and can't be isolated. The Web Host
-mounts a component tag in a protected session only when it trusts the tag in
-chat text (`wippy-form`, declared tags, registry components); the Session
-can't see that list and leaves the tag check to the Host. The call becomes a tool error that starts
+the user's token or in the Host realm and can't be isolated. The call becomes a tool error that starts
 with `isolation_required:` and asks the model for HTML or markdown instead;
 the turn goes on.
 

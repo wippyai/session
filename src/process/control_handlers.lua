@@ -270,14 +270,9 @@ end
 -- True when the content can't run isolated. The Host does not decide from
 -- the content type: it parses any body that parses as JSON and sends every
 -- value other than a string to the package loader. While isolated, the loader
--- mounts only a component-tag package whose tag the Host already trusts in
--- chat text (`wippy-form`, the app's declared tags and its registry
--- components), without event-handler props (every prop becomes an attribute,
--- so `onclick` would run script). The Session can't see the Host's tag list,
--- so it accepts every component-tag package without such props, and the Host
--- shows a notice for a tag it doesn't trust. Web-page and ES module packages
--- and other JSON stay refused. Content that doesn't parse as JSON, or parses
--- to a string, renders as text, HTML or markdown.
+-- mounts only a Session form tag (`wippy-form`) without `on*` props. Content
+-- that doesn't parse as JSON, or parses to a string, renders as text, HTML or
+-- markdown.
 local function needs_trusted_realm(content)
     local pkg = content
     if type(content) == "string" then
@@ -292,7 +287,7 @@ local function needs_trusted_realm(content)
         return true
     end
     if type(pkg) ~= "table" or pkg.specification ~= form_artifact.SPECIFICATION or type(pkg.wippy) ~= "table"
-        or type(pkg.wippy.tagName) ~= "string" or pkg.wippy.tagName == "" then
+        or pkg.wippy.tagName ~= form_artifact.TAG_NAME then
         return true
     end
     if pkg.props == nil then return false end
