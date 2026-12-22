@@ -1050,6 +1050,11 @@ Approve all; Deny stops the batch. It returns `{ approval }`, or an error whose
 or `forbidden`, with the chat's message. Approval only blocks: the call then
 runs under the owner's normal access.
 
+`wippy.session.approval:has_delivery` takes no input and returns whether
+`approval_delivery` names a function, for a module that gives an agent the
+approval trait only where such a request reaches somebody. Any caller may ask;
+a setting that cannot be read is an error.
+
 ```yaml
 - name: dep.wippy.session
   kind: ns.dependency

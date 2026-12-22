@@ -263,3 +263,28 @@ entries:
       actions: [process.registry.lookup, process.send]
       resources: '*'
       effect: allow
+
+  # wippy.session.approval:has_delivery
+  - name: has_delivery
+    kind: function.lua
+    meta:
+      comment: Tells whether approval_delivery names a function, so a tool approval request no chat window can show reaches somebody
+    source: file://has_delivery.lua
+    method: run
+    modules:
+      - env
+    imports:
+      consts: wippy.session:consts
+    security:
+      policies:
+        - wippy.session.approval:has_delivery_read
+
+  # wippy.session.approval:has_delivery_read
+  - name: has_delivery_read
+    kind: security.policy
+    meta:
+      comment: Lets wippy.session.approval:has_delivery read the approval_delivery setting for a caller who may not
+    policy:
+      actions: env.get
+      resources: wippy.session.env:approval_delivery_func_id
+      effect: allow
