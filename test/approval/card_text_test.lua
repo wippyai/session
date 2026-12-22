@@ -78,6 +78,24 @@ local function define_tests()
                 "Notify ana@x.com, (none), bob@x.com")
         end)
 
+        it("names every argument with its schema title, the sentence's arguments first", function()
+            local args = { subject = "Plan", to = { "ana@x.com" }, body = "Dear team", cc = json.null }
+            local template = "Send mail to {to}: {subject}"
+            for _, schema in ipairs({ { properties = { to = { title = "Recipients" } } },
+                '{"properties":{"to":{"title":"Recipients"}}}' }) do
+                local list = card_text.arguments(args, template, schema)
+                local names = {}
+                for index, argument in ipairs(list) do names[index] = argument.name .. "=" .. argument.label end
+                test.eq(table.concat(names, ","), "to=Recipients,subject=subject,body=body,cc=cc")
+            end
+        end)
+
+        it("names nothing for a call without named arguments", function()
+            test.eq(#card_text.arguments({}), 0)
+            test.eq(#card_text.arguments({ "a", "b" }), 0)
+            test.eq(#card_text.arguments("text"), 0)
+        end)
+
         it("refuses a malformed template so the card keeps its default line", function()
             for _, template in ipairs({ "Send {to", "Send to}", "Send {}", "Send {a..b}", "Send {a b}", "{a{b}}" }) do
                 local text, err = card_text.render(template, { to = "x" })
