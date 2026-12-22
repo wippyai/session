@@ -194,9 +194,13 @@ function projection.row(row: any, config: any, private_names: any, memo: any?): 
         out.metadata = {}
         for _, key in ipairs(MESSAGE_KEYS) do out.metadata[key] = masks.copy(meta[key]) end
         -- A stored turn failure names its reply, its user message and its error code, so a
-        -- client can match it to the live error. error_details and memory_recall_error stay internal.
+        -- client can match it to the live error, and describes a failed provider call.
+        -- error_details, the rest of error_data and memory_recall_error stay internal.
         if row.type == "system" and meta.system_action == "turn_failed" then
             for key, value in pairs(select_keys(meta, TURN_FAILED_KEYS)) do out.metadata[key] = value end
+            if type(meta.error_data) == "table" then
+                out.metadata.provider_failure = masks.copy(meta.error_data.provider_failure)
+            end
         end
         if meta.file_uuids then out.file_uuids = masks.copy(meta.file_uuids) end
         return out

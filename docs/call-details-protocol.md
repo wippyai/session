@@ -357,8 +357,11 @@ metadata. Non-call and non-assistant rows keep only `context_attachments`,
 Web Host's attachment, input, form, artifact and agent/model change readers.
 A `system` row with `system_action = "turn_failed"` also keeps the scalar
 values of `response_id`, `source_id` and `error_code`, so a client can match
-the stored failure to the live error of the same reply. Its `error_details`
-and `memory_recall_error` are not returned.
+the stored failure to the live error of the same reply. When the call to the
+model provider failed, `provider_failure` holds its `code`, `message` and
+`next_step`; the live error carries the same object in `details.provider_failure`.
+Its `error_details`, the rest of its `error_data` and `memory_recall_error` are
+not returned.
 Internal checkpoint fields are excluded even when their anchor is a user
 row or the session read returns it as `latest_message`. The complete
 allow list for call and assistant rows is:
