@@ -1993,10 +1993,12 @@ function message_handlers.agent_step(ctx, op)
             error_code = exec_details.error_type
             error_details = exec_details
         end
+        local described = type(exec_details) == "table" and exec_details.provider_failure or nil
         return fail_turn(ctx, op, agent, response_id, error_code,
             exec_err or "Agent step returned no result", {
                 after_step = true,
                 error_details = error_details,
+                error_data = described and { provider_failure = described } or nil,
                 tokens = type(result) == "table" and result.tokens or nil,
                 memory_recall_error = memory_recall_error
             })
