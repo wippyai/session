@@ -770,13 +770,13 @@ function gate._wait(ctx: any, run: any, waiting: any): (any, string?)
         if checked_at >= waiting.deadline then return { close_reason = "deadline" }, nil end
         -- The grace period and the timers use the clock after the read, so
         -- the grace period starts no earlier than the gate saw no surface.
-        local now = activation.now()
+        local now, instant = activation.now(), activation.instant()
         local cases = { waiting.waiter.channel:case_receive(), after(waiting.deadline - now):case_receive() }
         -- A delivered request waits for its deadline: the grace period is for
         -- a chat window that may come back.
         if activation.live_surfaces(ctx) == 0 and not waiting.delivered then
-            grace_from = grace_from or now
-            local left = grace_from + gate.GRACE_SECONDS - now
+            grace_from = grace_from or instant
+            local left = gate.GRACE_SECONDS - instant:sub(grace_from):seconds()
             if left <= 0 then return { close_reason = "grace" }, nil end
             cases[#cases + 1] = after(left):case_receive()
         else
