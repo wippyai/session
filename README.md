@@ -1123,10 +1123,12 @@ fails with an error that starts with `isolation_required:`, and the model can
 return HTML or markdown instead.
 
 The `isolate_agent_content` requirement of `wippy/session` (environment variable
-`SESSION_ISOLATE_AGENT_CONTENT`) is `protected` by default. Only the exact string
-`"off"` disables the refusal and stores package artifacts in protected sessions
-again. Missing or invalid values, including `"Off"` and `"false"`, select
-`protected`. Configure it as a package parameter, like `tool_approval_enforcement`:
+`SESSION_ISOLATE_AGENT_CONTENT`) is `protected` by default. The exact string
+`"all"` applies the same refusal to every session, with or without tool approval.
+The exact string `"off"` disables the refusal and stores package artifacts in
+protected sessions again. A missing value selects `protected`; an unknown one,
+such as `"Off"` or `"false"`, selects `protected` and is logged as a warning.
+Configure it as a package parameter, like `tool_approval_enforcement`:
 
 ```yaml
 - name: dep.wippy.session
@@ -1138,11 +1140,13 @@ again. Missing or invalid values, including `"Off"` and `"false"`, select
 ```
 
 The Session setting must match the Web Host `toolApproval.isolateAgentContent`
-option. An app that sets the Host option to `'off'` must also set the Session
-setting to `"off"` to store package artifacts. With both off, model-authored
-content in protected sessions again runs with the user's token and can act as
-the user. The Session setting changes only the artifact refusal. The approval
-gate, stored activation and `tool_approval` field in artifact reads stay the same.
+option. An app that sets the Host option to `'all'` must also set the Session
+setting to `"all"`: agents are then told when an artifact cannot be shown. An app
+that sets the Host option to `'off'` must also set the Session setting to `"off"`
+to store package artifacts. With both off, model-authored content in protected
+sessions again runs with the user's token and can act as the user. The Session
+setting changes only the artifact refusal. The approval gate, stored
+activation and `tool_approval` field in artifact reads stay the same.
 
 ### Known limits
 

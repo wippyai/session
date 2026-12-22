@@ -1,4 +1,5 @@
 local env = require("env")
+local logger = require("logger")
 local registry = require("registry")
 local time = require("time")
 
@@ -499,9 +500,14 @@ function consts.tool_approval_enforcement(): string
     return consts.DEFAULTS.TOOL_APPROVAL_ENFORCEMENT
 end
 
--- Only the exact string "off" disables content isolation; a typo keeps it protected.
--- Tests replace the raw setting through consts._isolate_agent_content.
+-- The operator setting isolate_agent_content: which sessions refuse packaged
+-- artifacts. "protected" is every session with tool approval, "all" every
+-- session, "off" none. An unknown value reads as "protected" and is logged
+-- once per process. Tests replace the raw setting and the log.
+local ISOLATION_MODES: {[string]: boolean} = { protected = true, all = true, off = true }
 consts._isolate_agent_content = nil :: any
+consts._isolation_warn = nil :: any
+local isolation_warnings: {[string]: boolean} = {}
 
 function consts.isolate_agent_content(): string
     local value
@@ -510,7 +516,14 @@ function consts.isolate_agent_content(): string
     else
         value = env.get(consts.ENV_IDS.ISOLATE_AGENT_CONTENT)
     end
-    if value == "off" then return "off" end
+    if ISOLATION_MODES[value] then return value end
+    if value ~= nil and value ~= "" and not isolation_warnings[value] then
+        isolation_warnings[value] = true
+        local message = "invalid isolate_agent_content " .. string.format("%q", value)
+            .. "; using protected (valid: protected, all or off)"
+        if consts._isolation_warn then consts._isolation_warn(message)
+        else logger:named("session.isolation"):warn(message) end
+    end
     return consts.DEFAULTS.ISOLATE_AGENT_CONTENT
 end
 

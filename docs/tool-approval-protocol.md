@@ -738,16 +738,17 @@ the turn goes on.
 
 The Session package parameter `isolate_agent_content` (environment variable
 `SESSION_ISOLATE_AGENT_CONTENT`) defaults to `protected`.
-Only the exact string `"off"` disables the
-`isolation_required:` refusal and allows package artifacts to be stored in
-protected sessions again. Missing or invalid values, including `"Off"` and
-`"false"`, keep `protected`.
+The exact string `"all"` applies the `isolation_required:` refusal to every
+session. The exact string `"off"` disables it and allows package artifacts to be
+stored in protected sessions again. Missing or invalid values, including `"Off"`
+and `"false"`, keep `protected`; an invalid one is logged as a warning.
 
 The Session setting must match the Web Host `toolApproval.isolateAgentContent`
-option. If the Host option is `'off'`, set the Session setting to `"off"` too.
-With both off, model-authored content in protected sessions again runs with the
-user's token and can act as the user. The Session setting changes only the
-artifact refusal. It does not change the approval gate, stored activation or
+option. If the Host option is `'all'`, set the Session setting to `"all"`, so
+that agents are told when an artifact cannot be shown. If it is `'off'`, set the
+Session setting to `"off"` too. With both off, model-authored content in
+protected sessions again runs with the user's token and can act as the user. The
+Session setting changes only the artifact refusal. It does not change the approval gate, stored activation or
 the `tool_approval` field above. Setting `tool_approval_enforcement` to `"off"`
 alone does not disable the refusal.
 
