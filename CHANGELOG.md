@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.9.15](https://github.com/wippyai/session/compare/v0.9.14...v0.9.15) (2026-12-23)
+
+
+### Bug Fixes
+
+* **session:** register session and session_plugin hubs in EVENTUAL scope and handle MONITOR_DOWN ([#187](https://github.com/wippyai/session/issues/187)) ([af591a3](https://github.com/wippyai/session/commit/af591a3bb9a2c629e83884cd2b0b34c0400f874f))
+
 ## [0.9.14](https://github.com/wippyai/session/compare/v0.9.13...v0.9.14) (2026-12-22)
 
 
