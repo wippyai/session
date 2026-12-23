@@ -317,7 +317,7 @@ local function run(args)
     -- client connection. Without the name a wake is lost and the answer is
     -- admitted on the next session start.
     local plugin_name = consts.REGISTRY.PLUGIN .. state.user_id
-    local named, name_err = process.registry.register(plugin_name)
+    local named, name_err = process.registry.register(plugin_name, nil, process.registry.EVENTUAL)
     if not named then
         logger:warn("session plugin registry name unavailable", { user_id = state.user_id, error = tostring(name_err) })
     end
@@ -1790,7 +1790,9 @@ local function run(args)
             end
         elseif result.channel == events then
             local event = result.value
-            if event.kind == process.event.LINK_DOWN or event.kind == process.event.EXIT then
+            if event.kind == process.event.LINK_DOWN
+                or event.kind == process.event.EXIT
+                or event.kind == process.event.MONITOR_DOWN then
                 broker:handle_exit(event.from)
                 -- A declaring connection closed: its surfaces leave the live sets.
                 drop_connection_surfaces(event.from)
