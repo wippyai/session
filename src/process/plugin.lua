@@ -317,7 +317,7 @@ local function run(args)
     -- client connection. Without the name a wake is lost and the answer is
     -- admitted on the next session start.
     local plugin_name = consts.REGISTRY.PLUGIN .. state.user_id
-    local named, name_err = process.registry.register(plugin_name)
+    local named, name_err = process.registry.register(plugin_name, nil, process.registry.EVENTUAL)
     if not named then
         logger:warn("session plugin registry name unavailable", { user_id = state.user_id, error = tostring(name_err) })
     end

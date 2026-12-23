@@ -643,7 +643,7 @@ local function run(args: SessionArgs)
 
     -- A session ID has one registered process.
     local registry_name = consts.REGISTRY.SESSION .. args.session_id
-    local registered, register_err = process.registry.register(registry_name)
+    local registered, register_err = process.registry.register(registry_name, nil, process.registry.EVENTUAL)
     if not registered then
         local registration_error = tostring(register_err or "unknown error")
         local kind_ok, register_kind = pcall(function() return register_err:kind() end)
