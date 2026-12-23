@@ -1790,7 +1790,9 @@ local function run(args)
             end
         elseif result.channel == events then
             local event = result.value
-            if event.kind == process.event.LINK_DOWN or event.kind == process.event.EXIT then
+            if event.kind == process.event.LINK_DOWN
+                or event.kind == process.event.EXIT
+                or event.kind == process.event.MONITOR_DOWN then
                 broker:handle_exit(event.from)
                 -- A declaring connection closed: its surfaces leave the live sets.
                 drop_connection_surfaces(event.from)
