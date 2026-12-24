@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.9.16](https://github.com/wippyai/session/compare/v0.9.15...v0.9.16) (2026-12-24)
+
+
+### Features
+
+* **approval:** accept component tags in chats with tool approval again ([#186](https://github.com/wippyai/session/issues/186)) ([099e094](https://github.com/wippyai/session/commit/099e09454b38d3bdcc640e29496a5848c0d9c4f2))
+
 ## [0.9.15](https://github.com/wippyai/session/compare/v0.9.14...v0.9.15) (2026-12-23)
 
 
