@@ -724,6 +724,16 @@ local function run(args)
             return nil, "Start token is required"
         end
 
+        local unpacked, call_err = funcs.call("wippy.session.process:unpack_start_token", { token = token })
+        if not call_err and type(unpacked) == "table" then
+            if unpacked.error then
+                return nil, "Invalid start token: " .. tostring(unpacked.error)
+            end
+            if type(unpacked.data) == "table" then
+                return unpacked.data, nil
+            end
+        end
+
         local token_data, err = start_tokens.unpack(token :: string)
         if err then
             return nil, "Invalid start token: " .. err

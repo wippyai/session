@@ -335,6 +335,33 @@ entries:
       limited_log: wippy.session.approval:limited_log
     method: run
 
+  # wippy.session.process:start_token_key_access
+  - name: start_token_key_access
+    kind: security.policy
+    meta:
+      private: true
+      service_only: true
+      comment: Allows start-token unpacking to read ENCRYPTION_KEY without exposing it to caller scopes.
+    policy:
+      resources: [ENCRYPTION_KEY]
+      actions: [env.get]
+      effect: allow
+
+  # wippy.session.process:unpack_start_token
+  - name: unpack_start_token
+    kind: function.lua
+    meta:
+      comment: Unpacks an encrypted session start token with a dedicated ENCRYPTION_KEY policy.
+    source: file://unpack_start_token.lua
+    imports:
+      start_tokens: wippy.session:start_tokens
+    security:
+      policies:
+        - wippy.session.process:start_token_key_access
+    method: run
+    pool:
+      size: 4
+
   # wippy.session.process:plugin
   - name: plugin
     kind: process.lua
