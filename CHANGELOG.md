@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.9.17](https://github.com/wippyai/session/compare/v0.9.16...v0.9.17) (2026-12-26)
+
+
+### Bug Fixes
+
+* **session:** unpack start tokens with dedicated ENCRYPTION_KEY policy ([#190](https://github.com/wippyai/session/issues/190)) ([c8d5a30](https://github.com/wippyai/session/commit/c8d5a30b02825dc0445a5e9a7c07d984dd1bdf1b))
+
 ## [0.9.16](https://github.com/wippyai/session/compare/v0.9.15...v0.9.16) (2026-12-24)
 
 
