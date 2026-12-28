@@ -2,6 +2,7 @@ local json = require("json")
 local uuid = require("uuid")
 local hash = require("hash")
 local consts = require("consts")
+local text_clamp = require("text_clamp")
 local input_policy = require("input_policy")
 local prompt_builder = require("prompt_builder")
 local context_attachments = require("context_attachments")
@@ -574,7 +575,7 @@ local function non_negative(value: any): number?
     return n
 end
 
-local function loop_limits(ctx: SessionContext, agent: any): (number, number)
+local function loop_limits(ctx: SessionContext, agent: any): (number, number, number)
     local options = nil
     if agent and type(agent.agent_options) == "table" then
         options = agent.agent_options.loop
@@ -589,8 +590,23 @@ local function loop_limits(ctx: SessionContext, agent: any): (number, number)
     local max_repeats = non_negative(options.max_repeated_calls)
         or non_negative(ctx.config and ctx.config.max_repeated_tool_calls)
         or consts.DEFAULTS.MAX_REPEATED_TOOL_CALLS
+    local configured_failed_repeats = non_negative(options.max_repeated_failed_calls)
+        or non_negative(ctx.config and ctx.config.max_repeated_failed_tool_calls)
+    local max_failed_repeats: number
+    if configured_failed_repeats ~= nil then
+        max_failed_repeats = configured_failed_repeats
+    elseif max_repeats == 0 then
+        -- Setting max_repeated_calls = 0 disables repeat guards unless an explicit
+        -- failed-repeat cap was configured.
+        max_failed_repeats = 0
+    else
+        max_failed_repeats = consts.DEFAULTS.MAX_REPEATED_FAILED_TOOL_CALLS
+    end
+    if max_repeats > 0 and max_failed_repeats > 0 then
+        max_failed_repeats = math.min(max_repeats, max_failed_repeats)
+    end
 
-    return max_steps, max_repeats
+    return max_steps, max_repeats, max_failed_repeats
 end
 
 local function turn_state(ctx: SessionContext): table
@@ -1066,6 +1082,11 @@ end
 
 local function action_fingerprint(call: any): string
     local args = call.args
+    if (call.valid == false or call.arguments_error ~= nil) and type(call.raw_arguments) == "string" then
+        args = call.raw_arguments
+    elseif args == nil and call.arguments ~= nil then
+        args = call.arguments
+    end
     if type(args) == "string" then
         local decoded, err = json.decode(args)
         if not err then args = decoded end
@@ -1174,6 +1195,76 @@ local function error_text(err: any): string
         if encoded then return encoded end
     end
     return tostring(err)
+end
+
+local INVALID_ARGS_SNIPPET_MAX_BYTES = 512
+
+local function bounded_snippet(text: string): string
+    if #text <= INVALID_ARGS_SNIPPET_MAX_BYTES then
+        return text
+    end
+    return text_clamp.head(text, INVALID_ARGS_SNIPPET_MAX_BYTES)
+        .. string.format("... [truncated; %d bytes total]", #text)
+end
+
+local function raw_arguments_snippet(tool_call: any, original_call: any): string?
+    local raw: any = nil
+    if type(tool_call) == "table" then
+        if type(tool_call.raw_arguments) == "string" then raw = tool_call.raw_arguments
+        elseif type(tool_call.args) == "string" then raw = tool_call.args
+        elseif type(tool_call.arguments) == "string" then raw = tool_call.arguments end
+    end
+    if raw == nil and type(original_call) == "table" then
+        if type(original_call.raw_arguments) == "string" then raw = original_call.raw_arguments
+        elseif type(original_call.arguments) == "string" then raw = original_call.arguments end
+    end
+    if type(raw) == "string" then
+        return bounded_snippet(raw)
+    end
+    local structured: any = nil
+    if type(tool_call) == "table" and type(tool_call.args) == "table" then
+        structured = tool_call.args
+    elseif type(original_call) == "table" and type(original_call.arguments) == "table" then
+        structured = original_call.arguments
+    end
+    if type(structured) == "table" then
+        local encoded, encode_err = json.encode(structured)
+        if not encode_err and type(encoded) == "string" then
+            return bounded_snippet(encoded)
+        end
+    end
+    return nil
+end
+
+local function invalid_arguments_model_error(err_msg: string, tool_call: any, original_call: any): string
+    if err_msg:find("^Failed to get tool schema:") then
+        return err_msg
+    end
+    local is_parse_error = err_msg:find("^Failed to parse arguments:") ~= nil
+        or (type(original_call) == "table" and original_call.arguments_error ~= nil)
+        or (type(tool_call) == "table" and tool_call.arguments_error ~= nil)
+    local parts = { err_msg }
+    local snippet = raw_arguments_snippet(tool_call, original_call)
+    if snippet ~= nil then
+        if snippet == "" then
+            parts[#parts + 1] = "Received empty arguments."
+        elseif is_parse_error then
+            parts[#parts + 1] = "Received malformed arguments: " .. snippet
+        else
+            parts[#parts + 1] = "Received arguments: " .. snippet
+        end
+    end
+    if is_parse_error then
+        parts[#parts + 1] = "Tool call arguments could not be parsed as valid JSON. "
+            .. "Retry with a single complete, valid JSON object matching the tool's parameter schema "
+            .. "(check for truncated output, unclosed quotes/braces, or trailing text), "
+            .. "or explain the problem to the user if you cannot proceed."
+    else
+        parts[#parts + 1] = "Tool call arguments failed validation. "
+            .. "Retry with a single valid JSON object matching the tool's parameter schema, "
+            .. "or explain the problem to the user if you cannot proceed."
+    end
+    return table.concat(parts, "\n")
 end
 
 -- The structured form of a native error ({ kind, retryable, details }), nil for text.
@@ -1699,20 +1790,21 @@ function message_handlers.agent_step(ctx, op)
     elseif fresh_turn then state.ui_action_runtime = nil end
     op.ui_action_runtime = state.ui_action_runtime
     state.steps = state.steps + 1
-    local max_steps, max_repeats = loop_limits(ctx, agent)
+    local max_steps, max_repeats, max_failed_repeats = loop_limits(ctx, agent)
     if max_steps > 0 and state.steps > max_steps then
         return stop_turn(ctx, op, agent, state, "max_iterations", string.format(
             "%d agent steps without a final answer (limit %d).", state.steps - 1, max_steps))
     end
-    if max_repeats > 0 and state.repeated_calls >= max_repeats then
-        local detail
-        if (state.failed_repeats or 0) >= max_repeats then
-            detail = string.format("the same failed action repeated %d rounds without successful progress (limit %d).",
-                state.repeated_calls, max_repeats)
-        else
-            detail = string.format("the same tool round repeated %d times in a row with identical arguments (limit %d).",
-                state.repeated_calls, max_repeats)
-        end
+    if max_failed_repeats > 0 and (state.failed_repeats or 0) >= max_failed_repeats then
+        local detail = string.format(
+            "the same failed action repeated %d rounds without successful progress (limit %d).",
+            state.failed_repeats, max_failed_repeats)
+        return stop_turn(ctx, op, agent, state, "repeated_tool_calls", detail)
+    end
+    if max_repeats > 0 and (state.round_repeats or state.repeated_calls or 0) >= max_repeats then
+        local detail = string.format(
+            "the same tool round repeated %d times in a row with identical arguments (limit %d).",
+            state.round_repeats or state.repeated_calls, max_repeats)
         return stop_turn(ctx, op, agent, state, "repeated_tool_calls", detail)
     end
 
@@ -2698,12 +2790,23 @@ function message_handlers.process_tools(ctx, op)
     local validated_tools, validate_err = op.validated_tools, op.validation_error
     if validate_err and (not validated_tools or next(validated_tools) == nil) then
         for _, call in ipairs(op.tool_calls) do
+            local failure = "Tool validation failed: " .. validate_err
             local _, update_err = ctx.writer:update_message_meta(op.call_message_ids[call.id], {
-                status = consts.FUNC_STATUS.ERROR, outcome = "invalid_arguments", result = "Tool validation failed: " .. validate_err
+                status = consts.FUNC_STATUS.ERROR,
+                outcome = "invalid_arguments",
+                result = failure,
+                model_error_text = invalid_arguments_model_error(failure, nil, call),
             })
             if update_err then return nil, update_err end
         end
         return { completed = true, next_ops = {} }
+    end
+
+    local raw_calls_by_id = {}
+    for _, call in ipairs(op.tool_calls or {}) do
+        if type(call) == "table" and call.id ~= nil then
+            raw_calls_by_id[call.id] = call
+        end
     end
 
     -- The message IDs and the session context are set before the approval
@@ -2717,6 +2820,15 @@ function message_handlers.process_tools(ctx, op)
             return nil, "Tool call intent was not stored with the assistant response: " .. call_id
         end
         tool_call.message_id = op.call_message_ids[call_id]
+        local raw_call = raw_calls_by_id[call_id]
+        if raw_call then
+            if tool_call.raw_arguments == nil and type(raw_call.raw_arguments) == "string" then
+                tool_call.raw_arguments = raw_call.raw_arguments
+            end
+            if tool_call.arguments_error == nil and raw_call.arguments_error ~= nil then
+                tool_call.arguments_error = raw_call.arguments_error
+            end
+        end
         local row_type = op.call_message_types and op.call_message_types[call_id]
         if ctx.config.delegation_func_id and ctx.config.delegation_func_id == tool_call.registry_id then
             row_type = consts.MSG_TYPE.DELEGATION
@@ -2733,6 +2845,7 @@ function message_handlers.process_tools(ctx, op)
             local _, decode_err = json.decode(tool_call.args)
             if decode_err then
                 tool_call.valid = false
+                tool_call.raw_arguments = tool_call.raw_arguments or tool_call.args
                 tool_call.error = "Failed to parse arguments: " .. tostring(decode_err)
             end
         end
@@ -2978,10 +3091,15 @@ function message_handlers.process_tools(ctx, op)
 
         if result_data.error then
             local failure = type(result_data.error) == "table" and result_data.error or error_text(result_data.error)
+            local outcome = result_data.outcome or (result_data.tool_call.valid == false and "invalid_arguments" or nil)
+            local model_error = error_text(result_data.error)
+            if outcome == "invalid_arguments" then
+                model_error = invalid_arguments_model_error(model_error, result_data.tool_call, call)
+            end
             local _, update_err = write_row(message_id, {
                 result = failure,
-                model_error_text = error_text(result_data.error),
-                outcome = result_data.outcome or (result_data.tool_call.valid == false and "invalid_arguments" or nil),
+                model_error_text = model_error,
+                outcome = outcome,
                 status = consts.FUNC_STATUS.ERROR,
                 function_name = result_data.tool_call.name,
                 call_id = call_id,

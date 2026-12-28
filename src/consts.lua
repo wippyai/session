@@ -8,6 +8,7 @@ type SessionConfig = {
     token_checkpoint_threshold: number?,
     max_turn_iterations: number?,
     max_repeated_tool_calls: number?,
+    max_repeated_failed_tool_calls: number?,
     checkpoint_function_id: string?,
     title_function_id: string?,
     default_host: string?,
@@ -28,6 +29,7 @@ local consts = {
         TOKEN_CHECKPOINT_THRESHOLD = "wippy.session.env:token_checkpoint_threshold",
         MAX_TURN_ITERATIONS = "wippy.session.env:max_turn_iterations",
         MAX_REPEATED_TOOL_CALLS = "wippy.session.env:max_repeated_tool_calls",
+        MAX_REPEATED_FAILED_TOOL_CALLS = "wippy.session.env:max_repeated_failed_tool_calls",
         CHECKPOINT_FUNCTION_ID = "wippy.session.env:checkpoint_function_id",
         TITLE_FUNCTION_ID = "wippy.session.env:title_function_id",
         DEFAULT_HOST = "wippy.session.env:default_host",
@@ -384,6 +386,7 @@ local consts = {
     DEFAULTS = {
         MAX_TURN_ITERATIONS = 1000,
         MAX_REPEATED_TOOL_CALLS = 50,
+        MAX_REPEATED_FAILED_TOOL_CALLS = 5,
         CHECKPOINT_FUNCTION_ID = "wippy.session.funcs:checkpoint",
         TITLE_FUNCTION_ID = "wippy.session.funcs:title",
         GC_INTERVAL = "300s",
@@ -552,6 +555,7 @@ function consts.get_config()
     local token_checkpoint_threshold, _ = env.get(consts.ENV_IDS.TOKEN_CHECKPOINT_THRESHOLD)
     local max_turn_iterations, _ = env.get(consts.ENV_IDS.MAX_TURN_ITERATIONS)
     local max_repeated_tool_calls, _ = env.get(consts.ENV_IDS.MAX_REPEATED_TOOL_CALLS)
+    local max_repeated_failed_tool_calls, _ = env.get(consts.ENV_IDS.MAX_REPEATED_FAILED_TOOL_CALLS)
     local checkpoint_function_id, _ = env.get(consts.ENV_IDS.CHECKPOINT_FUNCTION_ID)
     local title_function_id, _ = env.get(consts.ENV_IDS.TITLE_FUNCTION_ID)
     local default_host, _ = env.get(consts.ENV_IDS.DEFAULT_HOST)
@@ -575,6 +579,7 @@ function consts.get_config()
         token_checkpoint_threshold = tonumber(token_checkpoint_threshold),
         max_turn_iterations = tonumber(max_turn_iterations),
         max_repeated_tool_calls = tonumber(max_repeated_tool_calls),
+        max_repeated_failed_tool_calls = tonumber(max_repeated_failed_tool_calls),
         checkpoint_function_id = checkpoint_function_id,
         title_function_id = title_function_id,
         default_host = default_host,

@@ -2677,19 +2677,383 @@ local function define_tests()
     end)
 
     describe("turn loop guards", function()
-        it("keeps the existing default repeat limit instead of stopping after three failures", function()
-            local ctx = mock_ctx(fake_agent(nil))
+        it("stops identical repeated failed actions at the tighter default failed-repeat limit instead of 50", function()
+            local ctx, captured = mock_ctx(fake_agent(nil))
+            user_step(ctx)
+            test.eq(consts.DEFAULTS.MAX_REPEATED_FAILED_TOOL_CALLS, 5)
+            test.eq(consts.DEFAULTS.MAX_REPEATED_TOOL_CALLS, 50)
+            for index = 1, consts.DEFAULTS.MAX_REPEATED_FAILED_TOOL_CALLS do
+                message_handlers.note_tool_round(ctx, { ["call-" .. index] = {
+                    error = "temporarily unavailable", tool_call = { name = "lookup", args = {} },
+                } })
+                if index < consts.DEFAULTS.MAX_REPEATED_FAILED_TOOL_CALLS then
+                    test.is_nil(continue_step(ctx).stopped)
+                end
+            end
+            local stopped = continue_step(ctx)
+            test.eq(stopped.stopped, "repeated_tool_calls")
+            test.eq(#stopped.next_ops, 0)
+            local system_rows = stored_of_type(captured, consts.MSG_TYPE.SYSTEM)
+            local dev_rows = stored_of_type(captured, consts.MSG_TYPE.DEVELOPER)
+            test.eq(#system_rows, 1)
+            test.eq(#dev_rows, 1)
+            test.eq(system_rows[1].metadata.reason, "repeated_tool_calls")
+            test.contains(system_rows[1].content, "same failed action repeated 5 rounds without successful progress (limit 5)")
+            test.contains(dev_rows[1].content, "same failed action repeated 5 rounds without successful progress (limit 5)")
+            test.eq(#captured.session_errors, 1)
+            test.eq(captured.session_errors[1].code, "turn_limit_reached")
+            test.contains(captured.session_errors[1].message, "limit 5")
+        end)
+
+        it("keeps the higher default repeat limit (50) for identical non-failing tool rounds", function()
+            local ctx, captured = mock_ctx(fake_agent(nil))
             user_step(ctx)
             for index = 1, consts.DEFAULTS.MAX_REPEATED_TOOL_CALLS do
                 message_handlers.note_tool_round(ctx, { ["call-" .. index] = {
-                    error = "temporarily unavailable", tool_call = { name = "lookup", args = {} },
+                    result = { status = "pending", poll = index }, tool_call = { name = "poll_job", args = { id = "job-1" } },
                 } })
                 if index < consts.DEFAULTS.MAX_REPEATED_TOOL_CALLS then
                     test.is_nil(continue_step(ctx).stopped)
                 end
             end
+            local stopped = continue_step(ctx)
+            test.eq(stopped.stopped, "repeated_tool_calls")
+            local system_rows = stored_of_type(captured, consts.MSG_TYPE.SYSTEM)
+            test.eq(#system_rows, 1)
+            test.contains(system_rows[1].content, "50 times in a row")
+            test.contains(system_rows[1].content, "limit 50")
+        end)
+
+        it("supports max_repeated_failed_tool_calls and agent_options overrides and 0-disables semantics", function()
+            -- Session config override caps failed repeats at 2 without lowering non-failing cap.
+            local ctx1 = mock_ctx(fake_agent(nil), { max_repeated_failed_tool_calls = 2 })
+            user_step(ctx1)
+            message_handlers.note_tool_round(ctx1, { a = { error = "boom", tool_call = { name = "lookup", args = { k = 1 } } } })
+            test.is_nil(continue_step(ctx1).stopped)
+            message_handlers.note_tool_round(ctx1, { b = { error = "boom", tool_call = { name = "lookup", args = { k = 1 } } } })
+            test.eq(continue_step(ctx1).stopped, "repeated_tool_calls")
+
+            -- agent_options.loop.max_repeated_failed_calls overrides session config.
+            local agent2 = fake_agent(nil)
+            agent2.agent_options = { loop = { max_repeated_failed_calls = 3 } }
+            local ctx2 = mock_ctx(agent2, { max_repeated_failed_tool_calls = 10 })
+            user_step(ctx2)
+            for i = 1, 3 do
+                message_handlers.note_tool_round(ctx2, { ["c-" .. i] = { error = "boom", tool_call = { name = "lookup", args = { k = 2 } } } })
+                if i < 3 then test.is_nil(continue_step(ctx2).stopped) end
+            end
+            test.eq(continue_step(ctx2).stopped, "repeated_tool_calls")
+
+            -- max_repeated_tool_calls = 0 disables failed-repeat cap when failed cap is unset.
+            local ctx3 = mock_ctx(fake_agent(nil), { max_repeated_tool_calls = 0 })
+            user_step(ctx3)
+            for i = 1, 8 do
+                message_handlers.note_tool_round(ctx3, { ["c-" .. i] = { error = "boom", tool_call = { name = "lookup", args = { k = 3 } } } })
+                test.is_nil(continue_step(ctx3).stopped)
+            end
+
+            -- Explicit max_repeated_failed_tool_calls still enforces failed cap even when max_repeated_tool_calls = 0.
+            local ctx4 = mock_ctx(fake_agent(nil), { max_repeated_tool_calls = 0, max_repeated_failed_tool_calls = 2 })
+            user_step(ctx4)
+            message_handlers.note_tool_round(ctx4, { a = { error = "boom", tool_call = { name = "lookup", args = { k = 4 } } } })
+            test.is_nil(continue_step(ctx4).stopped)
+            message_handlers.note_tool_round(ctx4, { b = { error = "boom", tool_call = { name = "lookup", args = { k = 4 } } } })
+            test.eq(continue_step(ctx4).stopped, "repeated_tool_calls")
+
+            -- Explicit max_repeated_failed_tool_calls = 0 disables the tighter failed-action cap.
+            local ctx5 = mock_ctx(fake_agent(nil), { max_repeated_failed_tool_calls = 0 })
+            user_step(ctx5)
+            for i = 1, 7 do
+                message_handlers.note_tool_round(ctx5, {
+                    bad = { error = "boom", tool_call = { name = "lookup", args = { k = 5 } } },
+                    ok = { result = "ok", tool_call = { name = "ping", args = { nonce = i } } },
+                })
+                test.is_nil(continue_step(ctx5).stopped)
+            end
+        end)
+
+        it("treats different malformed raw_arguments strings as distinct actions even when parsed args are empty tables", function()
+            local ctx = mock_ctx(fake_agent(nil))
+            user_step(ctx)
+            -- Varying malformed raw_arguments strings must NOT trip the identical-content failure guard.
+            for index = 1, 8 do
+                local raw = '{"action":"describe","attempt":' .. tostring(index)
+                local repeats = message_handlers.note_tool_round(ctx, { ["call-" .. index] = {
+                    error = "Failed to parse arguments: jsontext: unexpected EOF",
+                    tool_call = {
+                        name = "Capabilities",
+                        registry_id = "app:capabilities",
+                        args = {},
+                        raw_arguments = raw,
+                        arguments_error = "jsontext: unexpected EOF",
+                        valid = false,
+                    },
+                } })
+                test.eq(repeats, 1)
+                test.eq(ctx.turn_state.failed_repeats, 1)
+                test.is_nil(continue_step(ctx).stopped)
+            end
+
+            -- Repeating the EXACT SAME malformed raw_arguments string MUST increment failed_repeats and trip at 5.
+            local identical_raw = '{"action":"describe","capability":"workspace.files","include_schema":tru'
+            for index = 1, consts.DEFAULTS.MAX_REPEATED_FAILED_TOOL_CALLS do
+                local repeats = message_handlers.note_tool_round(ctx, { ["same-" .. index] = {
+                    error = "Failed to parse arguments: jsontext: unexpected EOF after offset 73",
+                    tool_call = {
+                        name = "Capabilities",
+                        registry_id = "app:capabilities",
+                        args = {},
+                        raw_arguments = identical_raw,
+                        arguments_error = "jsontext: unexpected EOF after offset 73",
+                        valid = false,
+                    },
+                } })
+                test.eq(repeats, index)
+                test.eq(ctx.turn_state.failed_repeats, index)
+                if index < consts.DEFAULTS.MAX_REPEATED_FAILED_TOOL_CALLS then
+                    test.is_nil(continue_step(ctx).stopped)
+                end
+            end
             test.eq(continue_step(ctx).stopped, "repeated_tool_calls")
-            test.eq(consts.DEFAULTS.MAX_REPEATED_TOOL_CALLS, 50)
+        end)
+
+        it("stops identical repeated invalid_arguments calls end-to-end at the failed-repeat cap and sends actionable model feedback", function()
+            local agent = fake_agent(nil)
+            local ctx, captured = mock_ctx(agent)
+            local truncated_json = '{"action":"describe","capability":"workspace.files","include_schema":tru'
+            local parse_err = "jsontext: unexpected EOF after offset 73"
+            local steps: number = 0
+            local observed_feedback = {}
+
+            local function read_rows()
+                local rows = {{ message_id = "msg-user", type = consts.MSG_TYPE.USER, data = "Inspect capabilities", metadata = {} }}
+                for _, row in ipairs(captured.stored) do
+                    rows[#rows + 1] = { message_id = row.id, type = row.type,
+                        data = row.content, metadata = row.metadata }
+                end
+                return rows, nil
+            end
+            ctx.reader.messages = function()
+                return { from_checkpoint = function(self) return self end, all = read_rows }
+            end
+            agent.step = function(_self, builder)
+                steps = steps + 1
+                if steps > 1 then
+                    local messages = builder:get_messages()
+                    local latest_result = nil
+                    for _, message in ipairs(messages) do
+                        if message.role == "function_result" then latest_result = message end
+                    end
+                    test.not_nil(latest_result)
+                    test.is_true(latest_result.is_error)
+                    observed_feedback[#observed_feedback + 1] = latest_result.content[1].text
+                end
+                return {
+                    result = "",
+                    tool_calls = { {
+                        id = uuid.v7(),
+                        name = "Capabilities",
+                        registry_id = "app:capabilities",
+                        arguments = truncated_json,
+                        raw_arguments = truncated_json,
+                        arguments_error = parse_err,
+                    } },
+                }
+            end
+
+            local original_new = tool_caller.new
+            tool_caller.new = function()
+                return {
+                    set_tool_wrappers = function() end,
+                    set_wrapper_context = function() end,
+                    set_strategy = function() end,
+                    validate = function(_self, calls)
+                        local validated = {}
+                        for _, call in ipairs(calls) do
+                            validated[call.id] = {
+                                call_id = call.id,
+                                name = call.name,
+                                args = call.arguments,
+                                registry_id = call.registry_id,
+                                meta = {},
+                                error = "Failed to parse arguments: " .. tostring(call.arguments_error),
+                                valid = false,
+                            }
+                        end
+                        return validated, nil
+                    end,
+                    execute = function(_self, _context, validated_tools)
+                        local results = {}
+                        for id, tc in pairs(validated_tools) do
+                            results[id] = { error = tc.error, tool_call = tc }
+                        end
+                        return results, nil
+                    end,
+                }
+            end
+
+            local ok, failure = pcall(function()
+                local failed_limit: number = consts.DEFAULTS.MAX_REPEATED_FAILED_TOOL_CALLS
+                local step, step_err = user_step(ctx)
+                test.is_nil(step_err)
+                local rounds: number = 0
+                for _ = 1, failed_limit + 2 do
+                    if step.completed or step.stopped then break end
+                    local tool_op = find_op(step.next_ops, consts.OP_TYPE.PROCESS_TOOLS)
+                    test.not_nil(tool_op)
+                    rounds = rounds + 1
+                    local processed, process_err = message_handlers.process_tools(ctx, tool_op)
+                    test.is_nil(process_err)
+                    local continuation = find_op(processed.next_ops, consts.OP_TYPE.AGENT_CONTINUE)
+                    test.not_nil(continuation)
+                    step, step_err = message_handlers.agent_continue(ctx, continuation)
+                    test.is_nil(step_err)
+                end
+
+                test.eq(rounds, failed_limit)
+                test.eq(steps, failed_limit)
+                test.eq(step.stopped, "repeated_tool_calls")
+                test.eq(#step.next_ops, 0)
+
+                -- Every continuation step received actionable feedback with error + malformed snippet + retry guidance.
+                test.eq(#observed_feedback, failed_limit - 1)
+                for _, feedback in ipairs(observed_feedback) do
+                    test.contains(feedback, "Failed to parse arguments: " .. parse_err)
+                    test.contains(feedback, "Received malformed arguments: " .. truncated_json)
+                    test.contains(feedback, "valid JSON object")
+                end
+
+                -- Stored metadata.result and live function_error events stay clean (no raw malformed snippet leaked).
+                local fn_rows = stored_of_type(captured, consts.MSG_TYPE.FUNCTION)
+                test.eq(#fn_rows, failed_limit)
+                for _, row in ipairs(fn_rows) do
+                    test.eq(row.metadata.outcome, "invalid_arguments")
+                    test.eq(row.metadata.result, "Failed to parse arguments: " .. parse_err)
+                    test.contains(row.metadata.model_error_text, truncated_json)
+                end
+                local fn_error_events = 0
+                for _, update in ipairs(captured.message_updates) do
+                    if update.type == consts.UPSTREAM_TYPES.FUNCTION_ERROR then
+                        fn_error_events = fn_error_events + 1
+                        test.eq(update.payload.error, "Failed to parse arguments: " .. parse_err)
+                    end
+                end
+                test.eq(fn_error_events, failed_limit)
+
+                -- Turn-limit notices emitted cleanly to user and model.
+                local system_rows = stored_of_type(captured, consts.MSG_TYPE.SYSTEM)
+                local dev_rows = stored_of_type(captured, consts.MSG_TYPE.DEVELOPER)
+                test.eq(#system_rows, 1)
+                test.eq(#dev_rows, 1)
+                test.eq(system_rows[1].metadata.reason, "repeated_tool_calls")
+                test.contains(system_rows[1].content, "limit 5")
+                test.contains(dev_rows[1].content, "Do not resume that loop")
+                test.eq(#captured.session_errors, 1)
+                test.eq(captured.session_errors[1].code, "turn_limit_reached")
+            end)
+            tool_caller.new = original_new
+            test.is_true(ok, tostring(failure))
+        end)
+
+        it("builds actionable model_error_text for malformed JSON, empty args, oversized UTF-8 payloads, and schema validation errors while keeping metadata.result clean", function()
+            local function run_case(opts)
+                local ctx = mock_ctx(fake_agent(nil))
+                local settled = nil
+                ctx.writer.update_message_meta = function(_self, _id, metadata)
+                    settled = metadata
+                    return true
+                end
+                local result, err = message_handlers.process_tools(ctx, {
+                    tool_calls = { opts.call },
+                    call_message_ids = { [opts.call.id] = "msg-1" },
+                    validated_tools = opts.validated_tools,
+                    validation_error = opts.validation_error,
+                    message_id = "msg-user",
+                    caller = {
+                        set_strategy = function() end,
+                        execute = opts.execute or function(_self, _context, validated)
+                            local out = {}
+                            for id, tc in pairs(validated) do
+                                out[id] = { error = tc.error, tool_call = tc }
+                            end
+                            return out
+                        end,
+                    },
+                })
+                test.is_nil(err)
+                test.not_nil(result)
+                assert(settled)
+                return settled
+            end
+
+            -- 1. Undecoded malformed JSON string caught in process_tools before dispatch.
+            local raw_bad = '{"query":"broken'
+            local s1 = run_case({
+                call = { id = "c1", name = "Search", registry_id = "app:search", arguments = raw_bad },
+                validated_tools = { c1 = { call_id = "c1", name = "Search", registry_id = "app:search", args = raw_bad, valid = true } },
+            })
+            test.eq(s1.outcome, "invalid_arguments")
+            test.contains(s1.result, "Failed to parse arguments:")
+            test.is_nil((s1.result:find(raw_bad, 1, true)), "metadata.result must not embed raw malformed args")
+            test.contains(s1.model_error_text, "Failed to parse arguments:")
+            test.contains(s1.model_error_text, "Received malformed arguments: " .. raw_bad)
+            test.contains(s1.model_error_text, "valid JSON object")
+
+            -- 2. Empty malformed arguments string.
+            local s2 = run_case({
+                call = { id = "c2", name = "Search", registry_id = "app:search", arguments = "", raw_arguments = "", arguments_error = "unexpected EOF" },
+                validated_tools = { c2 = { call_id = "c2", name = "Search", registry_id = "app:search", args = "", valid = false, error = "Failed to parse arguments: unexpected EOF" } },
+            })
+            test.eq(s2.outcome, "invalid_arguments")
+            test.eq(s2.result, "Failed to parse arguments: unexpected EOF")
+            test.contains(s2.model_error_text, "Received empty arguments.")
+            test.contains(s2.model_error_text, "valid JSON object")
+
+            -- 3. Oversized UTF-8 malformed payload truncated cleanly at <= 512 bytes without splitting characters.
+            local big_raw = '{"text":"' .. string.rep("é", 400)
+            local s3 = run_case({
+                call = { id = "c3", name = "Write", registry_id = "app:write", arguments = big_raw, raw_arguments = big_raw, arguments_error = "unexpected EOF" },
+                validated_tools = { c3 = { call_id = "c3", name = "Write", registry_id = "app:write", args = big_raw, valid = false, error = "Failed to parse arguments: unexpected EOF" } },
+            })
+            test.eq(s3.outcome, "invalid_arguments")
+            test.contains(s3.model_error_text, string.format("... [truncated; %d bytes total]", #big_raw))
+            test.is_true(#s3.model_error_text < 1000, "snippet must stay bounded")
+            local encoded, encode_err = json.encode({ text = s3.model_error_text })
+            test.is_nil(encode_err)
+            test.is_nil((encoded:find("\239\191\189", 1, true)), "UTF-8 boundary must not produce replacement char")
+
+            -- 4. Schema validation failure (valid JSON object, invalid field type).
+            local s4 = run_case({
+                call = { id = "c4", name = "Invoice", registry_id = "app:invoice", arguments = { invoice_id = 42 } },
+                validated_tools = { c4 = { call_id = "c4", name = "Invoice", registry_id = "app:invoice", args = { invoice_id = 42 }, valid = true } },
+                execute = function(_self, _context, validated)
+                    return { c4 = { outcome = "invalid_arguments", error = "schema error: invoice_id must be a string", tool_call = validated.c4 } }
+                end,
+            })
+            test.eq(s4.outcome, "invalid_arguments")
+            test.eq(s4.result, "schema error: invoice_id must be a string")
+            test.contains(s4.model_error_text, "schema error: invoice_id must be a string")
+            test.contains(s4.model_error_text, "Received arguments: ")
+            test.contains(s4.model_error_text, '"invoice_id":42')
+            test.contains(s4.model_error_text, "Tool call arguments failed validation.")
+
+            -- 5. Early validation_error path also sets actionable model_error_text.
+            local s5 = run_case({
+                call = { id = "c5", name = "Invoice", registry_id = "app:invoice", arguments = '{"invoice_id":42}' },
+                validated_tools = nil,
+                validation_error = "missing required parameter: currency",
+            })
+            test.eq(s5.outcome, "invalid_arguments")
+            test.eq(s5.result, "Tool validation failed: missing required parameter: currency")
+            test.contains(s5.model_error_text, "Tool validation failed: missing required parameter: currency")
+            test.contains(s5.model_error_text, "Tool call arguments failed validation.")
+
+            -- 6. Tool schema lookup error does NOT falsely claim invalid JSON arguments.
+            local s6 = run_case({
+                call = { id = "c6", name = "Missing", registry_id = "app:missing", arguments = "{}" },
+                validated_tools = { c6 = { call_id = "c6", name = "Missing", registry_id = "app:missing", args = "{}", valid = false, error = "Failed to get tool schema: not found" } },
+            })
+            test.eq(s6.model_error_text, "Failed to get tool schema: not found")
         end)
 
         it("retains bounded-size failure fingerprints instead of large argument payloads", function()
