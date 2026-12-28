@@ -1587,6 +1587,166 @@ local function define_tests()
             assert(require("context_repo").delete(context_id))
         end)
 
+        it("bumps details_revision only on visibility-affecting config changes", function()
+            local session_id = uuid.v7()
+            local actor = assert(security.actor())
+            local context_id = uuid.v7()
+            local contexts = require("context_repo")
+            assert(contexts.create(context_id, "primary", "details revision scope test"))
+            assert(session_repo.create(session_id, actor:id(), context_id, "details-scope", "default", {}, {
+                agent_id = "app.agents:billing",
+                model = "claude-sonnet-4",
+            }))
+
+            local function apply(cfg: any): number
+                local res = assert(session_repo.update_session_meta(session_id, { config = cfg }))
+                local stored_session = assert(session_repo.get(session_id))
+                test.eq(stored_session.config.details_revision, res.details_revision)
+                return res.details_revision
+            end
+
+            -- Non-visibility config mutations must not bump details_revision.
+            test.eq(apply({
+                agent_id = "app.agents:billing",
+                model = "claude-opus-4",
+                token_checkpoint_threshold = 64000,
+                active_tools = { "app.tools:lookup_invoice" },
+                active_traits = { "kickside.uploads.traits:file_manager" },
+            }), 0)
+            test.eq(apply({
+                agent_id = "app.agents:billing",
+                model = "claude-opus-4",
+                token_checkpoint_threshold = 128000,
+                active_traits = {
+                    "kickside.uploads.traits:file_manager",
+                    { id = "kickside.knowledge.traits:kb_explorer", context = { limit = 10 } },
+                },
+                details_revision = 999,
+            }), 0)
+            test.eq(apply({
+                agent_id = "app.agents:billing",
+                model = "claude-sonnet-4",
+                active_traits = false,
+            }), 0)
+            test.eq(apply({
+                agent_id = "app.agents:billing",
+                model = "claude-sonnet-4",
+            }), 0)
+
+            -- Changing call_details bumps details_revision.
+            test.eq(apply({
+                agent_id = "app.agents:billing",
+                call_details = { arguments = "summary" },
+            }), 1)
+            test.eq(apply({
+                agent_id = "app.agents:billing",
+                call_details = { arguments = "none" },
+            }), 2)
+
+            -- Changing agent_id bumps details_revision.
+            test.eq(apply({
+                agent_id = "app.agents:support",
+                call_details = { arguments = "none" },
+            }), 3)
+
+            -- Adding a call_details trait entry (string form) bumps details_revision.
+            test.eq(apply({
+                agent_id = "app.agents:support",
+                call_details = { arguments = "none" },
+                active_traits = { policy.TRAIT_ID },
+            }), 4)
+
+            -- Modifying call_details trait entry (table form / context) bumps details_revision.
+            test.eq(apply({
+                agent_id = "app.agents:support",
+                call_details = { arguments = "none" },
+                active_traits = { { id = policy.TRAIT_ID, context = { result = "summary" } } },
+            }), 5)
+
+            -- Adding/removing unrelated traits alongside an unchanged call_details trait does not bump.
+            test.eq(apply({
+                agent_id = "app.agents:support",
+                call_details = { arguments = "none" },
+                model = "gpt-5",
+                active_traits = {
+                    "kickside.uploads.traits:file_manager",
+                    { id = policy.TRAIT_ID, context = { result = "summary" } },
+                    "kickside.knowledge.traits:kb_explorer",
+                },
+            }), 5)
+
+            -- Modifying the call_details trait context bumps details_revision.
+            test.eq(apply({
+                agent_id = "app.agents:support",
+                call_details = { arguments = "none" },
+                active_traits = {
+                    "kickside.uploads.traits:file_manager",
+                    { id = policy.TRAIT_ID, context = { result = "none" } },
+                },
+            }), 6)
+
+            -- Duplicating the call_details trait entry (which policy.trait treats as deny) bumps details_revision.
+            test.eq(apply({
+                agent_id = "app.agents:support",
+                call_details = { arguments = "none" },
+                active_traits = {
+                    { id = policy.TRAIT_ID, context = { result = "none" } },
+                    { id = policy.TRAIT_ID, context = { result = "none" } },
+                },
+            }), 7)
+
+            -- Corrupting the call_details trait entry bumps details_revision.
+            test.eq(apply({
+                agent_id = "app.agents:support",
+                call_details = { arguments = "none" },
+                active_traits = {
+                    { id = policy.TRAIT_ID, context = "malformed" },
+                },
+            }), 8)
+
+            -- Removing the call_details trait entry bumps details_revision.
+            test.eq(apply({
+                agent_id = "app.agents:support",
+                call_details = { arguments = "none" },
+                active_traits = { "kickside.uploads.traits:file_manager" },
+            }), 9)
+
+            -- Corrupting active_traits itself (non-table and not nil/false) bumps details_revision,
+            -- and recovering back to a valid table also bumps details_revision.
+            test.eq(apply({
+                agent_id = "app.agents:support",
+                call_details = { arguments = "none" },
+                active_traits = "corrupted",
+            }), 10)
+            test.eq(apply({
+                agent_id = "app.agents:support",
+                call_details = { arguments = "none" },
+                active_traits = true,
+            }), 11)
+            test.eq(apply({
+                agent_id = "app.agents:support",
+                call_details = { arguments = "none" },
+                active_traits = {},
+            }), 12)
+
+            -- Unrelated updates after visibility changes keep the revision stable on refresh_external.
+            local sender, events = upstream.new(session_id), {}
+            sender._send_message = function(_, _, value) events[#events + 1] = value; return true end
+            local unchanged = assert(session_repo.update_session_meta(session_id, {
+                config = {
+                    agent_id = "app.agents:support",
+                    call_details = { arguments = "none" },
+                    active_traits = { "kickside.uploads.traits:file_manager" },
+                },
+            }))
+            test.eq(unchanged.details_revision, 12)
+            assert(sender:refresh_external(unchanged))
+            test.eq(events[#events].details_revision, 12)
+
+            assert(session_repo.delete(session_id))
+            assert(contexts.delete(context_id))
+        end)
+
         it("measures dispatch to each result without approval wait or sibling delay", function()
             local clock = 10000
             timing._now = function() return clock end

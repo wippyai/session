@@ -605,16 +605,50 @@ local function update_session_meta(session_id, updates, connection)
     return result
 end
 
-local function same_config(left: any, right: any): boolean
+local CALL_DETAILS_TRAIT_ID = "wippy.session.traits:call_details"
+
+local function same_value(left: any, right: any): boolean
     if type(left) ~= type(right) then return false end
     if type(left) ~= "table" then return left == right end
     for key, value in pairs(left) do
-        if key ~= "details_revision" and not same_config(value, right[key]) then return false end
+        if not same_value(value, right[key]) then return false end
     end
     for key in pairs(right) do
-        if key ~= "details_revision" and left[key] == nil then return false end
+        if left[key] == nil then return false end
     end
     return true
+end
+
+-- Extract only the visibility-relevant slice of active_traits: nil and false
+-- both normalize to no overlay in details policy, any other non-table fails
+-- closed, and otherwise only wippy.session.traits:call_details entries (in
+-- order, including duplicates or malformed entries) can affect visibility.
+local function call_details_trait_state(traits: any): any
+    if traits == nil or traits == false then return {} end
+    if type(traits) ~= "table" then return { invalid = true, value = traits } end
+    local matches = {}
+    for _, entry in ipairs(traits) do
+        local id = type(entry) == "table" and entry.id or entry
+        if id == CALL_DETAILS_TRAIT_ID then
+            matches[#matches + 1] = entry
+        end
+    end
+    return matches
+end
+
+-- Only session.config fields read by wippy.session.details:policy.current
+-- (agent_id, call_details, and call_details entries / validity of
+-- active_traits) affect call-details or thinking visibility.
+local function same_visibility_config(left: any, right: any): boolean
+    if type(left) ~= "table" or type(right) ~= "table" then
+        return same_value(left, right)
+    end
+    if not same_value(left.agent_id, right.agent_id) then return false end
+    if not same_value(left.call_details, right.call_details) then return false end
+    return same_value(
+        call_details_trait_state(left.active_traits),
+        call_details_trait_state(right.active_traits)
+    )
 end
 
 -- Config revisions are assigned under the session write lock. A caller
@@ -642,7 +676,7 @@ function session_repo.update_session_meta(session_id, updates)
         local revision = tonumber(current.details_revision) or 0
         updates.config.attention_announced = current.attention_announced
         if revision < 0 or revision % 1 ~= 0 then revision = 0 end
-        updates.config.details_revision = revision + (same_config(current, updates.config) and 0 or 1)
+        updates.config.details_revision = revision + (same_visibility_config(current, updates.config) and 0 or 1)
         local result, err = update_session_meta(session_id, updates, dbtx)
         if result then result.details_revision = updates.config.details_revision end
         return result, err
