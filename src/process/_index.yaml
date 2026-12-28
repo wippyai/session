@@ -224,6 +224,7 @@ entries:
       details_timing: wippy.session.details:timing
       details_stream: wippy.session.details:stream
       consts: wippy.session:consts
+      text_clamp: wippy.session:text_clamp
       agent_context: wippy.agent:context
       context_attachments: wippy.session:context_attachments
       context_staging_repo: wippy.session.persist:context_staging_repo

@@ -65,6 +65,15 @@ entries:
       private: true
     variable: SESSION_MAX_REPEATED_TOOL_CALLS
 
+  # wippy.session.env:max_repeated_failed_tool_calls
+  - name: max_repeated_failed_tool_calls
+    kind: env.variable
+    meta:
+      comment: How many rounds the exact same failed tool call (identical tool and arguments) may repeat before the turn is stopped (0 disables)
+      icon: tabler:repeat-off
+      private: true
+    variable: SESSION_MAX_REPEATED_FAILED_TOOL_CALLS
+
   # wippy.session.env:session_security_scope
   - name: session_security_scope
     kind: env.variable

@@ -762,6 +762,7 @@ local function run(args)
             token_checkpoint_threshold = state.base_config.token_checkpoint_threshold,
             max_turn_iterations = state.base_config.max_turn_iterations,
             max_repeated_tool_calls = state.base_config.max_repeated_tool_calls,
+            max_repeated_failed_tool_calls = state.base_config.max_repeated_failed_tool_calls,
             checkpoint_function_id = state.base_config.checkpoint_function_id,
             title_function_id = state.base_config.title_function_id,
             delegation_func_id = state.base_config.delegation_func_id,

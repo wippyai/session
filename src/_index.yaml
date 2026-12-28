@@ -145,6 +145,15 @@ entries:
         path: ".default"
     default: "50"
 
+  - name: max_repeated_failed_tool_calls
+    kind: ns.requirement
+    meta:
+      description: "How many rounds the exact same failed tool call (identical tool and arguments) may repeat before the turn is stopped (0 disables)"
+    targets:
+      - entry: wippy.session.env:max_repeated_failed_tool_calls
+        path: ".default"
+    default: "5"
+
   - name: checkpoint_function_id
     kind: ns.requirement
     meta:
@@ -287,6 +296,8 @@ entries:
       - entry: wippy.session.env:max_turn_iterations
         path: ".storage"
       - entry: wippy.session.env:max_repeated_tool_calls
+        path: ".storage"
+      - entry: wippy.session.env:max_repeated_failed_tool_calls
         path: ".storage"
       - entry: wippy.session.env:checkpoint_function_id
         path: ".storage"

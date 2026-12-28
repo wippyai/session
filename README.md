@@ -339,17 +339,26 @@ delegation details remain hidden from public tool events. Text-only answers end
 the turn. An explicit empty-output exhaustion is reported rather than sampled
 again; incomplete-tool and older truncation responses retain their retry behavior.
 
-Existing loop settings and defaults remain: `max_iterations` defaults to 1,000
-and `max_repeated_calls` to 50 under `agent_options.loop`. Session overrides use
-`max_turn_iterations` and `max_repeated_tool_calls`. A value of `0` disables that
-limit. There is no separate three-failure default.
+Loop settings and defaults: `max_iterations` defaults to 1,000,
+`max_repeated_calls` to 50, and `max_repeated_failed_calls` to 5 under
+`agent_options.loop`. Session overrides use `max_turn_iterations`,
+`max_repeated_tool_calls`, and `max_repeated_failed_tool_calls`
+(`SESSION_MAX_TURN_ITERATIONS`, `SESSION_MAX_REPEATED_TOOL_CALLS`, and
+`SESSION_MAX_REPEATED_FAILED_TOOL_CALLS`). A value of `0` disables that limit
+(setting `max_repeated_calls` / `max_repeated_tool_calls` to `0` also disables
+the failed-repeat cap unless `max_repeated_failed_calls` /
+`max_repeated_failed_tool_calls` is explicitly configured).
 
-The repeat limit covers identical tool rounds and repeated failures of the same
-action across changing batches. Parallel duplicates count once per round.
-Changed arguments identify a different action; successful recovery clears that
-action's failure history, but unrelated successes do not. New user-started turns
-reset the counters. Stop still takes precedence, and unused steering remains
-pending for the next user-started turn.
+The repeat limits apply only when the tool identity and argument content are
+identical (including identical raw malformed arguments on `invalid_arguments`
+failures). Identical non-failing rounds are capped by `max_repeated_calls`,
+while identical failing actions (even across changing batches) are capped by
+the tighter `max_repeated_failed_calls` limit. Parallel duplicates count once
+per round. Changed arguments identify a different action and allow
+self-correction; successful recovery clears that action's failure history, but
+unrelated successes do not. New user-started turns reset the counters. Stop
+still takes precedence, and unused steering remains pending for the next
+user-started turn.
 
 History and applied steering compare timestamps chronologically, with message
 IDs only breaking ties. Stored timestamps, IDs and pagination cursors are not
