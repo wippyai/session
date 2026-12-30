@@ -43,19 +43,39 @@ function input_policy.agent_defaults(agent)
     return { while_running = mode(defaults.while_running), can_manage = defaults.can_manage == true }
 end
 
-function input_policy.resolve(ctx, agent)
-    ctx = ctx or {}
+-- Whether the session takes a user message at all. During a turn a message
+-- either steers that turn (input_policy.steers) or waits for the next one.
+function input_policy.accepts(ctx): boolean
+    return ctx.status ~= "failed" and ctx.status ~= "finishing" and ctx.status ~= "stopping"
+end
+
+local function stopping(ctx): boolean
+    local running = ctx.status == "running" or (ctx.turn_state and ctx.turn_state.active == true) or false
+    return running and ctx.stop_requested == true
+end
+
+-- Whether a message accepted now goes into the running turn: the policy says
+-- steer and the turn can still take input.
+function input_policy.steers(ctx, agent): boolean
+    local state = ctx.turn_state
+    if not input_policy.accepts(ctx) or stopping(ctx)
+        or (state and (state.failed == true or state.handoff == true)) then
+        return false
+    end
     local configured = policy(ctx)
     local defaults = input_policy.agent_defaults(agent or ctx.current_agent)
-    local turn = ctx.turn_state and ctx.turn_state.input_policy
+    local turn = state and state.input_policy
     local selected = mode(type(turn) == "table" and turn.while_running)
         or mode(configured.while_running) or defaults.while_running or "block"
-    local running = ctx.status == "running" or (ctx.turn_state and ctx.turn_state.active == true) or false
-    local unavailable = ctx.status == "failed" or ctx.status == "finishing" or ctx.status == "stopping"
-        or (running and ctx.stop_requested == true)
-        or (ctx.turn_state and (ctx.turn_state.failed == true or ctx.turn_state.handoff == true))
+    return selected == "steer"
+end
+
+-- can_send is false from a Stop until the turn has settled: clients read it
+-- as the confirmation of the Stop.
+function input_policy.resolve(ctx)
+    ctx = ctx or {}
     return {
-        can_send = not unavailable and (not running or selected == "steer"),
+        can_send = input_policy.accepts(ctx) and not stopping(ctx),
         revision = tonumber(ctx.input_policy_revision) or 0,
     }
 end
@@ -70,8 +90,8 @@ local function same(left, right)
     return left and left.can_send == right.can_send
 end
 
-local function next_snapshot(ctx, candidate, agent)
-    local result = input_policy.resolve(candidate, agent)
+local function next_snapshot(ctx, candidate)
+    local result = input_policy.resolve(candidate)
     local revision = math.max(tonumber(ctx.input_policy_revision) or 0,
         tonumber(ctx.interaction and ctx.interaction.revision) or 0)
     if not same(ctx.interaction, result) then revision = revision + 1 end
@@ -79,8 +99,8 @@ local function next_snapshot(ctx, candidate, agent)
     return result
 end
 
-function input_policy.snapshot(ctx, candidate, agent)
-    return next_snapshot(ctx, candidate, agent)
+function input_policy.snapshot(ctx, candidate)
+    return next_snapshot(ctx, candidate)
 end
 
 local function announce(ctx, interaction, request_id)
@@ -96,8 +116,8 @@ end
 input_policy.accept_committed = announce
 
 -- The session inbox serializes policy writes with admission, Stop, and turn completion.
-function input_policy.publish(ctx, agent, force)
-    local interaction = next_snapshot(ctx, ctx, agent)
+function input_policy.publish(ctx, force)
+    local interaction = next_snapshot(ctx, ctx)
     if not force and same(ctx.interaction, interaction) then return ctx.interaction end
     local ok, err = ctx.writer:update_meta({ status = ctx.status, meta = { interaction = interaction } })
     if not ok then return nil, err or "Failed to persist interaction" end
@@ -132,7 +152,7 @@ function input_policy.apply_request(ctx, request, agent)
         candidate.turn_state.input_policy = normalized.mode ~= "inherit" and { while_running = normalized.mode } or nil
     end
 
-    local interaction = next_snapshot(ctx, candidate, agent)
+    local interaction = next_snapshot(ctx, candidate)
     local updates = { status = ctx.status, meta = { interaction = interaction } }
     if normalized.scope == "session" then updates.config = candidate.config end
     local ok, write_err = ctx.writer:update_meta(updates)
@@ -152,7 +172,7 @@ function input_policy.recovery_snapshot(session, status)
         config = session.config or {}, status = status, interaction = previous,
         input_policy_revision = tonumber(previous and previous.revision) or 0,
     }
-    return next_snapshot(ctx, ctx, nil)
+    return next_snapshot(ctx, ctx)
 end
 
 return input_policy

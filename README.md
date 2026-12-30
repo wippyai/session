@@ -99,9 +99,10 @@ child shell; they skip when those prerequisites are missing.
 
 ## Session steering
 
-Sessions block new messages during an active turn by default. Add the
-`wippy.session.traits:steering` agent trait to accept steering, or set the
-persistent session override:
+A message sent during an active turn is accepted. By default (`block`) it does
+not enter that turn: it waits and starts the next one. Add the
+`wippy.session.traits:steering` agent trait to steer the active turn with it,
+or set the persistent session override:
 
 ```yaml
 config:
@@ -149,6 +150,17 @@ the operation boundary. Unused steering remains pending after Stop or recovery
 and is included when the user starts another turn, ahead of the message that
 starts it. Steering sent after that message follows it.
 
+A waiting message is stored and acknowledged at once, with
+`input.state = pending` and `input.next_turn = true`. When the turn ends, the
+session moves it to the end of the history, sets it `applied`, and starts one
+turn for all messages waiting then, in the order they were sent. It waits for a
+tool approval to be decided and does not supersede it. Stop ends only the
+active turn: a waiting message gets its own turn once the Stop has settled. A
+message that is still waiting when the session process exits is answered when
+the session starts again; the plugin starts it at once after a failure or an
+enforced Stop. A message is refused only when the session is failed, finishing,
+closed or deleted.
+
 Manual renames and generated titles persist before publishing a session update.
 An active session publishes the stored title through its existing process. If
 the session is inactive, a committed rename tells the owner's connected clients
@@ -183,7 +195,9 @@ finish. Cancelled public calls persist their cancelled status before emitting a
 remain private.
 
 REST session responses and WebSocket session updates expose
-`interaction.can_send` and `interaction.revision`. Clients use session status
+`interaction.can_send` and `interaction.revision`. `can_send` is true during an
+active turn, and false from a Stop until it has settled and for a failed or
+finishing session. Clients use session status
 for Stop, keep explicit false values, and ignore older revisions. Servers
 without `interaction` retain legacy status behavior. Steering metadata uses
 `input.state` with `pending` or `applied`, plus `input.after_message_id` after
@@ -218,8 +232,8 @@ When a turn does not stop within 10 seconds of a Stop (for example, a model or
 tool call that ignores the cancellation), the session plugin cancels the session
 process, and terminates it if it still runs 10 seconds later. That exit is the
 Stop the user asked for, not a failure. Pending tool calls are repaired, form
-answers sent during the stopped turn are delivered without a new turn, and the
-session is stored idle with `can_send` true. Clients get no error.
+answers sent during the stopped turn, up to the first waiting message, are
+delivered without a new turn, and the session is stored idle with `can_send` true. Clients get no error.
 
 On Windows, `make.bat <target>` runs the same target as `make <target>` for
 every row below (`make.bat` starts the `make.ps1` adapter, which keeps the Makefile's
@@ -1245,6 +1259,9 @@ Session 0.7.0 adds Session Forms. Check these points before you upgrade.
   stored as `idle` (it was `failed`), clients get no error, and Send stays
   enabled. Form answers accepted during that turn are admitted without
   starting a new turn.
+- **A message sent during a turn is no longer refused.** Under the `block`
+  input policy it was answered with `INPUT_BLOCKED`. It now waits and starts
+  the next turn, and `interaction.can_send` stays true while a turn runs.
 - **Steering accepted after a turn's first message stays after it.** A steering
   row accepted after the row that starts the turn is anchored after that row,
   so the model reads the two in the order they were accepted. Steering left

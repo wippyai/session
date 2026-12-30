@@ -194,10 +194,11 @@ entries:
   - name: answer_admission
     kind: library.lua
     meta:
-      comment: Applying steering input and admitting pending form answers in the order the user sent them
+      comment: Applying steering input and admitting waiting messages and form answers in the order the user sent them
     source: file://answer_admission.lua
     imports:
       consts: wippy.session:consts
+      input_metadata: wippy.session:input_metadata
       message_repo: wippy.session.persist:message_repo
       message_order: wippy.session.persist:message_order
       artifact_repo: wippy.session.persist:artifact_repo
@@ -224,6 +225,7 @@ entries:
       details_timing: wippy.session.details:timing
       details_stream: wippy.session.details:stream
       consts: wippy.session:consts
+      input_metadata: wippy.session:input_metadata
       text_clamp: wippy.session:text_clamp
       agent_context: wippy.agent:context
       context_attachments: wippy.session:context_attachments

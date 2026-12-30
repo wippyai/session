@@ -61,6 +61,12 @@ local function is_pending_answer(row)
     return is_form_answer(row) and row.metadata[form_meta.ANSWER_KEY].pending == true
 end
 
+-- User input accepted during a turn that waits for its end: a form answer or
+-- a message.
+local function is_waiting_input(row)
+    return is_pending_answer(row) or input_metadata.is_waiting(row)
+end
+
 -- Replaces the JSON text in row.metadata with the table it decodes to. A
 -- missing, empty or malformed value stays as it is.
 local details_masks = require("details_masks")
@@ -820,7 +826,8 @@ function message_repo.list_steering_inputs(session_id: string?, relevant: (any, 
 end
 
 -- Whether the session has a steering input stored as pending, read on
--- `conn` (a transaction) or on a pooled connection when it is nil.
+-- `conn` (a transaction) or on a pooled connection when it is nil. A message
+-- that waits for the next turn is not steering.
 function message_repo.has_pending_input(conn: any, session_id: string): (boolean?, string?)
     local db = conn
     if not db then
@@ -832,11 +839,15 @@ function message_repo.has_pending_input(conn: any, session_id: string): (boolean
     if not conn then db:release() end
     if not rows then return nil, err end
     for _, message in ipairs(rows) do
-        if message.metadata.input.state == "pending" then return true, nil end
+        if message.metadata.input.state == "pending" and not input_metadata.is_waiting(message) then
+            return true, nil
+        end
     end
     return false, nil
 end
 
+-- The stored inputs of a running turn no prompt holds yet: steering and
+-- messages that wait for the next turn (input_metadata.is_waiting).
 function message_repo.list_pending_inputs(session_id)
     local rows, err = message_repo.list_steering_candidates(session_id)
     if not rows then return nil, err end
@@ -1255,8 +1266,8 @@ function message_repo.newest_non_input_id(session_id: string?, excluded_id: stri
             if type(metadata) == "string" and metadata ~= "" then
                 return nil, "Failed to decode metadata of message " .. tostring(message.message_id)
             end
-            local input = type(metadata) == "table" and metadata.input or nil
-            if input == nil and message.message_id ~= excluded_id and not is_pending_answer(message) then
+            if not input_metadata.is_placed_later(message) and message.message_id ~= excluded_id
+                and not is_pending_answer(message) then
                 return message.message_id, nil
             end
         end
@@ -1480,6 +1491,7 @@ end
 -- match whatever the key order, because "pending":true sits inside the
 -- session_form object.
 local PENDING_CANDIDATE_PATTERN = '%"' .. form_meta.ANSWER_KEY .. '":{%"pending":true%'
+local WAITING_CANDIDATE_PATTERNS = { '%"next_turn":true%', '%"state":"pending"%' }
 local SUBMITTED_PATTERN = '%"submitted_at":%'
 
 -- Rows fetched per page by the scans below.
@@ -1497,6 +1509,11 @@ end
 -- session has not admitted yet. Prompt builders and summarizers skip these:
 -- the active turn must not see input accepted after it started.
 message_repo.is_pending_answer = is_pending_answer
+
+-- Whether a history row (metadata decoded) waits for the end of the running
+-- turn: a pending form answer or a waiting message. Admission moves it to the
+-- end of the history.
+message_repo.is_waiting_input = is_waiting_input
 
 -- Whether a history row (metadata decoded) is a server-written form answer,
 -- admitted or not. Only these carry a real answer record.
@@ -1536,7 +1553,20 @@ local function scan(conn, build, prefix: string?, visit)
     end
 end
 
--- Pending answer rows of a session in history order, at most `limit`.
+-- Selects the rows that can be waiting input; is_waiting_input decides.
+local function waiting_candidates(prefix: string?): any
+    local column = (prefix or "") .. "metadata LIKE ?"
+    return sql.builder.or_({
+        sql.builder.expr(column, PENDING_CANDIDATE_PATTERN),
+        sql.builder.and_({
+            sql.builder.expr(column, WAITING_CANDIDATE_PATTERNS[1]),
+            sql.builder.expr(column, WAITING_CANDIDATE_PATTERNS[2]),
+        }),
+    })
+end
+
+-- The input of a session that waits for the end of a turn (pending form
+-- answers and waiting messages) in history order, at most `limit`.
 function message_repo.list_pending_answers(session_id, limit)
     if not session_id or session_id == "" then
         return nil, "Session ID is required"
@@ -1552,11 +1582,11 @@ function message_repo.list_pending_answers(session_id, limit)
             :where(sql.builder.and_({
                 sql.builder.expr("session_id = ?", session_id),
                 sql.builder.expr("type = ?", consts.MSG_TYPE.USER),
-                sql.builder.expr("metadata LIKE ?", PENDING_CANDIDATE_PATTERN)
+                waiting_candidates()
             }))
     end, nil, function(row)
         decode_metadata(row)
-        if is_pending_answer(row) then table.insert(pending, row) end
+        if is_waiting_input(row) then table.insert(pending, row) end
         return #pending >= limit
     end)
     db:release()
@@ -1564,8 +1594,8 @@ function message_repo.list_pending_answers(session_id, limit)
     return pending
 end
 
--- Ids of the user's sessions that hold pending answer rows, at most `limit`,
--- ordered by their oldest pending answer. opts.exclude: session ids to skip,
+-- Ids of the user's sessions that hold waiting input (list_pending_answers),
+-- at most `limit`, ordered by their oldest waiting row. opts.exclude: session ids to skip,
 -- such as sessions that failed to start and wait before the next try, so they
 -- cannot fill the result and starve the others. Lets the session plugin start
 -- sessions whose wake-up was lost, for example after a runtime restart, and
@@ -1585,7 +1615,7 @@ function message_repo.list_sessions_with_pending_answers(user_id, limit, opts)
         local filters = {
             sql.builder.expr("s.user_id = ?", user_id),
             sql.builder.expr("m.type = ?", consts.MSG_TYPE.USER),
-            sql.builder.expr("m.metadata LIKE ?", PENDING_CANDIDATE_PATTERN),
+            waiting_candidates("m."),
         }
         for _, id in ipairs(exclude) do
             table.insert(filters, sql.builder.expr("m.session_id <> ?", id))
@@ -1597,7 +1627,7 @@ function message_repo.list_sessions_with_pending_answers(user_id, limit, opts)
     end, "m.", function(row)
         if seen[row.session_id] then return false end
         decode_metadata(row)
-        if is_pending_answer(row) then
+        if is_waiting_input(row) then
             seen[row.session_id] = true
             table.insert(ids, row.session_id)
         end
@@ -1608,13 +1638,15 @@ function message_repo.list_sessions_with_pending_answers(user_id, limit, opts)
     return ids
 end
 
--- Admits one pending answer row in a single transaction: with the session
--- row locked, the row gets a date the store orders after everything already
--- in the session (message_date.next), its pending marker is cleared, and the
--- session's last_message_date follows. Returns the admitted row, or nil
--- without an error when the row is not a pending answer of this session
--- (already admitted, or foreign), so a repeated admission is a no-op.
-function message_repo.admit_pending_answer(session_id, message_id)
+-- Admits one waiting row in a single transaction: with the session row
+-- locked, the row gets a date the store orders after everything already in
+-- the session (message_date.next), its pending marker is cleared, and the
+-- session's last_message_date follows. A message becomes applied after
+-- `anchor_id`, the row it follows, and keeps the date it was accepted.
+-- Returns the admitted row, or nil without an error when the row is not
+-- waiting input of this session (already admitted, or foreign), so a repeated
+-- admission is a no-op.
+function message_repo.admit_pending_answer(session_id, message_id, anchor_id: string?)
     if not session_id or session_id == "" then return nil, "Session ID is required" end
     if not message_id or message_id == "" then return nil, "Message ID is required" end
 
@@ -1631,11 +1663,16 @@ function message_repo.admit_pending_answer(session_id, message_id)
         if select_err then return nil, "Failed to read answer: " .. select_err end
         if #rows == 0 then return false end
         local row = decode_metadata(rows[1])
-        if row.session_id ~= session_id or not is_pending_answer(row) then return false end
+        if row.session_id ~= session_id or not is_waiting_input(row) then return false end
 
         local date, date_err = message_date.next(dbtx, session_id)
         if date_err then return nil, date_err end
-        row.metadata[form_meta.ANSWER_KEY].pending = nil
+        if is_pending_answer(row) then
+            row.metadata[form_meta.ANSWER_KEY].pending = nil
+        else
+            row.metadata.input = { state = "applied", next_turn = true,
+                after_message_id = anchor_id, accepted_at = row.date }
+        end
         local metadata_json, encode_err = json.encode(row.metadata)
         if encode_err then return nil, "Failed to encode metadata: " .. encode_err end
 
@@ -1674,9 +1711,10 @@ end
 
 -- Whether user input other than the answer to `exclude_artifact_id` was
 -- accepted after `after_date` - the "conversation moved on" test for a form.
--- Typed user rows count by their date, compared in the store. Form answers
--- count by their acceptance time (the form artifact's
--- submission.submitted_at), not by the answer row's date, because admission
+-- Typed user rows count by their date, compared in the store, and a message
+-- that waited for its turn by the date it was accepted. Form answers count by
+-- their acceptance time (the form artifact's submission.submitted_at), not by
+-- the answer row's date, because admission
 -- moves that row to the end of the history: an answer accepted before a form
 -- was created must not make it stale once admitted. opts.tx: run on a
 -- caller-supplied transaction.
@@ -1705,7 +1743,12 @@ function message_repo.has_user_input_after(session_id, after_date, exclude_artif
                 sql.builder.expr(message_order.date(db_type) .. " > ?", message_order.bind(db_type, after_date))
             }))
     end, nil, function(row)
-        return not is_form_answer(decode_metadata(row))
+        if is_form_answer(decode_metadata(row)) then return false end
+        local input = row.metadata.input
+        if type(input) == "table" and type(input.accepted_at) == "string" then
+            return accepted_after(input.accepted_at, after_date)
+        end
+        return true
     end)
     if typed_err then
         if db then db:release() end

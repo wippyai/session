@@ -2,6 +2,7 @@ local json = require("json")
 local uuid = require("uuid")
 local security = require("security")
 local consts = require("consts")
+local input_metadata = require("input_metadata")
 local definition = require("definition")
 local field_values = require("field_values")
 local form_artifact = require("form_artifact")
@@ -172,10 +173,9 @@ local function is_cut_short(row)
 end
 
 -- A user row that starts another turn. Steering belongs to the running turn,
--- and a pending answer starts nothing until it is admitted.
+-- and waiting input starts nothing until it is admitted.
 local function starts_turn(row)
-    local meta = type(row.metadata) == "table" and row.metadata or {}
-    return row.type == consts.MSG_TYPE.USER and meta.input == nil and not message_repo.is_pending_answer(row)
+    return input_metadata.starts_turn(row) and not message_repo.is_pending_answer(row)
 end
 
 -- Whether other user input was accepted after the form was created: the

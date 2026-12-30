@@ -269,7 +269,8 @@ end
 
 -- Settles the input held during the turn (internal messages and accepted
 -- form answers, in the order they arrived) and starts the next turn for the
--- latest of them unless the turn was stopped or the session is finishing.
+-- latest of them unless the session is finishing. After a stopped turn only a
+-- waiting message starts one.
 -- Also runs from idle when held input is left over from a turn that never
 -- started (see run).
 function command_bus:end_turn()
@@ -281,7 +282,7 @@ function command_bus:end_turn()
     elseif self.state == "draining_finish" then
         phase = "exit"
     end
-    local last_id, err, request_id = self:flush_held(phase == "turn_end", phase)
+    local last_id, err, request = self:flush_held(phase == "turn_end", phase)
     if err then return nil, err end
     local draining = self.state == "draining_stop" or self.state == "draining_finish"
     local settle_ops = self.settle_ops
@@ -299,7 +300,8 @@ function command_bus:end_turn()
         end
         if last_id and not draining then
             table.insert(self.ops, #settle_ops + 1, { type = consts.OP_TYPE.AGENT_STEP,
-                message_id = last_id, request_id = request_id, from_user = true })
+                message_id = last_id, from_user = true,
+                request_id = request and request.request_id, ui_action_runtime = request and request.ui_action_runtime })
             self.pending_ops = self.pending_ops + 1
         end
     end
@@ -307,6 +309,14 @@ function command_bus:end_turn()
     self.turn_state.id = nil
     self.cancel = nil
     if self.context.on_turn_end then self.context.on_turn_end(turn_id, draining, stop_id) end
+    if phase == "stop" and self.context.resume_waiting_messages then
+        -- The Stop ended its turn only. The commands queued during that turn
+        -- run first, as before any next turn.
+        for _, op in ipairs(self.context.resume_waiting_messages().next_ops or {}) do
+            table.insert(self.ops, #settle_ops + 1, op)
+            self.pending_ops = self.pending_ops + 1
+        end
+    end
     return true
 end
 

@@ -196,6 +196,7 @@ entries:
       - json
     imports:
       consts: wippy.session:consts
+      input_metadata: wippy.session:input_metadata
       session_repo: wippy.session.persist:session_repo
       message_repo: wippy.session.persist:message_repo
       artifact_repo: wippy.session.persist:artifact_repo

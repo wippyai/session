@@ -1916,13 +1916,15 @@ local function run(args)
                             })
                         end
 
-                        -- Finished for a disconnect whose grace period ran
-                        -- out, and a client connected again meanwhile: the
-                        -- form answers it left pending are not left for the
-                        -- next periodic scan, or for the plugin to start
-                        -- again. Steering alone starts nothing: unused
+                        -- The form answers and messages the session left
+                        -- waiting are not left for the next periodic scan, or
+                        -- for the plugin to start again: it failed, its Stop
+                        -- was enforced, or it finished for a disconnect whose
+                        -- grace period ran out and a client connected again
+                        -- meanwhile. Steering alone starts nothing: unused
                         -- steering stays pending, as after any Stop.
-                        if session_info.finished_for_shutdown and not state.shutting_down then
+                        if not state.shutting_down and (session_info.finished_for_shutdown
+                            or stop_enforced(session_info) or target_status == consts.STATUS.FAILED) then
                             resume_pending_answer_sessions()
                         end
 
