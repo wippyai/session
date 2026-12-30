@@ -103,7 +103,7 @@ local function define_tests()
             test.eq(saved[2].metadata.input.state, "pending")
         end)
 
-        it("rejects blocked input without persisting or acknowledging it", function()
+        it("stores blocked input for the next turn and acknowledges it once", function()
             local ctx, bus, saved, received, errors = fixture()
             ctx.config.input_policy.while_running = "block"
             ctx.status = consts.STATUS.RUNNING
@@ -111,11 +111,41 @@ local function define_tests()
             bus.state = "running"
             session.route_input(ctx, bus, consts.TOPICS.MESSAGE,
                 { data = { text = "blocked" }, request_id = "blocked-request" }, {})
-            test.eq(#saved, 0)
-            test.eq(#received, 0)
-            test.eq((errors :: any)[1].id, "blocked-request")
-            test.eq((errors :: any)[1].code, "INPUT_BLOCKED")
+            test.eq(#errors, 0)
+            test.eq(#saved, 1)
+            test.eq(saved[1].metadata.input.state, "pending")
+            test.is_true(saved[1].metadata.input.next_turn)
+            test.eq(#received, 1)
+            test.is_true(received[1].stored)
+            test.eq(#bus.ops, 0, "the running turn goes on")
         end)
+
+        for _, state in ipairs({ "closed", "draining_finish" }) do
+            it("refuses input when the command bus is " .. state, function()
+                local ctx, bus, saved, received, errors = fixture()
+                ctx.config.input_policy.while_running = "block"
+                bus.state = state
+                session.route_input(ctx, bus, consts.TOPICS.MESSAGE,
+                    { data = { text = "too late" }, request_id = "late" }, {})
+                test.eq(#saved, 0)
+                test.eq(#received, 0)
+                test.eq(#errors, 1)
+                test.eq((errors :: any)[1].id, "late")
+            end)
+        end
+
+        for _, status in ipairs({ consts.STATUS.FAILED, "finishing" }) do
+            it("refuses input when the session is " .. status, function()
+                local ctx, bus, saved, received, errors = fixture()
+                ctx.config.input_policy.while_running = "block"
+                ctx.status = status
+                session.route_input(ctx, bus, consts.TOPICS.MESSAGE,
+                    { data = { text = "too late" }, request_id = "late" }, {})
+                test.eq(#saved, 0)
+                test.eq(#received, 0)
+                test.eq((errors :: any)[1].code, "INPUT_BLOCKED")
+            end)
+        end
 
         it("keeps an admitted message durable when an earlier control fails", function()
             local ctx, bus, saved, received = fixture()
@@ -161,7 +191,7 @@ local function define_tests()
             test.eq((errors :: any)[1].code, consts.ERROR_CODES.REQUEST_CONFLICT)
         end)
 
-        it("retains pending input after Stop and rejects later sends", function()
+        it("retains pending input after Stop and keeps later sends for the next turn", function()
             local ctx, bus, saved, received, errors = fixture()
             ctx.status = consts.STATUS.RUNNING
             ctx.turn_state.active = true
@@ -170,12 +200,15 @@ local function define_tests()
                 { data = { text = "accepted" }, request_id = "accepted" }, {})
             session.route_input(ctx, bus, consts.TOPICS.STOP, { request_id = "stop" }, {})
             session.route_input(ctx, bus, consts.TOPICS.MESSAGE,
-                { data = { text = "too late" }, request_id = "late" }, {})
-            test.eq(#saved, 1)
+                { data = { text = "after stop" }, request_id = "late" }, {})
+            test.eq(#saved, 2)
             test.eq(saved[1].metadata.input.state, "pending")
-            test.eq(#received, 1)
+            test.is_nil(saved[1].metadata.input.next_turn)
+            test.eq(saved[2].metadata.input.state, "pending")
+            test.is_true(saved[2].metadata.input.next_turn)
+            test.eq(#received, 2)
             test.eq(bus.state, "draining_stop")
-            test.eq((errors :: any)[1].id, "late")
+            test.eq(#errors, 0)
         end)
 
         it("does not stop the active turn when Stop persistence fails", function()

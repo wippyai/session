@@ -684,7 +684,7 @@ local function define_tests()
             test.is_nil((ctx.turn_state :: any).failed)
             test.is_nil(ctx.turn_state.input_policy)
             test.eq(captured.persist_calls, 1)
-            test.is_false((captured.persisted_update or {}).meta.interaction.can_send)
+            test.is_true((captured.persisted_update or {}).meta.interaction.can_send)
         end)
 
         it("commits a steering trait default and interaction in one write", function()

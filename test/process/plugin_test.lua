@@ -1064,6 +1064,14 @@ local function add_pending_answer(session_id)
     return message_id
 end
 
+local function add_waiting_message(session_id)
+    local message_id = uuid.v7()
+    local _, create_err = message_repo.create(message_id, session_id, consts.MSG_TYPE.USER,
+        "And the invoices?", { input = { state = "pending", next_turn = true } })
+    test.is_nil(create_err)
+    return message_id
+end
+
 local function upstream_error(run, hub_pid)
     for _, sent in ipairs(run.sent) do
         if sent.pid == hub_pid and sent.payload.type == consts.UPSTREAM_TYPES.ERROR then
@@ -3239,6 +3247,37 @@ local function define_tests()
             test.eq(recovered.result, "interrupted, outcome unknown")
             cleanup_session_fixture(session_id, context_id)
         end)
+
+        for _, scenario in ipairs({ "a crash", "a Stop it had to enforce" }) do
+            it("starts the session at once for a message left waiting by " .. scenario, function()
+                local actor = isolated_actor()
+                local session_id, context_id = create_session_fixture(actor, "Waiting message", "running")
+                local waiting_id = add_waiting_message(session_id)
+                local enforced = scenario ~= "a crash"
+                local script = enforced and {
+                    { topic = consts.TOPICS.STOP_ESCALATION, data = { session_id = session_id,
+                        from_pid = "plugin-lifecycle-session", stop_request_id = "slow-stop" } },
+                    { topic = consts.TOPICS.STOP_DEADLINE, data = { session_id = session_id,
+                        session_pid = "plugin-lifecycle-session", stop_request_id = "slow-stop", level = 1 } },
+                } or {}
+                local starts = {} :: {any}
+                local at_restart = nil :: any
+                local run = run_plugin_lifecycle(actor, session_id, "waiting-hub", script,
+                    enforced and { status = "shutdown", interrupted = true, intentional_exit = false } or nil,
+                    { on_spawn = function(init)
+                        table.insert(starts, init)
+                        if #starts == 2 then
+                            at_restart = message_repo.get(waiting_id)
+                            message_repo.admit_pending_answer(session_id, waiting_id)
+                        end
+                    end })
+                cleanup_session_fixture(session_id, context_id)
+                test.is_nil(run.error)
+                test.eq(#starts, 2)
+                test.eq(starts[2].session_id, session_id)
+                test.eq(at_restart.metadata.input.state, "pending", "the started session admits it, with a turn")
+            end)
+        end
 
         it("surfaces a resultless crash and keeps the session recoverable", function()
             local actor = security.actor()

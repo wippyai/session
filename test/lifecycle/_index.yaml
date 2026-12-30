@@ -74,3 +74,72 @@ entries:
       session_repo: wippy.session.persist:session_repo
       message_repo: wippy.session.persist:message_repo
       boot: app:wait_for_boot
+  - name: waiting_state
+    kind: store.memory
+    max_size: 100
+  - name: waiting_generate
+    kind: function.lua
+    source: file://waiting_fixtures.lua
+    method: generate
+    modules: [store, time, json]
+  - name: waiting_status
+    kind: function.lua
+    source: file://waiting_fixtures.lua
+    method: status
+    modules: [store, time, json]
+  - name: summarize
+    kind: function.lua
+    source: file://waiting_fixtures.lua
+    method: summarize
+    modules: [store, time, json]
+  - name: waiting_driver
+    kind: contract.binding
+    contracts:
+      - contract: wippy.llm:generator
+        methods:
+          generate: app.lifecycle:waiting_generate
+      - contract: wippy.llm:provider
+        methods:
+          status: app.lifecycle:waiting_status
+  - name: waiting_provider
+    kind: registry.entry
+    meta:
+      type: llm.provider
+      name: session-waiting
+    driver:
+      id: app.lifecycle:waiting_driver
+      options: {}
+  - name: waiting_model
+    kind: registry.entry
+    meta:
+      type: llm.model
+      name: session-waiting-model
+      capabilities: [generate]
+    max_tokens: 200000
+    output_tokens: 256
+    providers:
+      - id: app.lifecycle:waiting_provider
+        provider_model: waiting
+  - name: waiting_agent
+    kind: registry.entry
+    meta:
+      type: agent.gen1
+      name: Waiting message audit
+    model: session-waiting-model
+    prompt: Answer the user.
+  - name: waiting_message_test
+    kind: function.lua
+    meta:
+      type: test
+      suite: session-lifecycle-native
+      timeout: 180s
+    source: file://waiting_message_test.lua
+    method: run_tests
+    modules: [store, security, uuid, time]
+    imports:
+      test: wippy.test:test
+      consts: wippy.session:consts
+      context_repo: wippy.session.persist:context_repo
+      session_repo: wippy.session.persist:session_repo
+      message_repo: wippy.session.persist:message_repo
+      boot: app:wait_for_boot
