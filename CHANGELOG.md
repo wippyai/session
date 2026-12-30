@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.9.19](https://github.com/wippyai/session/compare/v0.9.18...v0.9.19) (2026-12-30)
+
+
+### Bug Fixes
+
+* **session:** accept messages sent while a turn runs ([#195](https://github.com/wippyai/session/issues/195)) ([d35e943](https://github.com/wippyai/session/commit/d35e943ab8499d9f41844835fe6da384a7b1c6c5))
+
 ## [0.9.18](https://github.com/wippyai/session/compare/v0.9.17...v0.9.18) (2026-12-28)
 
 
