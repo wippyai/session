@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.9.18](https://github.com/wippyai/session/compare/v0.9.17...v0.9.18) (2026-12-28)
+
+
+### Bug Fixes
+
+* **details:** only bump details_revision on visibility-affecting config changes ([#194](https://github.com/wippyai/session/issues/194)) ([f2f46bb](https://github.com/wippyai/session/commit/f2f46bbec1e796d9faa256007bfed1412ce6014a))
+* **session:** cap repeated identical failed tool calls and enrich invalid_arguments feedback ([#192](https://github.com/wippyai/session/issues/192)) ([013e522](https://github.com/wippyai/session/commit/013e5224c69549b148faa2cee7bd5c200d1b60ff))
+
 ## [0.9.17](https://github.com/wippyai/session/compare/v0.9.16...v0.9.17) (2026-12-26)
 
 
