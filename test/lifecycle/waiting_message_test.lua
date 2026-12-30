@@ -39,7 +39,7 @@ local function define_tests()
                 if selected.channel == events then
                     topic, payload = "exit", selected.value
                 else
-                    local message: any = selected.value
+                    local message: any = assert(selected.value)
                     topic, payload = message:topic(), message:payload():data()
                 end
                 if topic ~= "exit" or payload.from == run.pid then
