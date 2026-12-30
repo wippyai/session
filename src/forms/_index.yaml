@@ -115,6 +115,7 @@ entries:
       - logger
     imports:
       consts: wippy.session:consts
+      input_metadata: wippy.session:input_metadata
       definition: wippy.session.forms:definition
       field_values: wippy.session.forms:field_values
       form_artifact: wippy.session.forms:form_artifact

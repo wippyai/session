@@ -1676,6 +1676,104 @@ local function define_tests()
                 test.is_true(first_at < steer_at, "sent second, read second")
             end)
 
+            it("keeps steering after a message that waits for the next turn", function()
+                -- The agent opens steering while a message already waits.
+                local ctx = new_ctx()
+                local first_id = ctx.writer:add_message(consts.MSG_TYPE.USER, "Book a courier")
+                local bus: any = running_turn(ctx)
+                ctx.turn_state.message_id = first_id
+                ctx.config.input_policy = { while_running = "block" }
+                local waiting_id = type_during_turn(ctx, bus, "Add the invoice", "second")
+                ctx.config.input_policy = { while_running = "steer" }
+                local steer_id = type_during_turn(ctx, bus, "Mark it urgent", "third")
+                test.eq(answer_admission.apply_pending_inputs(ctx, nil), 0, "nothing overtakes the waiting message")
+
+                local finished = reach_boundary(ctx, bus)
+                test.is_true(finished.completed)
+                test.eq(#bus.ops, 1)
+                local start_id = bus.ops[1].message_id
+                test.eq(start_id, steer_id)
+                local _, apply_err = answer_admission.apply_pending_inputs(ctx, start_id)
+                test.is_nil(apply_err)
+                test.eq(message_repo.get(waiting_id).metadata.input.after_message_id, first_id)
+                test.eq(message_repo.get(steer_id).metadata.input.after_message_id, waiting_id)
+                local texts = prompt_user_texts(ctx)
+                local first_at = index_containing(texts, "Book a courier") :: number
+                local waiting_at = index_containing(texts, "Add the invoice") :: number
+                local steer_at = index_containing(texts, "Mark it urgent") :: number
+                test.is_true(first_at < waiting_at)
+                test.is_true(waiting_at < steer_at)
+            end)
+
+            it("admits waiting messages and form answers in the order they were sent", function()
+                local ctx = new_ctx()
+                ask(ctx, DEFINITION)
+                local bus: any = running_turn(ctx)
+                ctx.config.input_policy = { while_running = "block" }
+                local before_id = type_during_turn(ctx, bus, "Sent before the answer", "before")
+                local accepted = submit(form_id_of(ctx))
+                session.route_input(ctx, bus, consts.TOPICS.FORM_ANSWER,
+                    { message_id = accepted.answer_message_id }, { finishing = false })
+                local after_id = type_during_turn(ctx, bus, "Sent after the answer", "after")
+                test.is_nil(index_containing(prompt_user_texts(ctx), "Sent "), "the running turn sees neither message")
+                test.is_false(message_repo.has_pending_input(nil, ctx.session_id), "a waiting message is not steering")
+
+                reach_boundary(ctx, bus)
+                test.eq(#bus.ops, 1, "one turn answers all of them")
+                test.eq(bus.ops[1].message_id, after_id)
+                test.eq(bus.ops[1].request_id, "after")
+                local ids = history_ids(ctx)
+                local before_at = position_of(ids, before_id) :: number
+                local answer_at = position_of(ids, accepted.answer_message_id) :: number
+                local after_at = position_of(ids, after_id) :: number
+                test.is_true(before_at < answer_at)
+                test.is_true(answer_at < after_at)
+            end)
+
+            it("starts a turn after Stop for a waiting message, after the answers accepted before it", function()
+                local ctx = new_ctx()
+                ask(ctx, DEFINITION)
+                local bus: any = running_turn(ctx)
+                ctx.config.input_policy = { while_running = "block" }
+                local settled = nil
+                ctx.on_turn_end = function() settled = ctx.turn_state.active end
+                ctx.resume_waiting_messages = function() return message_handlers.resume_waiting_messages(ctx) end
+                local accepted = submit(form_id_of(ctx))
+                session.route_input(ctx, bus, consts.TOPICS.FORM_ANSWER,
+                    { message_id = accepted.answer_message_id }, { finishing = false })
+                session.route_input(ctx, bus, consts.TOPICS.STOP, { request_id = "stop" }, { finishing = false })
+                local waiting_id = type_during_turn(ctx, bus, "Try the locker", "waiting")
+
+                reach_boundary(ctx, bus)
+                test.is_false(settled, "the Stop settles before the next turn starts")
+                test.eq(bus.state, "idle")
+                test.eq(#bus.ops, 1)
+                test.eq(bus.ops[1].type, consts.OP_TYPE.AGENT_STEP)
+                test.eq(bus.ops[1].message_id, waiting_id)
+                test.eq(ctx.status, consts.STATUS.RUNNING)
+                test.is_false(ctx.stop_requested)
+                local ids = history_ids(ctx)
+                local answer_at = position_of(ids, accepted.answer_message_id) :: number
+                local waiting_at = position_of(ids, waiting_id) :: number
+                test.is_true(answer_at < waiting_at)
+            end)
+
+            it("judges a form by when a waiting message was sent, not when it was admitted", function()
+                local ctx = new_ctx()
+                local bus: any = running_turn(ctx)
+                ctx.config.input_policy = { while_running = "block" }
+                type_during_turn(ctx, bus, "Sent before the form", "before")
+                local waiting: any = message_repo.list_pending_inputs(ctx.session_id)
+                local created_at = waiting[1].date
+                local boundary_id = ctx.writer:add_message(consts.MSG_TYPE.DEVELOPER, "form")
+                local form_date = message_repo.get(boundary_id).date
+                test.is_true(message_repo.has_user_input_after(ctx.session_id, "2000-01-01T00:00:00Z"))
+                reach_boundary(ctx, bus)
+                local admitted = message_repo.get(bus.ops[1].message_id)
+                test.is_true(admitted.date ~= created_at, "admission moves the message to the end")
+                test.is_false(message_repo.has_user_input_after(ctx.session_id, form_date))
+            end)
+
             it("goes from a turn that admitted an answer straight into the next turn", function()
                 local ctx, events = new_ctx()
                 ask(ctx, DEFINITION)

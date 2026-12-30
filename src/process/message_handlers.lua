@@ -4,6 +4,7 @@ local hash = require("hash")
 local consts = require("consts")
 local text_clamp = require("text_clamp")
 local input_policy = require("input_policy")
+local input_metadata = require("input_metadata")
 local prompt_builder = require("prompt_builder")
 local context_attachments = require("context_attachments")
 local tool_caller = require("tool_caller")
@@ -829,9 +830,9 @@ end
 -- all-history read: sessions can be arbitrarily long and a range consumer
 -- needs only the immediate predecessor / final row.
 --
--- A form answer the session has not admitted yet is skipped: admission moves
--- that row to the end of the history, so it cannot bound a span. The window
--- grows only past such rows. The fourth value is that row's date, which the
+-- A form answer or message the session has not admitted yet is skipped:
+-- admission moves that row to the end of the history, so it cannot bound a
+-- span. The window grows only past such rows. The fourth value is that row's date, which the
 -- prompt-cache idle time starts from.
 local function latest_message_id(ctx): (string?, boolean, boolean, any)
     if not ctx.reader or type(ctx.reader.messages) ~= "function" then return nil, false, false, nil end
@@ -846,7 +847,7 @@ local function latest_message_id(ctx): (string?, boolean, boolean, any)
         if #messages == 0 then return nil, true, true, nil end
         for index = #messages, 1, -1 do
             local message = messages[index]
-            if not message_repo.is_pending_answer(message) then
+            if not message_repo.is_waiting_input(message) then
                 if type(message.message_id) == "string" and message.message_id ~= "" then
                     return message.message_id, true, false, message.date
                 end
@@ -947,16 +948,14 @@ end
 -- The interaction a turn start or end persists, resolved against the state
 -- it is about to commit.
 local function interaction_for(ctx: any, turn_state: any, status: any, stop_requested: any)
-    local agent = current_agent(ctx :: AttentionToolContext)
     return input_policy.snapshot(ctx, {
         config = ctx.config,
         turn_state = turn_state,
         status = status,
         stop_requested = stop_requested,
-        current_agent = agent,
         input_policy_revision = ctx.input_policy_revision,
         interaction = ctx.interaction,
-    }, agent)
+    })
 end
 
 -- Completes the current turn: the turn state goes inactive and the session
@@ -1540,7 +1539,7 @@ function message_handlers.handle_message(ctx, op)
     end
 
     -- An exact retry of a stored request is acknowledged again, even when the
-    -- input policy would block a new message now.
+    -- session would refuse a new message now.
     local function acknowledge_duplicate(message_id, stored)
         local stored_metadata = type(stored) == "table" and type(stored.metadata) == "table" and stored.metadata or nil
         ctx.upstream:message_received(message_id, text, data.file_uuids,
@@ -1561,12 +1560,20 @@ function message_handlers.handle_message(ctx, op)
         return { completed = true, rejected = true, error = code }
     end
 
-    local active = ctx.turn_state and ctx.turn_state.active == true or false
-    local interaction = input_policy.resolve(ctx, current_agent(ctx))
-    if not interaction.can_send then
+    if not input_policy.accepts(ctx) then
         if op.request_id then ctx.upstream:command_error(op.request_id, "INPUT_BLOCKED",
             "Session is not accepting messages right now") end
         return { completed = true }
+    end
+    -- A stopping command bus still settles the turn it stops.
+    local active = (ctx.turn_state and ctx.turn_state.active == true)
+        or answer_admission.bus_state(ctx) == "draining_stop"
+    local steered = active and input_policy.steers(ctx, current_agent(ctx))
+    local input = nil :: any
+    if steered then
+        input = { state = "pending" }
+    elseif active then
+        input = { state = "pending", next_turn = true }
     end
     local prior_id, prior_known, prior_empty, prior_date = nil, false, false, nil
     if not active then prior_id, prior_known, prior_empty, prior_date = latest_message_id(ctx) end
@@ -1586,7 +1593,6 @@ function message_handlers.handle_message(ctx, op)
         end
     end
 
-    local input = active and { state = "pending" } or nil
     local metadata = { file_uuids = data.file_uuids, context_attachments = attachments }
     if input then metadata.input = input end
     local message_id, err, duplicate
@@ -1640,23 +1646,28 @@ function message_handlers.handle_message(ctx, op)
         ctx.status = consts.STATUS.RUNNING
     end
     if committed_interaction then input_policy.accept_committed(ctx, committed_interaction) end
+    if input and input.next_turn then
+        answer_admission.note_request(ctx, message_id,
+            { request_id = op.request_id, ui_action_runtime = op.ui_action_runtime })
+    end
     ctx.upstream:message_received(message_id, text, data.file_uuids, input, op.request_id, attachments)
     -- After the running status, so their forms read as being answered.
     answer_admission.publish_admitted(answers)
     return {
         message_id = message_id, completed = active,
         -- A new steering input is stored as pending (wakes the approval gate).
-        steered = active or nil,
+        steered = steered or nil,
         next_ops = active and {} or { { type = consts.OP_TYPE.AGENT_STEP, message_id = message_id,
             request_id = op.request_id, from_user = true, ui_action_runtime = op.ui_action_runtime } },
     }
 end
 
 -- A form answer arrived (or the plugin asks the session to look for pending
--- ones) while no turn is active. Runs from the session inbox, like an idle
--- typed message, so a message cannot start a second turn meanwhile. Admits
--- the pending answers and starts one turn for the latest; answers of a
--- stopped turn start none. The running status is persisted before anything
+-- ones) while no turn is active, the session starts, or a Stop settled with
+-- messages waiting. Runs from the session inbox, like an idle typed message,
+-- so a message cannot start a second turn meanwhile. Admits the pending
+-- answers and waiting messages and starts one turn for the latest; answers
+-- of a stopped turn start none. The running status is persisted before anything
 -- is admitted, so a failed status write leaves the rows pending for the next
 -- scan. A storage failure is logged and leaves the rows pending; the
 -- plugin's periodic scan asks again.
@@ -1712,9 +1723,25 @@ function message_handlers.admit_answer(ctx)
     end
     ctx.turn_state.message_id = start_id
     answer_admission.publish_admitted(admitted)
+    local request = answer_admission.request_of(admitted, start_id)
     return { message_id = start_id, next_ops = {{
-        type = consts.OP_TYPE.AGENT_STEP, message_id = start_id, from_user = true
+        type = consts.OP_TYPE.AGENT_STEP, message_id = start_id, from_user = true,
+        request_id = request.request_id, ui_action_runtime = request.ui_action_runtime,
     }} }
+end
+
+-- After a Stop settled: starts a turn when messages wait. Form answers alone
+-- start none (flush_held admitted them with the Stop).
+function message_handlers.resume_waiting_messages(ctx)
+    local pending, list_err = message_repo.list_pending_answers(ctx.session_id, answer_admission.SCAN_LIMIT)
+    if not pending then
+        logger:warn("waiting message scan failed", { session_id = ctx.session_id, error = tostring(list_err) })
+        return { completed = true }
+    end
+    for _, row in ipairs(pending) do
+        if input_metadata.is_waiting(row) then return message_handlers.admit_answer(ctx) end
+    end
+    return { completed = true }
 end
 
 function message_handlers.thinking_limits(ctx: any): any
@@ -1823,7 +1850,7 @@ function message_handlers.agent_step(ctx, op)
 
     if handed_off then
         state.route = nil
-        local _, policy_err = input_policy.publish(ctx :: any, agent)
+        local _, policy_err = input_policy.publish(ctx :: any)
         if policy_err then return nil, policy_err end
     end
 
@@ -1978,16 +2005,15 @@ function message_handlers.agent_step(ctx, op)
                 local tail = nil
                 for _, message in ipairs(messages) do
                     local metadata = message.metadata or {}
-                    local input = metadata.input
                     if (message.type == consts.MSG_TYPE.FUNCTION or message.type == consts.MSG_TYPE.PRIVATE_FUNCTION
                         or message.type == consts.MSG_TYPE.DELEGATION) and metadata.status == consts.FUNC_STATUS.PENDING then
                         return nil, "Cannot checkpoint an unsettled tool round"
                     end
                     -- Steering never anchors the cut: the exclusive boundary would
                     -- leave it to the summary, out of the request that applies it.
-                    -- Nor does a pending form answer: admission moves that row
-                    -- to the end of the history.
-                    if type(input) ~= "table" and not message_repo.is_pending_answer(message) then
+                    -- Nor does waiting input: admission moves that row to the
+                    -- end of the history.
+                    if not input_metadata.is_placed_later(message) and not message_repo.is_pending_answer(message) then
                         tail = message
                     end
                 end

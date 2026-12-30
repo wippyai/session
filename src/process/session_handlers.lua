@@ -527,7 +527,7 @@ function session_handlers.agent_change(ctx, op)
         input_policy_revision = ctx.input_policy_revision,
         interaction = ctx.interaction,
     }
-    local interaction = input_policy.snapshot(ctx, candidate, next_agent)
+    local interaction = input_policy.snapshot(ctx, candidate)
 
     local success, err = ctx.writer:update_meta({
         config = current_config,

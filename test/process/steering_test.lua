@@ -263,7 +263,7 @@ local function define_tests()
                 test.eq(admission.status, "running")
                 test.eq(update.status, "running")
                 test.is_nil(update.request_id)
-                test.eq(update.interaction.can_send, mode == "steer")
+                test.is_true(update.interaction.can_send)
                 test.eq(ctx.receipt_count, 1)
                 test.eq(acknowledgement.request_id, "request-1")
                 test.eq(acknowledgement.data.message_id, rows[1].message_id)
@@ -497,20 +497,23 @@ local function define_tests()
             test.eq(ctx.status, "idle")
         end)
 
-        it("rejects a later send when Stop committed first", function()
+        it("keeps a send after a committed Stop for the next turn", function()
             local ctx, rows = fixture()
             ctx.status = "running"
             ctx.stop_requested = true
             ctx.turn_state = { active = true, message_id = "old" }
 
             local result, err = handlers.handle_message(ctx, {
-                data = { text = "too late" }, request_id = "send-after-stop",
+                data = { text = "after stop" }, request_id = "send-after-stop",
             })
 
             test.is_nil(err)
-            test.not_nil(result)
-            test.eq(#rows, 0)
-            test.eq(ctx.rejection, "INPUT_BLOCKED")
+            test.is_true((result :: any).completed)
+            test.is_nil((result :: any).steered)
+            test.is_nil(ctx.rejection)
+            test.eq(#rows, 1)
+            test.eq(rows[1].metadata.input.state, "pending")
+            test.is_true(rows[1].metadata.input.next_turn)
         end)
 
         it("ends only the turn on agent load and lifecycle failures and keeps input pending", function()

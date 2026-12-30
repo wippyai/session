@@ -62,8 +62,9 @@ entries:
     tools:
       - wippy.session.traits:set_input_policy
     prompt: |
-      Use set_session_input_policy to control whether users can send messages
-      during your work. Use block to pause input or steer to accept steering.
+      Use set_session_input_policy to control what happens to messages users
+      send during your work. Use block to answer them in the next turn or steer
+      to receive them during this one.
       Changes default to the current turn and clear when it ends. Use session
       scope only when a lasting change is intended. Use inherit to remove an
       override at the selected scope. Stop remains available independently of

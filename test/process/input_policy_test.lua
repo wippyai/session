@@ -31,21 +31,38 @@ local function define_tests()
             local ctx = context({ input_policy = { while_running = "block" } })
             local steering = agent("steer", true)
             ctx.turn_state.input_policy = { while_running = "steer" }
-            test.is_true(policy.resolve(ctx, steering).can_send)
+            test.is_true(policy.steers(ctx, steering))
             ctx.turn_state.input_policy = nil
-            test.is_false(policy.resolve(ctx, steering).can_send)
+            test.is_false(policy.steers(ctx, steering))
             ctx.config.input_policy.while_running = nil
-            test.is_true(policy.resolve(ctx, steering).can_send)
-            test.is_false(policy.resolve(ctx).can_send)
+            test.is_true(policy.steers(ctx, steering))
+            test.is_false(policy.steers(ctx))
         end)
 
-        it("uses status only to make idle available and Stop unavailable to policy", function()
+        it("takes messages during a turn, and not from Stop until the turn settled", function()
             local ctx = context({})
-            test.is_false(policy.resolve(ctx).can_send)
+            test.is_true(policy.resolve(ctx).can_send)
             ctx.stop_requested = true
-            test.is_false(policy.resolve(ctx, agent("steer", true)).can_send)
+            test.is_false(policy.resolve(ctx).can_send)
+            test.is_false(policy.steers(ctx, agent("steer", true)))
             ctx.turn_state.active, ctx.status = false, "idle"
             test.is_true(policy.resolve(ctx).can_send)
+        end)
+
+        it("steers no failed or handed over turn but still takes the message", function()
+            for _, state in ipairs({ { active = true, failed = true }, { active = true, handoff = true } }) do
+                local ctx = context({}, "running", state)
+                test.is_false(policy.steers(ctx, agent("steer", true)))
+                test.is_true(policy.resolve(ctx).can_send)
+            end
+        end)
+
+        it("takes no messages in a failed or finishing session", function()
+            for _, status in ipairs({ "failed", "finishing" }) do
+                local ctx = context({}, status, { active = false })
+                test.is_false(policy.accepts(ctx))
+                test.is_false(policy.resolve(ctx).can_send)
+            end
         end)
 
         it("defaults tool changes to turn scope and supports inherit", function()
@@ -53,14 +70,14 @@ local function define_tests()
             local steering = agent("steer", true)
             local value, err = policy.apply_request(ctx, { mode = "block" }, steering)
             test.is_nil(err)
-            test.is_false(value.can_send)
+            test.is_false(policy.steers(ctx, steering))
             test.eq(ctx.turn_state.input_policy.while_running, "block")
             local first_write = assert(writes[1], "Expected interaction metadata write")
             test.is_nil(first_write.config)
             value, err = policy.apply_request(ctx, { mode = "inherit" }, steering)
             test.is_nil(err)
             test.is_nil(ctx.turn_state.input_policy)
-            test.is_true(value.can_send)
+            test.is_true(policy.steers(ctx, steering))
         end)
 
         it("persists only the session while_running override", function()
@@ -127,21 +144,24 @@ local function define_tests()
         it("increments only when can_send changes and force still writes status", function()
             local ctx, writes = context({})
             ctx.input_policy_revision = 8
-            local value, err = policy.publish(ctx, agent("steer", true), true)
+            local value, err = policy.publish(ctx, true)
             test.is_nil(err)
             test.eq(value.revision, 9)
-            value = policy.publish(ctx, agent("steer", true), true)
+            value = policy.publish(ctx, true)
             test.eq(value.revision, 9)
             test.eq(#writes, 2)
             ctx.status, ctx.turn_state.active = "idle", false
-            value = policy.publish(ctx, agent("steer", true), true)
+            value = policy.publish(ctx, true)
             test.eq(value.revision, 9)
+            ctx.status = "failed"
+            value = policy.publish(ctx, true)
+            test.eq(value.revision, 10)
         end)
 
         it("keeps committed state when event publication fails", function()
             local ctx, writes = context({})
             ctx.event_error = "socket closed"
-            local value, err = policy.publish(ctx, agent("steer", true), true)
+            local value, err = policy.publish(ctx, true)
             test.is_nil(err)
             test.not_nil(value)
             test.eq(#writes, 1)

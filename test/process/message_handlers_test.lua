@@ -5429,7 +5429,7 @@ local function define_tests()
             test.eq(calls[1].metadata.status, consts.FUNC_STATUS.SUCCESS)
             local answers = stored_of_type(captured, consts.MSG_TYPE.ASSISTANT)
             test.eq(answers[#answers].content, "Here is the answer from the help agent.")
-            test.is_false(interactions[1].can_send)
+            test.is_true(interactions[1].can_send)
             test.is_true(interactions[#interactions].can_send)
         end)
 

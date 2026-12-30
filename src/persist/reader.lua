@@ -2,6 +2,7 @@ local security = require("security")
 local json = require("json")
 local consts = require("consts")
 local message_order = require("message_order")
+local input_metadata = require("input_metadata")
 
 type SessionState = {
     session_id: string,
@@ -349,7 +350,7 @@ function message_query:all()
         local pending, pending_err = session._message_repo.list_steering_inputs(self._session_id, function(message, existing)
             if seen[message.message_id] then return false end
             local input = message.metadata.input
-            if type(input) ~= "table" then return false end
+            if type(input) ~= "table" or not input_metadata.is_placed_later(message) then return false end
             local anchor = input.after_message_id
             return input.state == "pending"
                 or (input.state == "applied" and (not anchor or not existing[anchor] or seen[anchor] or anchor == after_id))

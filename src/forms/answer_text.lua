@@ -65,11 +65,11 @@ function answer_text.neutralize(text: any): any
 end
 
 -- The text of a stored user row as the model and the checkpoint summary read
--- it, or nil for a form answer the session has not admitted yet, which
--- neither may show. A server-written answer row keeps its answer element,
+-- it, or nil for a form answer or message the session has not admitted yet,
+-- which neither may show. A server-written answer row keeps its answer element,
 -- and the same tag in typed text is neutralized.
 function answer_text.model_text(row: any): string?
-    if message_repo.is_pending_answer(row) then return nil end
+    if message_repo.is_waiting_input(row) then return nil end
     local text = row.data
     if type(text) ~= "string" then return "" end
     if message_repo.is_form_answer(row) then return text end

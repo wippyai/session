@@ -364,7 +364,7 @@ local function thinking_expiry_index(messages: {any}): number?
         elseif msg.type == consts.MSG_TYPE.ASSISTANT then
             if has_text(msg.data) then answered = true end
         -- A message that follows tool results continues that round, whose blocks providers require.
-        elseif msg.type == consts.MSG_TYPE.USER and type(metadata.input) ~= "table"
+        elseif input_metadata.starts_turn(msg)
             and metadata.expires_thinking == true and answered and has_text(msg.data) then
             boundary = index
         end
@@ -465,14 +465,13 @@ function prompt_builder.build(messages, contexts, session_meta, options, checkpo
 
     local anchored, message_ids = {}, {}
     for _, msg in ipairs(messages) do
-        local input = (msg.metadata or {}).input
-        if not (msg.type == consts.MSG_TYPE.USER and type(input) == "table") then
+        if not input_metadata.is_placed_later(msg) then
             message_ids[msg.message_id] = true
         end
     end
     for _, msg in ipairs(messages) do
         local input = (msg.metadata or {}).input
-        if msg.type == consts.MSG_TYPE.USER and type(input) == "table" and input.state == "applied" then
+        if input_metadata.is_placed_later(msg) and input.state == "applied" then
             local anchor = input.after_message_id
             if not anchor or not message_ids[anchor] then anchor = "" end
             anchored[anchor] = anchored[anchor] or {}
@@ -516,8 +515,7 @@ function prompt_builder.build(messages, contexts, session_meta, options, checkpo
         local metadata: table = msg.metadata or {}
         if metadata.system_action == consts.SYSTEM_ACTIONS.ATTENTION_AVAILABILITY then return end
 
-        local input = metadata.input
-        if not render_steering and msg.type == consts.MSG_TYPE.USER and type(input) == "table" then
+        if not render_steering and input_metadata.is_placed_later(msg) then
             return
         end
 
@@ -729,9 +727,7 @@ function prompt_builder.build(messages, contexts, session_meta, options, checkpo
     local anchored_err = add_anchored("")
     if anchored_err then return nil, anchored_err end
     for _, msg in ipairs(messages) do
-        local metadata = msg.metadata or {}
-        local input = metadata.input
-        if not (msg.type == consts.MSG_TYPE.USER and type(input) == "table") then
+        if not input_metadata.is_placed_later(msg) then
             local _, render_err = add_message(msg)
             if render_err then return nil, render_err end
             anchored_err = add_anchored(msg.message_id)
@@ -789,7 +785,7 @@ local function checkpoint_agent_message(session: any, messages: any): any
             end
             return nil
         end
-        if message.type ~= consts.MSG_TYPE.USER or type((message.metadata or {}).input) ~= "table" then
+        if not input_metadata.is_placed_later(message) then
             return nil
         end
     end
@@ -801,10 +797,10 @@ local function checkpoint_request(session, messages, anchor)
     if type(source_id) ~= "string" or source_id == "" then return nil, nil end
     for _, message in ipairs(messages) do
         if message.message_id == source_id then return nil, nil end
-        -- A later ordinary user message starts a new turn. Steering and a form
-        -- answer not admitted yet, including pending input, must not hide the
-        -- request that owns this checkpoint.
-        if message.type == consts.MSG_TYPE.USER and (message.metadata or {}).input == nil
+        -- A later user message that starts a turn ends the previous request.
+        -- Steering and input not admitted yet must not hide the request that
+        -- owns this checkpoint.
+        if input_metadata.starts_turn(message)
             and answer_text.model_text(message) ~= nil then
             return nil, nil
         end

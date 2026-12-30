@@ -141,7 +141,7 @@ local function commit_stop(context: any, session_upstream: any, request_id: stri
         input_policy_revision = context.input_policy_revision,
         interaction = context.interaction,
     }
-    local interaction = input_policy.snapshot(context, candidate, context.current_agent)
+    local interaction = input_policy.snapshot(context, candidate)
     local stop_gate = nil
     local stopped, stop_err
     if context.input_apply_batch then
@@ -201,13 +201,15 @@ end
 
 -- THE HELD QUEUE (ctx.held)
 --
--- Typed input never waits here: during a turn it is steered or refused at
--- once (message_handlers.handle_message). What waits, in arrival order, is:
+-- Typed input never waits here: during a turn it is stored at once, as
+-- steering or as a message that waits for the next turn
+-- (message_handlers.handle_message). What waits, in arrival order, is:
 --   internal context   { message_id, data, request_id } - developer and
 --                      system messages, written at the next safe boundary
 --   form answer        { answer_id } - the wake-up of an answer the state API
 --                      already committed as a pending row
--- A running turn never admits an answer; the end of the turn does (flush_held).
+-- A running turn never admits an answer or a waiting message; the end of the
+-- turn does (flush_held).
 local MAX_HELD = 256
 local MAX_HELD_ANSWERS = 64
 
@@ -243,9 +245,11 @@ end
 -- messages up to the first held form answer. Phase "turn_end" writes the
 -- messages, admits the answers in acceptance order, and starts the next turn
 -- when an answer was admitted or steering is still pending after a form.
--- Phase "stop" is "turn_end" without the next turn, and phase "exit" writes
--- the messages only. Returns the id the next turn starts at (or nil), an
--- error and the request id of that turn. Input that could not be written
+-- Phase "stop" is "turn_end" without the next turn, up to the first waiting
+-- message (command_bus:end_turn starts a turn for it after the Stop
+-- settled), and phase "exit" writes the messages only. Returns the id the
+-- next turn starts at (or nil), an error and the request of that turn
+-- (request_id, ui_action_runtime). Input that could not be written
 -- stays held, and a failed admission leaves the row pending for the plugin
 -- scan.
 local function flush_held(ctx: any, run_agent: boolean, phase: string?)
@@ -258,7 +262,8 @@ local function flush_held(ctx: any, run_agent: boolean, phase: string?)
     local anchor = nil
     local function admit(through_id)
         if phase == "turn_end" and run_agent and not anchor then anchor = message_handlers.turn_anchor(ctx) end
-        local rows, admit_err = answer_admission.admit_in_order(ctx, through_id)
+        local rows, admit_err = answer_admission.admit_in_order(ctx, through_id,
+            { answers_only = phase == "stop" })
         for _, row in ipairs(rows) do table.insert(admitted, row) end
         if admit_err then
             logger:warn("form answer admission failed", { session_id = ctx.session_id, error = tostring(admit_err) })
@@ -324,7 +329,7 @@ local function flush_held(ctx: any, run_agent: boolean, phase: string?)
             answer_admission.defer_publish(ctx, admitted)
         end
     end
-    return next_turn, nil, nil
+    return next_turn, nil, next_turn and answer_admission.request_of(admitted, next_turn) or nil
 end
 
 -- A form is being created inside a turn. Internal messages held since before
@@ -507,7 +512,7 @@ local function route_input(ctx: any, bus: any, topic: string, payload_data: any,
         local is_user = data.type ~= consts.MSG_TYPE.DEVELOPER
             and data.type ~= consts.MSG_TYPE.SYSTEM
         if is_user then
-            if bus.state == "closed" or bus.state == "draining_finish" or bus.state == "draining_stop" then
+            if bus.state == "closed" or bus.state == "draining_finish" then
                 ctx.upstream:command_error(payload_data.request_id, queue_error_code(bus),
                     "Session is not accepting messages")
                 return true
@@ -788,9 +793,9 @@ local function run(args: SessionArgs)
         end
         return context.current_agent
     end
-    local initial_agent, initial_agent_err = active_agent()
+    local _, initial_agent_err = active_agent()
     if initial_agent_err then error("Failed to load initial agent: " .. tostring(initial_agent_err), 0) end
-    local initial_interaction = input_policy.snapshot(context, context, initial_agent)
+    local initial_interaction = input_policy.snapshot(context, context)
     local initialized, initial_err = session_writer:update_meta({
         status = consts.STATUS.IDLE, meta = { interaction = initial_interaction },
     })
@@ -799,6 +804,7 @@ local function run(args: SessionArgs)
     context.input_policy_revision = initial_interaction.revision
 
     context.flush_held = function(run_agent, phase) return flush_held(context, run_agent, phase) end
+    context.resume_waiting_messages = function() return message_handlers.resume_waiting_messages(context) end
     context.write_held_before_form = function(write_opts) return write_held_before_form(context, write_opts) end
     context.commit_held_before_form = function(written) return commit_held_before_form(context, written) end
     live_context = context
@@ -1113,9 +1119,9 @@ local function run(args: SessionArgs)
             if request.refresh then
                 local previous_policy = context.turn_state and context.turn_state.input_policy
                 if request.clear_turn then input_policy.clear_turn(context) end
-                local agent, load_err = active_agent()
+                local _, load_err = active_agent()
                 if load_err then policy_err = load_err
-                else value, policy_err = input_policy.publish(context, agent, true) end
+                else value, policy_err = input_policy.publish(context, true) end
                 if policy_err and context.turn_state then
                     context.turn_state.input_policy = previous_policy
                 end

@@ -3,17 +3,21 @@ local message_repo = require("message_repo")
 local message_order = require("message_order")
 local artifact_repo = require("artifact_repo")
 local artifact_events = require("artifact_events")
+local input_metadata = require("input_metadata")
 
--- Applies pending steering and admits pending form answers, in the order the
+-- Applies pending steering and admits the input that waits for the end of a
+-- turn (form answers and messages accepted during it), in the order the
 -- user sent them. The functions read the session context fields they need:
 -- session_id, reader, writer, upstream, interaction, coordinator and
 -- stopped_answers.
 local answer_admission = {}
 
--- Typed input during a turn follows the input policy: it is refused, or
--- stored at once as pending steering that the next step applies. A form
--- answer is never steered into a running turn, and it stays a pending row
--- until it is admitted. Both are dated when they are accepted, so the store
+-- Typed input during a turn is stored at once and follows the input policy: it
+-- is pending steering that the next step applies, or a message that waits for
+-- the next turn (metadata.input.next_turn). A waiting message is admitted the
+-- way a form answer is, and "pending answer" below means either. Neither is
+-- steered into a running turn, and it stays a pending row until it is
+-- admitted. All are dated when they are accepted, so the store
 -- order is the order the user sent them in, and it is kept in three places.
 -- A step applies steering only up to the first pending answer
 -- (prepare_pending_inputs). Admitting an answer first applies the steering
@@ -22,17 +26,22 @@ local answer_admission = {}
 -- (turn_start_after). Steering is never anchored to a pending answer, because
 -- admission moves the answer to the end of the history. Applying steering
 -- changes only its metadata and never its date, so it does not change which
--- forms are stale (message_repo.has_user_input_after).
+-- forms are stale (message_repo.has_user_input_after); an admitted message
+-- keeps its acceptance date for that test.
 
 -- The inputs due for admission, read with bounded queries: sessions can be
 -- arbitrarily long, so nothing here reads the whole history. `pending` is the
--- pending steering in store order, `answer` the first pending form answer,
+-- pending steering in store order, `answer` the first pending answer,
 -- `anchor_id` the anchor for applying steering (the newest row that is neither
 -- steering input, a pending answer nor `start_id`), and `start` the row
 -- `start_id` when it is an ordinary one.
 local function scan_inputs(ctx: any, start_id)
-    local pending, read_err = ctx.reader:list_pending_inputs()
-    if not pending then return nil, read_err or "Failed to read pending inputs" end
+    local inputs, read_err = ctx.reader:list_pending_inputs()
+    if not inputs then return nil, read_err or "Failed to read pending inputs" end
+    local pending = {}
+    for _, row in ipairs(inputs) do
+        if not input_metadata.is_waiting(row) then table.insert(pending, row) end
+    end
     local answers, answers_err = ctx.reader:list_pending_answers(1)
     if not answers then return nil, answers_err or "Failed to read pending answers" end
     message_order.sort(pending)
@@ -44,8 +53,7 @@ local function scan_inputs(ctx: any, start_id)
     if anchor_err then return nil, anchor_err end
     if start_id then
         local row = ctx.reader:get_message(start_id)
-        local metadata = type(row) == "table" and type(row.metadata) == "table" and row.metadata or {}
-        if row and metadata.input == nil and not message_repo.is_pending_answer(row) then scan.start = row end
+        if row and input_metadata.starts_turn(row) and not message_repo.is_pending_answer(row) then scan.start = row end
     end
     return scan, nil
 end
@@ -154,7 +162,9 @@ end
 --     internal messages held during it (session.flush_held).
 --   - After Stop: when the stop settles, with no turn. ctx.stopped_answers
 --     makes a retry start no turn either, and the plugin admits the answers
---     of a Stop it had to enforce the same way (admit_stopped).
+--     of a Stop it had to enforce the same way (admit_stopped). A waiting
+--     message is a request of its own: it and what was accepted after it are
+--     admitted next, with a turn (admit_answer).
 --   - Finishing or failed: the answer stays pending, and the next session
 --     start admits it and starts a turn.
 -- Once an answer is admitted, open views of its form reload the delivery
@@ -175,18 +185,43 @@ function answer_admission.note_stopped_answer(ctx: any, message_id)
     answer_admission.stopped_answers(ctx)[message_id] = true
 end
 
--- Admits one pending answer row and announces it. Returns the admitted row
--- with no_turn = true when it belongs to a stopped turn; nil when the row is
+-- The request a waiting message came with, for the step of the turn it
+-- starts. Kept in this process only: after a restart the turn runs without a
+-- request id and browser binding, like one that a form answer starts.
+function answer_admission.note_request(ctx: any, message_id, request)
+    if type(ctx.waiting_requests) ~= "table" then ctx.waiting_requests = {} end
+    ctx.waiting_requests[message_id] = request
+end
+
+-- The request of the admitted row `message_id`, or an empty table.
+function answer_admission.request_of(admitted, message_id): any
+    for _, row in ipairs(admitted) do
+        if row.message_id == message_id then return row.request or {} end
+    end
+    return {}
+end
+
+-- Admits one pending answer row and announces it: a form answer as received,
+-- a message, which its sender already has a receipt for, as applied after
+-- `anchor_id`. Returns the admitted row with no_turn = true when it belongs to a stopped turn; nil when the row is
 -- not a pending answer of this session (already admitted, or foreign).
-function answer_admission.admit_one(ctx: any, message_id)
-    local admitted, err = message_repo.admit_pending_answer(ctx.session_id, message_id)
+function answer_admission.admit_one(ctx: any, message_id, anchor_id: string?)
+    local admitted, err = message_repo.admit_pending_answer(ctx.session_id, message_id, anchor_id)
     if err then return nil, err end
     if not admitted then return nil, nil end
     local stopped = answer_admission.stopped_answers(ctx)
     admitted.no_turn = stopped[admitted.message_id] == true
     stopped[admitted.message_id] = nil
+    if type(ctx.waiting_requests) == "table" then
+        admitted.request = ctx.waiting_requests[admitted.message_id]
+        ctx.waiting_requests[admitted.message_id] = nil
+    end
     if ctx.upstream then
-        ctx.upstream:message_received(admitted.message_id, admitted.data or "")
+        if message_repo.is_form_answer(admitted) then
+            ctx.upstream:message_received(admitted.message_id, admitted.data or "")
+        else
+            answer_admission.publish_applied_inputs(ctx, { admitted })
+        end
     end
     return admitted, nil
 end
@@ -218,27 +253,33 @@ end
 
 -- Admits pending answers in acceptance order, up to and including
 -- `through_id` (every one, bounded, when it is nil or no longer pending).
--- Before each answer, the steering rows accepted before it are applied at
--- the current end of the history, so the prompt keeps them ahead of it.
--- Stops when the session starts finishing. The durable rows, not the
+-- opts.answers_only stops at the first message. Before each answer, the
+-- steering rows accepted before it are applied at the current end of the
+-- history, so the prompt keeps them ahead of it. Stops when the session starts finishing. The durable rows, not the
 -- wake-ups, decide what is admitted, so a missed wake-up is recovered by the
 -- next scan and a repeated one is a no-op. Nothing is published here (see
 -- publish_admitted). Returns the admitted rows and the first error; rows
 -- not admitted stay pending for the next scan.
-function answer_admission.admit_in_order(ctx: any, through_id)
+function answer_admission.admit_in_order(ctx: any, through_id, opts: any?)
     local admitted = {}
     for _ = 1, answer_admission.SCAN_LIMIT do
         if answer_admission.finishing(ctx) then break end
         local scan, scan_err = scan_inputs(ctx, nil)
         if not scan then return admitted, scan_err end
         local answer = scan.answer
-        if not answer then break end
+        if not answer or (opts and opts.answers_only and input_metadata.is_waiting(answer)) then break end
         local updates = steering_updates(scan, nil)
         if #updates > 0 then
             local _, apply_err = commit_pending_inputs(ctx, updates)
             if apply_err then return admitted, apply_err end
         end
-        local done, err = answer_admission.admit_one(ctx, answer.message_id)
+        local anchor_id = scan.anchor_id
+        if not anchor_id and input_metadata.is_waiting(answer) then
+            local anchor_err
+            anchor_id, anchor_err = ctx.reader:newest_non_input_id(nil)
+            if anchor_err then return admitted, anchor_err end
+        end
+        local done, err = answer_admission.admit_one(ctx, answer.message_id, anchor_id)
         if err then return admitted, err end
         -- Not pending any more: nothing else admits answers of this session,
         -- so stop rather than read the same row again.
@@ -278,7 +319,9 @@ end
 -- (the plugin does this after a Stop it had to enforce). The rows are read
 -- from storage, steering is applied through `writer` against the stored
 -- `interaction`, and `upstream` tells the clients each answer was received.
--- Returns the admitted rows and the first error, like admit_in_order.
+-- Stops at the first waiting message: it and what follows wait for the next
+-- session start, which starts a turn. Returns the admitted rows and the first
+-- error, like admit_in_order.
 function answer_admission.admit_stopped(session_id: string, writer: any, upstream: any, interaction: any)
     return answer_admission.admit_in_order({
         session_id = session_id,
@@ -290,7 +333,7 @@ function answer_admission.admit_stopped(session_id: string, writer: any, upstrea
             list_pending_answers = function(_, limit) return message_repo.list_pending_answers(session_id, limit) end,
             newest_non_input_id = function(_, excluded) return message_repo.newest_non_input_id(session_id, excluded) end,
         },
-    }, nil)
+    }, nil, { answers_only = true })
 end
 
 return answer_admission
