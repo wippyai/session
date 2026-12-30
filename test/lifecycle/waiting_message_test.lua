@@ -39,7 +39,8 @@ local function define_tests()
                 if selected.channel == events then
                     topic, payload = "exit", selected.value
                 else
-                    topic, payload = selected.value:topic(), selected.value:payload():data()
+                    local message: any = selected.value
+                    topic, payload = message:topic(), message:payload():data()
                 end
                 if topic ~= "exit" or payload.from == run.pid then
                     table.insert(run.log, { topic = topic, payload = payload })
@@ -152,7 +153,7 @@ local function define_tests()
             send("Question two.", "request-2")
             local receipt = accepted("request-2")
             test.eq(receipt.input.state, "pending")
-            test.is_nil(string.find(first.prompt, "Question two.", 1, true))
+            test.is_true(string.find(first.prompt, "Question two.", 1, true) == nil)
             release(first, "Answer one.")
             local second = model_call()
             in_order(second.prompt, { "Question one.", "Answer one.", "Question two." })

@@ -832,8 +832,7 @@ end
 --
 -- A form answer or message the session has not admitted yet is skipped:
 -- admission moves that row to the end of the history, so it cannot bound a
--- span. The window
--- grows only past such rows. The fourth value is that row's date, which the
+-- span. The window grows only past such rows. The fourth value is that row's date, which the
 -- prompt-cache idle time starts from.
 local function latest_message_id(ctx): (string?, boolean, boolean, any)
     if not ctx.reader or type(ctx.reader.messages) ~= "function" then return nil, false, false, nil end

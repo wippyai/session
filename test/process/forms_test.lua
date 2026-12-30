@@ -1763,7 +1763,8 @@ local function define_tests()
                 local bus: any = running_turn(ctx)
                 ctx.config.input_policy = { while_running = "block" }
                 type_during_turn(ctx, bus, "Sent before the form", "before")
-                local created_at = message_repo.list_pending_inputs(ctx.session_id)[1].date
+                local waiting: any = message_repo.list_pending_inputs(ctx.session_id)
+                local created_at = waiting[1].date
                 local boundary_id = ctx.writer:add_message(consts.MSG_TYPE.DEVELOPER, "form")
                 local form_date = message_repo.get(boundary_id).date
                 test.is_true(message_repo.has_user_input_after(ctx.session_id, "2000-01-01T00:00:00Z"))
