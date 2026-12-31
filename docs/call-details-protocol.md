@@ -701,7 +701,9 @@ the session during the thinking or the answer gets no chunk of that running
 text, because the beginning would be missing: it gets the next text live and
 the complete answer with `content`. One that leaves and comes back during a
 running text gets no more of it, and after thinking only the finish marker.
-A command from another connection does not move a turn's chunks. Send order
+A command from another connection does not move a turn's chunks, nor does a
+message that waits for the next turn: it gets the chunks of the turn it starts.
+A message that steers the turn moves them at the step that applies it. Send order
 is therefore not delivery order, and a client can receive a stream chunk
 before its `response_started`. Clients match both by `response_id` and must
 accept either order. The same holds for answer content chunks. A step without thinking evidence sends no markers.

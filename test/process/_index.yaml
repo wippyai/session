@@ -111,7 +111,10 @@ entries:
       type: test
       suite: session
     source: file://session_test.lua
+    modules: [hash]
     imports:
+      answer_admission: wippy.session.process:answer_admission
+      context_attachments: wippy.session:context_attachments
       wake: wippy.session.approval:wake
       consts: wippy.session:consts
       session: wippy.session.process:session
