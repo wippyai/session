@@ -389,7 +389,7 @@ local function direct(session_id: string, owner: string, fixture: any?, create: 
     local pid, err = process.with_context({}):with_actor(security.new_actor(owner, {})):with_scope(user_scope())
         :spawn_monitored(SESSION_WORKER, "app:processes", {
         session_id = session_id, user_id = owner, parent_pid = process.pid(), create = create == true,
-        conn_pid = process.pid(), user_metadata = fixture or {},
+        conn_pid = not (fixture and fixture.no_connection) and process.pid() or nil, user_metadata = fixture or {},
     })
     test.is_nil(err)
     handle.pid = track(pid)
@@ -1755,6 +1755,241 @@ local function define_attention_tests()
     end)
 end
 
+-------------------------------------------------------------------------------
+-- The live output of a real Session process, for the connections that show the
+-- session (a declared surface) and the one that sent the message.
+
+local function text(content: string): any return { type = "chunk", content = content } end
+local function thought(content: string): any return { type = "thinking", content = content, kind = "text" } end
+
+-- The live output `conn` got for `session_id` after index `since`, in order: the
+-- text of each chunk, thinking text in brackets and thinking markers by name.
+-- A probe through the connection's own mailbox comes back behind every event
+-- the Session sent before it.
+local function live_output(conn: any, session_id: string, since: number): string
+    local probe = uuid.v7()
+    assert(process.send(conn, "approval:probe", { probe = probe }))
+    local _, last = await(function(topic: any, data: any)
+        return topic == "approval:conn" and data.conn == conn and type(data.data) == "table" and data.data.probe == probe
+    end, "the probe of a connection", since)
+    local out = {}
+    for index = since + 1, last do
+        local data = log[index].data
+        local event = log[index].topic == "approval:conn" and data.conn == conn and data.data or nil
+        if type(event) == "table" and tostring(data.topic):find("^session:" .. session_id:gsub("%-", "%%-") .. ":message:") then
+            if event.type == "chunk" then out[#out + 1] = event.content
+            elseif event.type == "thinking" then
+                out[#out + 1] = event.state and "<" .. event.state .. ">" or "[" .. tostring(event.content) .. "]"
+            end
+        end
+    end
+    return table.concat(out, "|")
+end
+
+local function paused_stream(point: string, since: number): any
+    return await(function(topic: any, data: any)
+        return topic == "approval:stream_paused" and data.point == point
+    end, "the model paused at " .. point, since).pid
+end
+
+local function resume_stream(model_pid: any)
+    assert(process.send(model_pid, "approval:stream_resume", true))
+end
+
+-- Waits until the Session has sent `content` to `conn`: the model's pause is
+-- reported directly and can overtake the text before it.
+local function forwarded(conn: any, content: string, since: number)
+    await(function(topic: any, data: any)
+        return topic == "approval:conn" and data.conn == conn and type(data.data) == "table" and data.data.content == content
+    end, "the live text " .. content, since)
+end
+
+-- Declares or withdraws the surface of `conn` during a turn and waits until the
+-- Session process has it: its inbox answers the command that follows.
+local function change_surface(handle: any, enabled: boolean, conn: any)
+    handle:surface(enabled, conn)
+    await(reply_to(handle:command({ command = "context_transport_capabilities", capabilities_version = 1 })),
+        "the Session's answer behind the surface change")
+end
+
+local ANSWER = { stream = { text("One "), "middle", text("two "), text("three.") }, content = "One two three." }
+local THOUGHTFUL = { stream = { thought("First "), "thinking", thought("then."), text("One "), text("two.") },
+    content = "One two." }
+
+local function define_live_output_tests()
+    describe("Live output of a real Session process", function()
+        before_all(function() wait_for_boot.run() end)
+        after_each(function() cleanup() end)
+
+        it("reaches the sender and every connection that shows the session, in order and once", function()
+            local owner = new_user()
+            local session_id = new_session(owner, { THOUGHTFUL, { content = "Other." }, THOUGHTFUL })
+            local other_session = new_session(owner, {})
+            local plugin = start_plugin(owner, { thinking_live = true })
+            local sender, window, phone, elsewhere, stranger = new_connection(), new_connection(), new_connection(),
+                new_connection(), new_connection()
+            local handle = via_plugin(plugin, session_id, owner, sender)
+            handle:open()
+            handle:surface(true, window)
+            handle:surface(true, phone)
+            local other = via_plugin(plugin, other_session, owner, elsewhere)
+            other:open()
+            other:surface(true)
+            -- Another user's plugin takes the declaration but does not run the session.
+            local foreign_user = new_user()
+            local foreign = via_plugin(start_plugin(foreign_user), session_id, foreign_user, stranger)
+            foreign:surface(true)
+
+            local expected = "<started>|[First ]|[then.]|<finished>|One |two."
+            local since = mark()
+            handle:message("Which one?")
+            resume_stream(paused_stream("thinking", since))
+            turn_end(session_id, 1, since)
+            for name, conn in pairs({ sender = sender, window = window, phone = phone }) do
+                test.eq(live_output(conn, session_id, since), expected, name)
+            end
+            test.eq(live_output(elsewhere, session_id, since), "", "a window with another session")
+            test.eq(live_output(stranger, session_id, since), "", "another user")
+
+            -- The sender is a surface itself: one copy.
+            local ended = mark()
+            handle.conn = window
+            handle:message("And now?")
+            turn_end(session_id, 2, ended)
+            local again = mark()
+            handle:message("Once more?")
+            resume_stream(paused_stream("thinking", again))
+            turn_end(session_id, 3, again)
+            test.eq(live_output(window, session_id, again), expected, "a sender that shows the session")
+            test.eq(live_output(phone, session_id, again), expected, "the other window")
+        end)
+
+        it("goes on for the other connection when the sender's connection closes", function()
+            local owner = new_user()
+            local session_id = new_session(owner, { ANSWER })
+            local handle = via_plugin(start_plugin(owner), session_id, owner, new_connection())
+            local window = new_connection()
+            handle:open()
+            handle:surface(true)
+            handle:surface(true, window)
+            local since = mark()
+            handle:message("Which one?")
+            local model = paused_stream("middle", since)
+            process.terminate(handle.conn)
+            await(exit_of(handle.conn), "the sender's exit", since)
+            resume_stream(model)
+            turn_end(session_id, 1, since)
+            test.eq(live_output(window, session_id, since), "One |two |three.")
+        end)
+
+        it("gives a connection that joins during an answer the next answer, never a torn one", function()
+            local owner = new_user()
+            local session_id = new_session(owner, { ANSWER, ANSWER })
+            local handle = via_plugin(start_plugin(owner), session_id, owner, new_connection())
+            local late = new_connection()
+            handle:open()
+            local since = mark()
+            handle:message("Which one?")
+            local model = paused_stream("middle", since)
+            forwarded(handle.conn, "One ", since)
+            change_surface(handle, true, late)
+            resume_stream(model)
+            turn_end(session_id, 1, since)
+            test.eq(live_output(handle.conn, session_id, since), "One |two |three.")
+            test.eq(live_output(late, session_id, since), "")
+            test.eq(await(function(_: any, data: any)
+                return is_type(data, TYPES.CONTENT) and data.session_id == session_id
+            end, "the complete answer for every window", since).content, "One two three.")
+
+            local second = mark()
+            handle:message("And now?")
+            resume_stream(paused_stream("middle", second))
+            turn_end(session_id, 2, second)
+            test.eq(live_output(late, session_id, second), "One |two |three.")
+        end)
+
+        it("gives a connection that joins while the model thinks the whole answer", function()
+            local owner = new_user()
+            local session_id = new_session(owner, { THOUGHTFUL })
+            local handle = via_plugin(start_plugin(owner, { thinking_live = true }), session_id, owner, new_connection())
+            local late = new_connection()
+            handle:open()
+            local since = mark()
+            handle:message("Which one?")
+            local model = paused_stream("thinking", since)
+            forwarded(handle.conn, "First ", since)
+            change_surface(handle, true, late)
+            resume_stream(model)
+            turn_end(session_id, 1, since)
+            test.eq(live_output(late, session_id, since), "One |two.")
+        end)
+
+        it("ends for a connection that stops showing the session", function()
+            local owner = new_user()
+            local session_id = new_session(owner, { ANSWER })
+            local handle = via_plugin(start_plugin(owner), session_id, owner, new_connection())
+            local window = new_connection()
+            handle:open()
+            handle:surface(true, window)
+            local since = mark()
+            handle:message("Which one?")
+            local model = paused_stream("middle", since)
+            forwarded(window, "One ", since)
+            change_surface(handle, false, window)
+            resume_stream(model)
+            turn_end(session_id, 1, since)
+            test.eq(live_output(window, session_id, since), "One ")
+            test.eq(live_output(handle.conn, session_id, since), "One |two |three.")
+        end)
+
+        it("closes the thinking of a connection that comes back during it, and streams its answer", function()
+            local owner = new_user()
+            local session_id = new_session(owner, { { content = "One.", stream = { thought("First "), "left",
+                thought("then "), "back", thought("last."), text("One.") } } })
+            local handle = via_plugin(start_plugin(owner, { thinking_live = true }), session_id, owner, new_connection())
+            local window = new_connection()
+            handle:open()
+            handle:surface(true, window)
+            local since = mark()
+            handle:message("Which one?")
+            local model = paused_stream("left", since)
+            forwarded(window, "First ", since)
+            change_surface(handle, false, window)
+            resume_stream(model)
+            paused_stream("back", since)
+            forwarded(handle.conn, "then ", since)
+            change_surface(handle, true, window)
+            resume_stream(model)
+            turn_end(session_id, 1, since)
+            test.eq(live_output(window, session_id, since), "<started>|[First ]|<finished>|One.")
+        end)
+
+        it("streams a turn without a sender only when a connection shows the session", function()
+            local owner = new_user()
+            local session_id = new_session(owner, { { content = "Unseen." }, ANSWER })
+            local handle = direct(session_id, owner, { no_connection = true })
+            local function streams(number: number, since: number): boolean
+                return await(function(topic: any, data: any)
+                    return topic == "approval:provider_streams" and data.call_number == number
+                end, "the request of model call " .. tostring(number), since).streams
+            end
+            local since = mark()
+            handle:message("Nobody watches.")
+            test.is_false(streams(1, since))
+            turn_end(session_id, 1, since)
+            local window = new_connection()
+            handle:send(consts.TOPICS.APPROVAL_SURFACES, { session_id = session_id, live = 1, revision = 1,
+                connections = { [window] = true } })
+            local watched = mark()
+            handle:message("Somebody watches.")
+            resume_stream(paused_stream("middle", watched))
+            test.is_true(streams(2, watched))
+            turn_end(session_id, 2, watched)
+            test.eq(live_output(window, session_id, watched), "One |two |three.")
+        end)
+    end)
+end
+
 local function define_injection_tests()
     describe("Tool approval failure injection in a real Session process", function()
         before_all(function() wait_for_boot.run() end)
@@ -1775,6 +2010,7 @@ return {
     wait = test.run_cases(define_wait_tests),
     recovery = test.run_cases(define_recovery_tests),
     surfaces = test.run_cases(define_surface_tests),
+    live_output = test.run_cases(define_live_output_tests),
     injection = test.run_cases(define_injection_tests),
     attention = test.run_cases(define_attention_tests),
 }

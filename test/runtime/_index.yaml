@@ -771,6 +771,7 @@ entries:
       approval_recovery: wippy.session.approval:recovery
       details_policy: wippy.session.details:policy
       attention_availability: wippy.session.process:attention_availability
+      consts: wippy.session:consts
       session_repo: wippy.session.persist:session_repo
 
   - name: approval_plugin_worker
@@ -811,6 +812,28 @@ entries:
       timeout: 240s
     source: file://approval_runtime_test.lua
     method: recovery
+    modules: [security, store, uuid, time, json, sql, hash, funcs]
+    imports:
+      test: wippy.test:test
+      consts: wippy.session:consts
+      session_repo: wippy.session.persist:session_repo
+      context_repo: wippy.session.persist:context_repo
+      message_repo: wippy.session.persist:message_repo
+      approval_repo: wippy.session.persist:approval_repo
+      session_service: wippy.session:service
+      wait_for_boot: app:wait_for_boot
+      details_policy: wippy.session.details:policy
+      session_messages: wippy.session.api:session_messages
+      availability_test: app.attention:availability_test
+
+  - name: approval_runtime_live_output
+    kind: function.lua
+    meta:
+      type: test
+      suite: session-approval-runtime
+      timeout: 180s
+    source: file://approval_runtime_test.lua
+    method: live_output
     modules: [security, store, uuid, time, json, sql, hash, funcs]
     imports:
       test: wippy.test:test
