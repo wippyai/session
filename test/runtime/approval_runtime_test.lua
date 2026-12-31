@@ -2037,7 +2037,7 @@ local function define_live_output_tests()
             test.eq(live_output(other, session_id, since), "")
         end)
 
-        it("moves to the connection whose message is accepted during the turn", function()
+        it("moves to the connection whose message steers the turn", function()
             local owner = new_user()
             local session_id = new_session(owner, { DEFAULT_SCRIPT[1],
                 { stream = { text("Kept "), text("it.") }, content = "Kept it." } })
@@ -2054,6 +2054,33 @@ local function define_live_output_tests()
             turn_end(session_id, 2, since)
             test.eq(live_output(handle.conn, session_id, since), "Kept |it.")
             test.eq(live_output(sender, session_id, since), "")
+        end)
+
+        it("stays with the sender of the turn while the message of another connection waits for the next one", function()
+            local owner = new_user()
+            local session_id = new_session(owner, { DEFAULT_SCRIPT[1],
+                { stream = { text("Deleted "), text("it.") }, content = "Deleted it." },
+                { stream = { text("Kept "), text("the rest.") }, content = "Kept the rest." } })
+            assert(session_repo.update_session_meta(session_id, { config = { agent_id = AGENT,
+                input_policy = { while_running = "block" } } }))
+            local handle = via_plugin(start_plugin(owner), session_id, owner, new_connection())
+            local window, sender, other = new_connection(), handle.conn, new_connection()
+            handle:open()
+            handle:surface(true, window)
+            local since = mark()
+            handle:message("Delete record 1.")
+            local record = pending(session_id, "call-a", since)
+            parked(session_id, since)
+            handle.conn = other
+            local request_id = handle:message("Keep the rest.")
+            local receipt = await(function(_: any, data: any)
+                return is_type(data, TYPES.RECEIVED) and data.request_id == request_id
+            end, "the receipt of the waiting message", since)
+            test.is_true(receipt.input.next_turn)
+            test.is_true(decide(handle, record, "approve").success)
+            turn_end(session_id, 3, since)
+            test.eq(live_output(sender, session_id, since), "Deleted |it.")
+            test.eq(live_output(other, session_id, since), "Kept |the rest.")
         end)
 
         it("streams a turn without a sender only when a connection shows the session", function()

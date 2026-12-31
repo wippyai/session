@@ -5,6 +5,9 @@ local wake = require("wake")
 local command_bus = require("command_bus")
 local message_handlers = require("message_handlers")
 local control_handlers = require("control_handlers")
+local answer_admission = require("answer_admission")
+local context_attachments = require("context_attachments")
+local hash = require("hash")
 
 local function fixture(): (any, any, {any}, {any}, {any}, {any})
     local saved = {} :: {any}
@@ -118,6 +121,86 @@ local function define_tests()
             test.eq(#received, 1)
             test.is_true(received[1].stored)
             test.eq(#bus.ops, 0, "the running turn goes on")
+        end)
+
+        describe("the connection that gets the live output", function()
+            local function running(while_running: string): (any, any, {any})
+                local ctx, bus, saved = fixture()
+                ctx.config.input_policy.while_running = while_running
+                session.route_input(ctx, bus, consts.TOPICS.MESSAGE,
+                    { data = { text = "first" }, request_id = "first", conn_pid = "conn-a" }, {})
+                bus.state = "running"
+                return ctx, bus, saved
+            end
+            local function send(ctx: any, bus: any, id: string, conn_pid: string)
+                session.route_input(ctx, bus, consts.TOPICS.MESSAGE,
+                    { data = { text = id }, request_id = id, conn_pid = conn_pid }, {})
+            end
+            -- The update a step applies for a stored steering message.
+            local function applied(row: any, anchor: string): any
+                return { message_id = row.message_id,
+                    metadata = { input = { state = "applied", after_message_id = anchor } } }
+            end
+
+            it("sent the message that starts the turn", function()
+                local ctx = running("steer")
+                test.eq(ctx.upstream.conn_pid, "conn-a")
+            end)
+
+            it("changes when a step applies the steering message, not when the message is stored", function()
+                local ctx, bus, saved = running("steer")
+                send(ctx, bus, "second", "conn-b")
+                test.eq(ctx.upstream.conn_pid, "conn-a")
+                answer_admission.enter_turn(ctx, { applied(saved[2], saved[1].message_id) }, nil)
+                test.eq(ctx.upstream.conn_pid, "conn-b")
+            end)
+
+            it("changes when a step applies the steering message before its sender has the receipt", function()
+                local ctx, bus, saved = running("steer")
+                local add_message = ctx.writer.add_message
+                ctx.writer.add_message = function(self, ...)
+                    local id = add_message(self, ...)
+                    answer_admission.enter_turn(ctx, { applied(saved[2], saved[1].message_id) }, nil)
+                    test.eq(ctx.upstream.conn_pid, "conn-b")
+                    return id
+                end
+                send(ctx, bus, "second", "conn-b")
+                test.eq(ctx.upstream.conn_pid, "conn-b")
+            end)
+
+            it("stays with the message that starts a turn when steering left from an earlier turn goes ahead of it", function()
+                local ctx, bus, saved = running("steer")
+                send(ctx, bus, "left", "conn-b")
+                ctx.turn_state = { active = false }
+                bus.state = "idle"
+                send(ctx, bus, "next", "conn-c")
+                answer_admission.enter_turn(ctx, { applied(saved[2], saved[1].message_id) }, saved[3].message_id)
+                test.eq(ctx.upstream.conn_pid, "conn-c")
+            end)
+
+            it("follows the retry of a message only for the turn that message is in", function()
+                local ctx, bus, saved = running("block")
+                send(ctx, bus, "waiting", "conn-b")
+                local stored = {}
+                for index, id in ipairs({ "first", "waiting" }) do
+                    stored[id] = { message_id = saved[index].message_id, metadata = saved[index].metadata }
+                end
+                ctx.writer.get_message_by_request_id = function(_self, id)
+                    local row = stored[id]
+                    if row then
+                        local canonical = assert(context_attachments.canonical_json({
+                            text = id, file_uuids = {}, context_attachments = {} }))
+                        row.request_hash = "sha256:" .. assert(hash.sha256(canonical))
+                    end
+                    return row
+                end
+                send(ctx, bus, "waiting", "conn-b2")
+                test.eq(ctx.upstream.conn_pid, "conn-a", "a waiting message has no part in the turn")
+                send(ctx, bus, "first", "conn-a2")
+                test.eq(ctx.upstream.conn_pid, "conn-a2")
+                answer_admission.enter_turn(ctx, { applied(saved[2], saved[1].message_id) }, nil)
+                test.eq(ctx.upstream.conn_pid, "conn-b2")
+            end)
         end)
 
         for _, state in ipairs({ "closed", "draining_finish" }) do
