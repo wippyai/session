@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.9.20](https://github.com/wippyai/session/compare/v0.9.19...v0.9.20) (2026-12-31)
+
+
+### Bug Fixes
+
+* stream thinking and answers to every connection that shows the session ([#197](https://github.com/wippyai/session/issues/197)) ([4ca00a7](https://github.com/wippyai/session/commit/4ca00a7d8a389244d000ab43010fd124d68f2bb8))
+
 ## [0.9.19](https://github.com/wippyai/session/compare/v0.9.18...v0.9.19) (2026-12-30)
 
 
