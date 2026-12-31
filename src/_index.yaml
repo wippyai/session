@@ -4,6 +4,7 @@ namespace: wippy.session
 entries:
   - name: definition
     kind: ns.definition
+    readme: file://README.md
     meta:
       title: Session
       description: User sessions and conversation management
