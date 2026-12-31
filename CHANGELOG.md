@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.9.24](https://github.com/wippyai/session/compare/v0.9.23...v0.9.24) (2026-12-31)
+
+
+### Bug Fixes
+
+* **session:** show the readme on the registry page ([#207](https://github.com/wippyai/session/issues/207)) ([ff0f1cc](https://github.com/wippyai/session/commit/ff0f1cc896405e77ace69908d29ba38e7ae5a85c))
+
 ## [0.9.23](https://github.com/wippyai/session/compare/v0.9.22...v0.9.23) (2026-12-31)
 
 
