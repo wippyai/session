@@ -43,7 +43,14 @@ local function scenario(reason: string, reconnect: boolean?, cancels_in_flight: 
     assert(pid, tostring(spawn_err))
     local exit: any = nil
     local terminal = {} :: {any}
-    local function receive_until(predicate: any): any
+    -- Every message received so far: { topic, data, at }.
+    local seen = {} :: {any}
+    -- Waits for a message that matches: the first one after index `since`, or
+    -- without it the next one to arrive. Returns its data and index.
+    local function receive_until(predicate: any, since: number?): (any, number)
+        for index = (since or #seen) + 1, #seen do
+            if predicate(seen[index].topic, seen[index].data) then return seen[index].data, index end
+        end
         local inbox, events, deadline = process.inbox(), process.events(), time.timer(EVENT_DEADLINE)
         local ok, value = pcall(function()
             while true do
@@ -59,6 +66,7 @@ local function scenario(reason: string, reconnect: boolean?, cancels_in_flight: 
                     local message: any = assert(selected.value)
                     local topic = message:topic()
                     local payload = message:payload():data()
+                    seen[#seen + 1] = { topic = topic, data = payload, at = time.now() }
                     if payload.type == consts.UPSTREAM_TYPES.FUNCTION_ERROR then terminal[#terminal + 1] = payload end
                     if predicate(topic, payload) then return payload end
                     if payload.type == consts.UPSTREAM_TYPES.ERROR then
@@ -69,7 +77,7 @@ local function scenario(reason: string, reconnect: boolean?, cancels_in_flight: 
         end)
         deadline:stop()
         if not ok then error(value) end
-        return value
+        return value, #seen
     end
     local ok, failure = pcall(function()
         receive_until(function(_, data) return data.status == "idle" end)
@@ -77,6 +85,7 @@ local function scenario(reason: string, reconnect: boolean?, cancels_in_flight: 
             request_id = "native-user", data = { text = "Edit the document." },
         }))
         local generating = receive_until(function(topic) return topic == "lifecycle:model_ready" end)
+        local before_stop = #seen
         if explicit_stop then
             assert(process.send(pid, consts.TOPICS.STOP, { request_id = "native-stop" }))
         else
@@ -101,13 +110,18 @@ local function scenario(reason: string, reconnect: boolean?, cancels_in_flight: 
             command = "context_transport_capabilities", capabilities_version = 1,
             request_id = "native-barrier",
         }))
-        receive_until(function(_, data) return data.request_id == "native-barrier" end)
+        local _, barrier_at = receive_until(function(_, data) return data.request_id == "native-barrier" end)
         if not cancelled then assert(process.send(generating.pid, "lifecycle:release", {})) end
         if explicit_stop or finish_after_turn then
-            local started = time.now()
-            receive_until(function(_, data) return data.status == "idle" end)
+            -- A cancelled turn can end before the barrier is answered, at any time
+            -- after the Stop is confirmed; any other turn ends after its release.
+            local since = barrier_at
             if cancelled then
-                test.is_true(time.now():sub(started):seconds() < STOP_LATENCY_SECONDS, "Stop must cancel the provider call promptly")
+                _, since = receive_until(function(_, data) return data.request_id == "native-stop" end, before_stop)
+            end
+            local _, idle_at = receive_until(function(_, data) return data.status == "idle" end, since)
+            if cancelled then
+                test.is_true(seen[idle_at].at:sub(seen[since].at):seconds() < STOP_LATENCY_SECONDS, "Stop must cancel the provider call promptly")
             end
             assert(process.send(pid, consts.TOPICS.FINISH_AND_EXIT, {}))
         end
