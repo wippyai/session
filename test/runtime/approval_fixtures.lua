@@ -7,7 +7,7 @@ local time = require("time")
 -- connection process. State is kept per session in the
 -- app.runtime:approval_state store:
 --   reply:<session_id>         the test process, which gets every report
---   script:<session_id>        { [model call number] = { content, calls } }
+--   script:<session_id>        { [model call number] = { content, calls, stream } }
 --   calls:<session_id>         model calls so far
 --   launch:<session_id>:<id>   true once the tool call `id` started
 
@@ -17,6 +17,26 @@ local function state()
     local storage, err = store.get(STATE)
     if err then error(tostring(err)) end
     return storage
+end
+
+-- Sends the scripted chunks to the Session process. A string in the list is a
+-- point where the model waits: it reports `approval:stream_paused` { point,
+-- pid } and goes on when the test sends `approval:stream_resume` to that pid.
+local function stream_script(request, reply, chunks)
+    local target = assert(request.stream, "the Session step has a stream target")
+    local resume = process.listen("approval:stream_resume")
+    for _, chunk in ipairs(chunks) do
+        if type(chunk) == "string" then
+            process.send(reply, "approval:stream_paused", { point = chunk, pid = process.pid() })
+            local timer = time.timer("30s")
+            local selected = channel.select({ resume:case_receive(), timer:channel():case_receive() })
+            timer:stop()
+            assert(selected.channel == resume, "the paused stream was not resumed")
+        else
+            process.send(target.reply_to, target.topic, chunk)
+        end
+    end
+    process.unlisten(resume)
 end
 
 -- The model. The worker puts { session_id } in the provider context. Each
@@ -36,6 +56,11 @@ local function generate(request)
     end
     local script = storage:get("script:" .. session_id) or {}
     local step = script[number] or {}
+    if step.stream then stream_script(request, reply, step.stream) end
+    if reply then
+        process.send(reply, "approval:provider_streams", { session_id = session_id, call_number = number,
+            streams = request.stream ~= nil })
+    end
     local calls = {}
     for _, call in ipairs(step.calls or {}) do
         calls[#calls + 1] = { id = call.id, name = call.tool, registry_id = call.registry_id or "app.runtime:" .. call.tool,

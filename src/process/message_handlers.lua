@@ -2066,16 +2066,21 @@ function message_handlers.agent_step(ctx, op)
         runtime_options.route = state.route
     end
 
-    -- Stream chunks go straight to the client connection; the invalidation
+    -- Stream chunks go straight to the client connections: the one that sent the
+    -- input and those that show the session, its approval surfaces. The invalidation
     -- and the turn's end go through the session relay. The thinking marker
     -- that closes the step takes the relay too, so it arrives first.
     local relay_final = nil
+    local function showing(): {[string]: number}
+        return ctx.approval_surfaces and ctx.approval_surfaces.declared or {}
+    end
     if ctx.stream_target then
         runtime_options.stream_target = ctx.stream_target
-    elseif ctx.upstream.conn_pid then
+    elseif ctx.upstream.conn_pid or next(showing()) then
         runtime_options.stream_target = {
             reply_to = ctx.upstream.conn_pid,
-            topic = ctx.upstream:get_message_topic(response_id)
+            topic = ctx.upstream:get_message_topic(response_id),
+            showing = showing,
         }
         relay_final = function(fields)
             return ctx.upstream:send_message_update(response_id, "thinking", fields)

@@ -690,7 +690,18 @@ thinking before the finish. Multiple provider blocks belong to
 the same step and never add marker pairs. Flush the held `response_started`
 before the start marker. The two messages use different routes:
 `response_started` goes through the session host and user hub to every
-connection, and stream chunks go straight to the stream target. Send order
+connection, and stream chunks go straight to the connection that sent the
+input and to every other connection that shows the session, which are its
+approval surfaces. Each gets an event once. The second part holds for a
+session that the owner's session plugin runs: a session that a channel or
+automation bridge runs receives no surface declarations, so a window that
+follows it gets the stored updates and the complete answer, but no stream
+chunks. A connection that starts to show
+the session during the thinking or the answer gets no chunk of that running
+text, because the beginning would be missing: it gets the next text live and
+the complete answer with `content`. One that leaves and comes back during a
+running text gets no more of it, and after thinking only the finish marker.
+A command from another connection does not move a turn's chunks. Send order
 is therefore not delivery order, and a client can receive a stream chunk
 before its `response_started`. Clients match both by `response_id` and must
 accept either order. The same holds for answer content chunks. A step without thinking evidence sends no markers.
@@ -729,7 +740,7 @@ marker.
 
 On Stop while thinking, close the pair with `outcome: stopped` before the
 existing turn termination or invalidation. Stream chunks go straight to the
-client connection, and the invalidation goes through the session relay; a
+client connections, and the invalidation goes through the session relay; a
 send on one path can overtake a send on the other. So a finish marker that
 closes the step at its end is sent through the relay, the same path as the
 invalidation and the turn end that follow it. On provider failure or a caught
