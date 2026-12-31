@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.9.22](https://github.com/wippyai/session/compare/v0.9.21...v0.9.22) (2026-12-31)
+
+
+### Bug Fixes
+
+* keep the live output with the sender of a waiting message ([#204](https://github.com/wippyai/session/issues/204)) ([22a3f7f](https://github.com/wippyai/session/commit/22a3f7f437cc65ab31fb2010ba1172ce63e9234f))
+* **session:** move the live output with the message that enters the turn ([#202](https://github.com/wippyai/session/issues/202)) ([c03e5b1](https://github.com/wippyai/session/commit/c03e5b1a2d0979078cf1adfee6ea12363b00f7f8))
+
 ## [0.9.21](https://github.com/wippyai/session/compare/v0.9.20...v0.9.21) (2026-12-31)
 
 
