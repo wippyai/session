@@ -2071,8 +2071,8 @@ function message_handlers.agent_step(ctx, op)
     -- and the turn's end go through the session relay. The thinking marker
     -- that closes the step takes the relay too, so it arrives first.
     local relay_final = nil
-    local function showing(): {[string]: boolean}
-        return ctx.approval_surfaces and ctx.approval_surfaces.connections or {}
+    local function showing(): {[string]: number}
+        return ctx.approval_surfaces and ctx.approval_surfaces.declared or {}
     end
     if ctx.stream_target then
         runtime_options.stream_target = ctx.stream_target

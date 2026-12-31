@@ -692,11 +692,16 @@ before the start marker. The two messages use different routes:
 `response_started` goes through the session host and user hub to every
 connection, and stream chunks go straight to the connection that sent the
 input and to every other connection that shows the session, which are its
-approval surfaces. Each gets an event once. A connection that starts to show
+approval surfaces. Each gets an event once. The second part holds for a
+session that the owner's session plugin runs: a session that a channel or
+automation bridge runs receives no surface declarations, so a window that
+follows it gets the stored updates and the complete answer, but no stream
+chunks. A connection that starts to show
 the session during the thinking or the answer gets no chunk of that running
 text, because the beginning would be missing: it gets the next text live and
-the complete answer with `content`. One that leaves and comes back during the
-thinking gets the finish marker, but no more of its text. Send order
+the complete answer with `content`. One that leaves and comes back during a
+running text gets no more of it, and after thinking only the finish marker.
+A command from another connection does not move a turn's chunks. Send order
 is therefore not delivery order, and a client can receive a stream chunk
 before its `response_started`. Clients match both by `response_id` and must
 accept either order. The same holds for answer content chunks. A step without thinking evidence sends no markers.
