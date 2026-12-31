@@ -26,8 +26,8 @@ entries:
 ## How it works
 
 - **Session process**: one process per open session runs its turns.
-- **Live output**: the answer is streamed to one connection, the one that sent the latest message. The complete answer is stored in the history. Thinking is hidden unless `session_show_thinking` allows it.
-- **Messages during a turn**: a message sent while the agent answers is accepted. By default it is answered next; with `while_running: steer` it joins the running turn.
+- **Live output**: each step of an answer is streamed to the session's current connection only. The complete answer is stored in the history. Thinking is hidden unless `session_show_thinking` allows it.
+- **Messages during a turn**: a message sent while the agent answers is accepted. By default it is answered next. With `while_running: steer` it joins the running turn if that turn can still take it.
 - **Stop**: ends the running turn. Closing the chat does not; the accepted turn finishes first.
 - **Checkpoints**: long conversations are summarized once they pass a token threshold.
 
@@ -41,8 +41,8 @@ entries:
 | `checkpoint_function_id` | `wippy.session.funcs:checkpoint` | Function that writes checkpoint summaries |
 | `title_function_id` | `wippy.session.funcs:title` | Function that writes session titles |
 | `max_turn_iterations` | `1000` | Agent steps one message may trigger; `0` disables the limit |
-| `max_repeated_tool_calls` | `50` | Identical tool rounds in a row before the turn stops |
-| `max_repeated_failed_tool_calls` | `5` | Rounds in which the same tool call may fail before the turn stops; a success of that call resets the count |
+| `max_repeated_tool_calls` | `50` | Limit for repeating an identical tool round |
+| `max_repeated_failed_tool_calls` | `5` | Limit for repeating the same failed tool call |
 | `session_show_tool_details` | `none` | Tool details in the chat: `none`, `summary` or `full` |
 | `session_show_thinking` | `none` | Thinking in the chat: `none`, `summary` or `full` |
 | `session_thinking_stream` | `live` | Thinking delivery: `live` or `after_step` |
@@ -85,7 +85,7 @@ traits:
       timeout_seconds: 900
 ```
 
-With `require: marked`, a tool asks when its registry meta sets `approval: required` or `approval: { required: true }`. The second form can limit approval to certain actions of the tool. `require: all` asks for every public tool call.
+With `require: marked`, a tool asks when its registry meta sets `approval: required` or `approval: { required: true }`. The second form can limit approval to certain actions of the tool. With `require: all`, every public tool call needs approval.
 
 ### Forms
 
