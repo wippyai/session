@@ -2009,6 +2009,53 @@ local function define_live_output_tests()
             test.eq(live_output(window, session_id, since), "Deleted |it.")
         end)
 
+        it("stays with the sender of the turn when messages of another connection are refused during it", function()
+            local owner = new_user()
+            local session_id = new_session(owner, { DEFAULT_SCRIPT[1],
+                { stream = { text("Deleted "), text("it.") }, content = "Deleted it." } })
+            -- Neither the sender nor the other connection declares a surface.
+            local handle = via_plugin(start_plugin(owner), session_id, owner, new_connection())
+            local window, other = new_connection(), new_connection()
+            handle:open()
+            handle:surface(true, window)
+            local since = mark()
+            handle:message("Delete record 1.")
+            local record = pending(session_id, "call-a", since)
+            parked(session_id, since)
+            for code, data in pairs({
+                [consts.ERROR_CODES.EMPTY_MESSAGE] = { text = "" },
+                [consts.ERROR_CODES.INVALID_FILE_REFERENCES] = { text = "Read this.", file_uuids = { "" } },
+            }) do
+                local request_id = "msg-" .. uuid.v7()
+                assert(process.send(handle.plugin, consts.PLUGIN_TOPICS.MESSAGE, { session_id = session_id,
+                    conn_pid = other, request_id = request_id, data = data }))
+                test.eq(await(reply_to(request_id), "the refusal " .. code, since).code, code)
+            end
+            test.is_true(decide(handle, record, "approve").success)
+            turn_end(session_id, 2, since)
+            test.eq(live_output(handle.conn, session_id, since), "Deleted |it.")
+            test.eq(live_output(other, session_id, since), "")
+        end)
+
+        it("moves to the connection whose message is accepted during the turn", function()
+            local owner = new_user()
+            local session_id = new_session(owner, { DEFAULT_SCRIPT[1],
+                { stream = { text("Kept "), text("it.") }, content = "Kept it." } })
+            local handle = via_plugin(start_plugin(owner), session_id, owner, new_connection())
+            local window, sender = new_connection(), handle.conn
+            handle:open()
+            handle:surface(true, window)
+            local since = mark()
+            handle:message("Delete record 1.")
+            pending(session_id, "call-a", since)
+            parked(session_id, since)
+            handle.conn = new_connection()
+            handle:message("Keep it.")
+            turn_end(session_id, 2, since)
+            test.eq(live_output(handle.conn, session_id, since), "Kept |it.")
+            test.eq(live_output(sender, session_id, since), "")
+        end)
+
         it("streams a turn without a sender only when a connection shows the session", function()
             local owner = new_user()
             local session_id = new_session(owner, { { content = "Unseen." }, ANSWER })

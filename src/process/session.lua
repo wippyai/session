@@ -485,7 +485,8 @@ local function turn_running(ctx: any, bus: any): boolean
 end
 
 -- The connection the live output goes to: the one that sent the turn's input.
--- A command that arrives during a turn leaves it there.
+-- A message sets it once it is accepted; a command that arrives during a turn
+-- leaves it there.
 local function note_sender(ctx: any, bus: any, topic: string, conn_pid: any)
     if conn_pid and (topic == consts.TOPICS.MESSAGE or not turn_running(ctx, bus)) then
         ctx.upstream.conn_pid = conn_pid
@@ -495,7 +496,7 @@ end
 -- `sender` is the process the inbox message came from.
 local function route_input(ctx: any, bus: any, topic: string, payload_data: any, session_state: any, sender: any?)
     payload_data = payload_data or {}
-    note_sender(ctx, bus, topic, payload_data.conn_pid)
+    if topic ~= consts.TOPICS.MESSAGE then note_sender(ctx, bus, topic, payload_data.conn_pid) end
     if topic == consts.TOPICS.STOP or
         (topic == consts.TOPICS.COMMAND and payload_data.command == consts.COMMANDS.STOP) then
         local stop_request_id = bus.turn_state.stop_request_id or payload_data.stop_request_id
@@ -548,6 +549,8 @@ local function route_input(ctx: any, bus: any, topic: string, payload_data: any,
                     or consts.ERROR_CODES.STORAGE_ERROR
                 ctx.upstream:command_error(payload_data.request_id, code, admit_err or "Failed to accept input")
             else
+                -- An accepted message, or the retry of one, has an id.
+                if admitted.message_id then note_sender(ctx, bus, topic, payload_data.conn_pid) end
                 -- Committed steering: a new pending input is stored. Wakes a
                 -- waiting approval gate. The pending input itself is the
                 -- durable closure: the gate's release transaction refuses a
@@ -576,8 +579,10 @@ local function route_input(ctx: any, bus: any, topic: string, payload_data: any,
                 local queued, queue_err = bus:queue_op(item)
                 if not queued then
                     ctx.upstream:command_error(payload_data.request_id, queue_error_code(bus), queue_err)
+                    return true
                 end
             end
+            note_sender(ctx, bus, topic, payload_data.conn_pid)
         end
         return true
     end
@@ -1287,7 +1292,7 @@ local function run(args: SessionArgs)
                 end
                 if not attention_handled and type(payload_data) == 'table'
                     and (topic == consts.TOPICS.MESSAGE or topic == consts.TOPICS.COMMAND) then
-                    note_sender(context, bus, topic, payload_data.conn_pid)
+                    if topic == consts.TOPICS.COMMAND then note_sender(context, bus, topic, payload_data.conn_pid) end
                     -- Tool approval decisions and revocations are answered
                     -- here too, never through the command bus, where the
                     -- approval gate waits.
