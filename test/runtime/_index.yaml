@@ -829,7 +829,7 @@ entries:
   - name: approval_stress
     kind: function.lua
     meta:
-      type: test
+      type: stress
       suite: session-approval-stress
       timeout: 3000s
     source: file://approval_runtime_test.lua
