@@ -826,6 +826,28 @@ entries:
       session_messages: wippy.session.api:session_messages
       availability_test: app.attention:availability_test
 
+  - name: approval_stress
+    kind: function.lua
+    meta:
+      type: test
+      suite: session-approval-stress
+      timeout: 3000s
+    source: file://approval_runtime_test.lua
+    method: stress
+    modules: [security, store, uuid, time, json, sql, hash, funcs]
+    imports:
+      test: wippy.test:test
+      consts: wippy.session:consts
+      session_repo: wippy.session.persist:session_repo
+      context_repo: wippy.session.persist:context_repo
+      message_repo: wippy.session.persist:message_repo
+      approval_repo: wippy.session.persist:approval_repo
+      session_service: wippy.session:service
+      wait_for_boot: app:wait_for_boot
+      details_policy: wippy.session.details:policy
+      session_messages: wippy.session.api:session_messages
+      availability_test: app.attention:availability_test
+
   - name: approval_runtime_live_output
     kind: function.lua
     meta:

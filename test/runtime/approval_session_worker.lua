@@ -232,6 +232,17 @@ local function run(args: any)
         return live
     end
 
+    for _, name in ipairs({ "transact", "lock_session", "suspend_grants", "get_batch", "create_request",
+        "write_activity" }) do
+        local original = approval_repo[name]
+        approval_repo[name] = function(...)
+            process.send(reply, "trace", { kind = name, call_id = "in" })
+            local result = pack(original(...))
+            process.send(reply, "trace", { kind = name, call_id = "out" })
+            return table.unpack(result, 1, result.n)
+        end
+    end
+
     local point = fixture.inject
     -- The pause points fire only once the test set armed:<session_id>, so
     -- a setup decision before it passes untouched.

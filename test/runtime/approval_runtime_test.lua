@@ -35,6 +35,8 @@ local TEARDOWN_SECONDS = 10
 local STATUS = consts.STATUS
 local TYPES = consts.UPSTREAM_TYPES
 
+local STRESS_FAST = false
+
 local function storage(): any
     return assert(store.get(STATE))
 end
@@ -48,7 +50,7 @@ local contexts: {[string]: string} = {}
 
 local function recent(): string
     local out = {}
-    for index = math.max(1, #log - 12), #log do
+    for index = math.max(1, #log - 40), #log do
         local entry = log[index]
         local data = type(entry.data) == "table" and entry.data or {}
         local result = type(data.result) == "table" and data.result or {}
@@ -68,6 +70,10 @@ local function receive_one(timer: any): any
         entry = { topic = "exit", data = selected.value }
     else
         entry = { topic = selected.value:topic(), data = selected.value:payload():data() }
+        if STRESS_FAST and entry.topic == "session_attention_activate" then
+            process.send(selected.value:from(), "session_attention_activated",
+                { nonce = entry.data.nonce, request_id = entry.data.request_id })
+        end
     end
     log[#log + 1] = entry
     return entry
@@ -2125,7 +2131,28 @@ local function define_injection_tests()
     end)
 end
 
+local function define_stress_tests()
+    describe("stress", function()
+        before_all(function() wait_for_boot.run() end)
+        after_each(function() cleanup() end)
+        for index = 1, 900 do
+            it("round " .. index, function()
+                STRESS_FAST = index % 6 ~= 0
+                local owner = new_user()
+                local session_id = new_session(owner, CRASH_SCRIPT)
+                local handle = direct(session_id, owner, nil, true)
+                handle:surfaces(1, 1)
+                local since = mark()
+                crash_ready(handle, session_id, since)
+                process.cancel(handle.pid)
+                await(exit_of(handle.pid), "cancelled session", since)
+            end)
+        end
+    end)
+end
+
 return {
+    stress = test.run_cases(define_stress_tests),
     wait = test.run_cases(define_wait_tests),
     recovery = test.run_cases(define_recovery_tests),
     surfaces = test.run_cases(define_surface_tests),
