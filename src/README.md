@@ -85,7 +85,7 @@ traits:
       timeout_seconds: 900
 ```
 
-With `require: marked`, a tool asks when its registry meta sets `approval: required` or `approval: { required: true }`. The second form can limit approval to certain actions of the tool. With `require: all`, every public tool call needs approval.
+With `require: marked`, a public tool asks when its registry meta sets `approval: required` or `approval: { required: true }`. The second form can limit approval to certain actions of the tool. With `require: all`, every public tool call and every delegation asks. A tool marked `approval: tool_asks_user` runs in every mode, because its own interface asks the user.
 
 ### Forms
 
