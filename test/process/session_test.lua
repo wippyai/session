@@ -225,6 +225,19 @@ local function define_tests()
                 end)
                 test.eq(ctx.upstream.conn_pid, "conn-b2")
             end)
+
+            it("follows the retry of a waiting message that starts a turn after a restart", function()
+                local ctx, bus = fixture()
+                local row = { message_id = "stored-1", type = consts.MSG_TYPE.USER,
+                    metadata = { input = { state = "pending", next_turn = true } } }
+                with_waiting(ctx, { row }, function()
+                    test.eq(message_handlers.admit_answer(ctx).message_id, "stored-1")
+                end)
+                bus.state = "running"
+                store(ctx, { waiting = row })
+                send(ctx, bus, "waiting", "conn-b")
+                test.eq(ctx.upstream.conn_pid, "conn-b")
+            end)
         end)
 
         for _, state in ipairs({ "closed", "draining_finish" }) do
