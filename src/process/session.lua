@@ -257,6 +257,8 @@ local function flush_held(ctx: any, run_agent: boolean, phase: string?)
     if phase ~= "step" and ctx.status == consts.STATUS.FAILED then phase = "exit" end
     local settle = phase == "turn_end" or phase == "stop"
     local steering_turn = phase == "turn_end" and message_handlers.ended_by_form(ctx)
+    -- The sender belongs to the turn that ends here.
+    if settle then ctx.sender_message_id = nil end
 
     local admitted = {}
     local anchor = nil
