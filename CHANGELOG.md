@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.9.23](https://github.com/wippyai/session/compare/v0.9.22...v0.9.23) (2026-12-31)
+
+
+### Bug Fixes
+
+* **session:** live output goes to the connection that sent the message ([#205](https://github.com/wippyai/session/issues/205)) ([ccbfc4e](https://github.com/wippyai/session/commit/ccbfc4ec38f8a66870bb4a101c95f12494f4a4dd))
+
 ## [0.9.22](https://github.com/wippyai/session/compare/v0.9.21...v0.9.22) (2026-12-31)
 
 
