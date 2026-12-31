@@ -6,6 +6,7 @@ local command_bus = require("command_bus")
 local message_handlers = require("message_handlers")
 local control_handlers = require("control_handlers")
 local answer_admission = require("answer_admission")
+local message_repo = require("message_repo")
 local context_attachments = require("context_attachments")
 local hash = require("hash")
 
@@ -136,6 +137,35 @@ local function define_tests()
                 session.route_input(ctx, bus, consts.TOPICS.MESSAGE,
                     { data = { text = id }, request_id = id, conn_pid = conn_pid }, {})
             end
+            -- Runs `work` with `rows` as the stored rows that wait for the end of the turn.
+            local function with_waiting(ctx: any, rows: {any}, work: any)
+                local list, admit = message_repo.list_pending_answers, message_repo.admit_pending_answer
+                local waiting = { table.unpack(rows) }
+                message_repo.list_pending_answers = function() return { table.unpack(waiting) } end
+                ctx.reader.list_pending_answers = message_repo.list_pending_answers
+                ctx.reader.newest_non_input_id = function() return nil end
+                message_repo.admit_pending_answer = function(_session_id, id)
+                    local row = table.remove(waiting, 1)
+                    test.eq(row.message_id, id)
+                    if row.metadata.input then row.metadata.input = { state = "applied" } end
+                    return row
+                end
+                local ok, err = pcall(work)
+                message_repo.list_pending_answers, message_repo.admit_pending_answer = list, admit
+                if not ok then error(err, 0) end
+            end
+            -- Makes the writer find the stored rows by request ID, so sending a text again is an exact retry.
+            local function store(ctx: any, stored: {[string]: any})
+                ctx.writer.get_message_by_request_id = function(_self, id)
+                    local row = stored[id]
+                    if row then
+                        local canonical = assert(context_attachments.canonical_json({
+                            text = id, file_uuids = {}, context_attachments = {} }))
+                        row.request_hash = "sha256:" .. assert(hash.sha256(canonical))
+                    end
+                    return row
+                end
+            end
             -- The update a step applies for a stored steering message.
             local function applied(row: any, anchor: string): any
                 return { message_id = row.message_id,
@@ -185,22 +215,48 @@ local function define_tests()
                 for index, id in ipairs({ "first", "waiting" }) do
                     stored[id] = { message_id = saved[index].message_id, metadata = saved[index].metadata }
                 end
-                ctx.writer.get_message_by_request_id = function(_self, id)
-                    local row = stored[id]
-                    if row then
-                        local canonical = assert(context_attachments.canonical_json({
-                            text = id, file_uuids = {}, context_attachments = {} }))
-                        row.request_hash = "sha256:" .. assert(hash.sha256(canonical))
-                    end
-                    return row
-                end
+                store(ctx, stored)
                 send(ctx, bus, "waiting", "conn-b2")
                 test.eq(ctx.upstream.conn_pid, "conn-a", "a waiting message has no part in the turn")
                 send(ctx, bus, "first", "conn-a2")
                 test.eq(ctx.upstream.conn_pid, "conn-a2")
-                answer_admission.enter_turn(ctx, { applied(saved[2], saved[1].message_id) }, nil)
+                with_waiting(ctx, { saved[2] }, function()
+                    test.eq(session.flush_held(ctx, true, "turn_end"), saved[2].message_id)
+                end)
                 test.eq(ctx.upstream.conn_pid, "conn-b2")
             end)
+
+            it("follows the retry of a waiting message that starts a turn after a restart", function()
+                local ctx, bus = fixture()
+                local row = { message_id = "stored-1", type = consts.MSG_TYPE.USER,
+                    metadata = { input = { state = "pending", next_turn = true } } }
+                with_waiting(ctx, { row }, function()
+                    test.eq(message_handlers.admit_answer(ctx).message_id, "stored-1")
+                end)
+                bus.state = "running"
+                store(ctx, { waiting = row })
+                send(ctx, bus, "waiting", "conn-b")
+                test.eq(ctx.upstream.conn_pid, "conn-b")
+            end)
+
+            for _, case in ipairs({ "at the end of the turn", "while the session is idle" }) do
+                it("stays when an earlier message is sent again in the turn of a form answer admitted " .. case, function()
+                    local ctx, bus, saved = running("block")
+                    local answer = { message_id = "answer-1", type = consts.MSG_TYPE.USER,
+                        metadata = { session_form = { form_id = "form-1", pending = true } } }
+                    with_waiting(ctx, { answer }, function()
+                        if case == "at the end of the turn" then
+                            test.eq(session.flush_held(ctx, true, "turn_end"), "answer-1")
+                        else
+                            ctx.turn_state.active = false
+                            test.eq(message_handlers.admit_answer(ctx).message_id, "answer-1")
+                        end
+                    end)
+                    store(ctx, { first = { message_id = saved[1].message_id, metadata = saved[1].metadata } })
+                    send(ctx, bus, "first", "conn-a2")
+                    test.eq(ctx.upstream.conn_pid, "conn-a")
+                end)
+            end
         end)
 
         for _, state in ipairs({ "closed", "draining_finish" }) do

@@ -1702,6 +1702,7 @@ function message_handlers.admit_answer(ctx)
             logger:warn("session status update failed", { session_id = ctx.session_id, error = tostring(start_err) })
             return { completed = true }
         end
+        ctx.sender_message_id = nil
     end
 
     local admitted, admit_err = answer_admission.admit_in_order(ctx, nil)

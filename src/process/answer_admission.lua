@@ -258,6 +258,7 @@ function answer_admission.admit_one(ctx: any, message_id, anchor_id: string?)
     local stopped = answer_admission.stopped_answers(ctx)
     admitted.no_turn = stopped[admitted.message_id] == true
     stopped[admitted.message_id] = nil
+    if not message_repo.is_form_answer(admitted) then ctx.sender_message_id = admitted.message_id end
     local request = answer_admission.take_request(ctx, admitted.message_id)
     if request then
         admitted.request = request
