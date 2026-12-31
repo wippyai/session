@@ -257,8 +257,6 @@ local function flush_held(ctx: any, run_agent: boolean, phase: string?)
     if phase ~= "step" and ctx.status == consts.STATUS.FAILED then phase = "exit" end
     local settle = phase == "turn_end" or phase == "stop"
     local steering_turn = phase == "turn_end" and message_handlers.ended_by_form(ctx)
-    -- The sender belongs to the turn that ends here.
-    if settle then ctx.sender_message_id = nil end
 
     local admitted = {}
     local anchor = nil
@@ -408,12 +406,7 @@ local function accept_surfaces(ctx: any, sender: any, payload: any): boolean
     if not live or live < 0 or live % 1 ~= 0 or not revision then return false end
     local current = ctx.approval_surfaces
     if type(current) == "table" and revision <= (tonumber(current.revision) or 0) then return false end
-    -- The revision each connection's current declaration came with: one that
-    -- withdraws and declares again has a new one.
-    local previous = type(current) == "table" and current.declared or {}
-    local declared: {[string]: number} = {}
-    for conn_pid in pairs(payload.connections or {}) do declared[conn_pid] = previous[conn_pid] or revision end
-    ctx.approval_surfaces = { live = live, revision = revision, connections = payload.connections, declared = declared }
+    ctx.approval_surfaces = { live = live, revision = revision, connections = payload.connections }
     ctx.approval_wake:notify(wake.KIND.SURFACES)
     if live > 0 then
         limited_log.operation(logger, "approval surface history was not stored",
@@ -482,21 +475,10 @@ local function turn_boundary(ctx: any, bus: any): (boolean?, string?)
     return true
 end
 
-local function turn_running(ctx: any, bus: any): boolean
-    return (ctx.turn_state and ctx.turn_state.active) or bus:is_turn_active()
-end
-
--- Between turns, the last connection that sent something gets the live output
--- of a turn that no message starts. During a turn it stays with the sender of
--- the message the turn answers (answer_admission.set_sender).
-local function note_sender(ctx: any, bus: any, conn_pid: any)
-    if conn_pid and not turn_running(ctx, bus) then ctx.upstream.conn_pid = conn_pid end
-end
-
 -- `sender` is the process the inbox message came from.
 local function route_input(ctx: any, bus: any, topic: string, payload_data: any, session_state: any, sender: any?)
     payload_data = payload_data or {}
-    if topic ~= consts.TOPICS.MESSAGE then note_sender(ctx, bus, payload_data.conn_pid) end
+    if payload_data.conn_pid then ctx.upstream.conn_pid = payload_data.conn_pid end
     if topic == consts.TOPICS.STOP or
         (topic == consts.TOPICS.COMMAND and payload_data.command == consts.COMMANDS.STOP) then
         local stop_request_id = bus.turn_state.stop_request_id or payload_data.stop_request_id
@@ -542,7 +524,7 @@ local function route_input(ctx: any, bus: any, topic: string, payload_data: any,
             -- The inbox serializes durable admission with Stop and completion.
             local admitted, admit_err = message_handlers.handle_message(ctx, {
                 data = data, request_id = payload_data.request_id,
-                ui_action_runtime = payload_data.ui_action_runtime, conn_pid = payload_data.conn_pid,
+                ui_action_runtime = payload_data.ui_action_runtime,
             })
             if not admitted then
                 local code = admit_err == "Request ID conflict" and consts.ERROR_CODES.REQUEST_CONFLICT
@@ -577,8 +559,6 @@ local function route_input(ctx: any, bus: any, topic: string, payload_data: any,
                 local queued, queue_err = bus:queue_op(item)
                 if not queued then
                     ctx.upstream:command_error(payload_data.request_id, queue_error_code(bus), queue_err)
-                elseif payload_data.conn_pid then
-                    ctx.upstream.conn_pid = payload_data.conn_pid
                 end
             end
         end
@@ -598,7 +578,7 @@ local function route_input(ctx: any, bus: any, topic: string, payload_data: any,
         if session_state.finishing or bus.state == "closed" or bus.state == "draining_finish" then
             return true
         end
-        if turn_running(ctx, bus) then
+        if (ctx.turn_state and ctx.turn_state.active) or bus:is_turn_active() then
             if type(message_id) == "string" and message_id ~= "" then hold_answer(ctx, message_id) end
         else
             local result = message_handlers.admit_answer(ctx)
@@ -1290,7 +1270,9 @@ local function run(args: SessionArgs)
                 end
                 if not attention_handled and type(payload_data) == 'table'
                     and (topic == consts.TOPICS.MESSAGE or topic == consts.TOPICS.COMMAND) then
-                    if topic == consts.TOPICS.COMMAND then note_sender(context, bus, payload_data.conn_pid) end
+                    if payload_data.conn_pid then
+                        session_upstream.conn_pid = payload_data.conn_pid
+                    end
                     -- Tool approval decisions and revocations are answered
                     -- here too, never through the command bus, where the
                     -- approval gate waits.

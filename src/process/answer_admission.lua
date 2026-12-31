@@ -124,7 +124,6 @@ local function commit_pending_inputs(ctx: any, updates)
     local expected_revision = tonumber(ctx.interaction and ctx.interaction.revision) or 0
     local count, err = answer_admission.persist_pending_inputs(ctx, updates, expected_revision)
     if not count then return nil, err end
-    answer_admission.enter_turn(ctx, updates, nil)
     answer_admission.publish_applied_inputs(ctx, updates)
     return count
 end
@@ -186,57 +185,12 @@ function answer_admission.note_stopped_answer(ctx: any, message_id)
     answer_admission.stopped_answers(ctx)[message_id] = true
 end
 
--- The request a pending message came with (request_id, ui_action_runtime,
--- conn_pid), until the message enters a turn. Noted before the row is stored,
--- because a step can apply steering as soon as it is. Kept in this process
--- only: after a restart the turn runs without a request id and browser binding,
--- like one that a form answer starts.
+-- The request a waiting message came with, for the step of the turn it
+-- starts. Kept in this process only: after a restart the turn runs without a
+-- request id and browser binding, like one that a form answer starts.
 function answer_admission.note_request(ctx: any, message_id, request)
     if type(ctx.waiting_requests) ~= "table" then ctx.waiting_requests = {} end
     ctx.waiting_requests[message_id] = request
-end
-
-function answer_admission.take_request(ctx: any, message_id): any
-    local requests = ctx.waiting_requests
-    if type(requests) ~= "table" then return nil end
-    local request = requests[message_id]
-    requests[message_id] = nil
-    return request
-end
-
--- The live output of a turn goes to the connection whose message the turn
--- answers: the one that starts it, then each one that enters it.
-function answer_admission.set_sender(ctx: any, message_id, conn_pid: any)
-    if not conn_pid then return end
-    ctx.upstream.conn_pid = conn_pid
-    ctx.sender_message_id = message_id
-end
-
--- The steering in `updates` is applied. Steering left from an earlier turn goes
--- ahead of `start_id`, the message that starts this one, and leaves the output
--- with that message's sender.
-function answer_admission.enter_turn(ctx: any, updates, start_id: any?)
-    local all = start_id == nil
-    for _, update in ipairs(updates) do
-        if update.message_id == start_id then all = true end
-    end
-    for _, update in ipairs(updates) do
-        local request = answer_admission.take_request(ctx, update.message_id)
-        if request and (all or update.metadata.input.after_message_id == start_id) then
-            answer_admission.set_sender(ctx, update.message_id, request.conn_pid)
-        end
-    end
-end
-
--- The sender of a stored message sent it again, perhaps from a new connection.
-function answer_admission.note_retry(ctx: any, message_id, conn_pid: any, active: boolean)
-    if not conn_pid then return end
-    local request = type(ctx.waiting_requests) == "table" and ctx.waiting_requests[message_id] or nil
-    if request then
-        request.conn_pid = conn_pid
-    elseif not active or ctx.sender_message_id == message_id then
-        answer_admission.set_sender(ctx, message_id, conn_pid)
-    end
 end
 
 -- The request of the admitted row `message_id`, or an empty table.
@@ -258,11 +212,9 @@ function answer_admission.admit_one(ctx: any, message_id, anchor_id: string?)
     local stopped = answer_admission.stopped_answers(ctx)
     admitted.no_turn = stopped[admitted.message_id] == true
     stopped[admitted.message_id] = nil
-    if not message_repo.is_form_answer(admitted) then ctx.sender_message_id = admitted.message_id end
-    local request = answer_admission.take_request(ctx, admitted.message_id)
-    if request then
-        admitted.request = request
-        answer_admission.set_sender(ctx, admitted.message_id, request.conn_pid)
+    if type(ctx.waiting_requests) == "table" then
+        admitted.request = ctx.waiting_requests[admitted.message_id]
+        ctx.waiting_requests[admitted.message_id] = nil
     end
     if ctx.upstream then
         if message_repo.is_form_answer(admitted) then
