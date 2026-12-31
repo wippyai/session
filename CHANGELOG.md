@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.9.21](https://github.com/wippyai/session/compare/v0.9.20...v0.9.21) (2026-12-31)
+
+
+### Bug Fixes
+
+* **session:** keep the live output with the sender when another message is refused ([#200](https://github.com/wippyai/session/issues/200)) ([4a1858e](https://github.com/wippyai/session/commit/4a1858e469f12fb63dfbcbb1afc1810e9ef76e93))
+
 ## [0.9.20](https://github.com/wippyai/session/compare/v0.9.19...v0.9.20) (2026-12-31)
 
 
