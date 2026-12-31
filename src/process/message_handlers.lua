@@ -1433,12 +1433,6 @@ function message_handlers.announce_input(ctx, message_id, msg_type, item)
     ctx.upstream:message_received(message_id, text, data.file_uuids)
 end
 
--- A stopping command bus still settles the turn it stops.
-local function turn_active(ctx: any): any
-    return (ctx.turn_state and ctx.turn_state.active == true)
-        or answer_admission.bus_state(ctx) == "draining_stop"
-end
-
 function message_handlers.handle_message(ctx, op)
     local data, text = input_data(op)
     if data.type == consts.MSG_TYPE.DEVELOPER or data.type == consts.MSG_TYPE.SYSTEM then
@@ -1547,7 +1541,6 @@ function message_handlers.handle_message(ctx, op)
     -- An exact retry of a stored request is acknowledged again, even when the
     -- session would refuse a new message now.
     local function acknowledge_duplicate(message_id, stored)
-        answer_admission.note_retry(ctx, message_id, op.conn_pid, turn_active(ctx))
         local stored_metadata = type(stored) == "table" and type(stored.metadata) == "table" and stored.metadata or nil
         ctx.upstream:message_received(message_id, text, data.file_uuids,
             stored_metadata and stored_metadata.input, op.request_id, attachments)
@@ -1572,7 +1565,9 @@ function message_handlers.handle_message(ctx, op)
             "Session is not accepting messages right now") end
         return { completed = true }
     end
-    local active = turn_active(ctx)
+    -- A stopping command bus still settles the turn it stops.
+    local active = (ctx.turn_state and ctx.turn_state.active == true)
+        or answer_admission.bus_state(ctx) == "draining_stop"
     local steered = active and input_policy.steers(ctx, current_agent(ctx))
     local input = nil :: any
     if steered then
@@ -1604,14 +1599,8 @@ function message_handlers.handle_message(ctx, op)
     local committed_interaction
     local next_turn = nil
     if active then
-        local new_id, id_err = uuid.v7()
-        if id_err then return nil, "Failed to generate message ID: " .. tostring(id_err) end
-        metadata.message_id = new_id
-        answer_admission.note_request(ctx, new_id, { request_id = op.request_id,
-            ui_action_runtime = op.ui_action_runtime, conn_pid = op.conn_pid })
         message_id, err, duplicate = ctx.writer:add_message(consts.MSG_TYPE.USER, text, metadata,
             op.request_id, request_hash, receipt)
-        if not message_id or duplicate then answer_admission.take_request(ctx, new_id) end
     else
         if type(ctx.writer.admit_message) ~= "function" then
             return nil, "Session writer does not support atomic admission"
@@ -1655,9 +1644,12 @@ function message_handlers.handle_message(ctx, op)
         ctx.turn_state = next_turn
         ctx.stop_requested = false
         ctx.status = consts.STATUS.RUNNING
-        answer_admission.set_sender(ctx, message_id, op.conn_pid)
     end
     if committed_interaction then input_policy.accept_committed(ctx, committed_interaction) end
+    if input and input.next_turn then
+        answer_admission.note_request(ctx, message_id,
+            { request_id = op.request_id, ui_action_runtime = op.ui_action_runtime })
+    end
     ctx.upstream:message_received(message_id, text, data.file_uuids, input, op.request_id, attachments)
     -- After the running status, so their forms read as being answered.
     answer_admission.publish_admitted(answers)
@@ -1702,7 +1694,6 @@ function message_handlers.admit_answer(ctx)
             logger:warn("session status update failed", { session_id = ctx.session_id, error = tostring(start_err) })
             return { completed = true }
         end
-        ctx.sender_message_id = nil
     end
 
     local admitted, admit_err = answer_admission.admit_in_order(ctx, nil)
@@ -1960,7 +1951,6 @@ function message_handlers.agent_step(ctx, op)
         return nil, input_apply_err
     end
     if is_turn_blocked(ctx) then return { completed = true, next_ops = {} } end
-    answer_admission.enter_turn(ctx, input_updates, op.from_user and op.message_id or nil)
     answer_admission.publish_applied_inputs(ctx, input_updates)
     if turn_note then
         -- Written before the model call, since continuation steps of this turn
@@ -2076,21 +2066,16 @@ function message_handlers.agent_step(ctx, op)
         runtime_options.route = state.route
     end
 
-    -- Stream chunks go straight to the client connections: the one that sent the
-    -- input and those that show the session, its approval surfaces. The invalidation
+    -- Stream chunks go straight to the client connection; the invalidation
     -- and the turn's end go through the session relay. The thinking marker
     -- that closes the step takes the relay too, so it arrives first.
     local relay_final = nil
-    local function showing(): {[string]: number}
-        return ctx.approval_surfaces and ctx.approval_surfaces.declared or {}
-    end
     if ctx.stream_target then
         runtime_options.stream_target = ctx.stream_target
-    elseif ctx.upstream.conn_pid or next(showing()) then
+    elseif ctx.upstream.conn_pid then
         runtime_options.stream_target = {
             reply_to = ctx.upstream.conn_pid,
-            topic = ctx.upstream:get_message_topic(response_id),
-            showing = showing,
+            topic = ctx.upstream:get_message_topic(response_id)
         }
         relay_final = function(fields)
             return ctx.upstream:send_message_update(response_id, "thinking", fields)

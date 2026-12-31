@@ -128,30 +128,6 @@ function stream.open(target: any, id: string, before_visible: any?, options: any
     if not input then return nil, nil, tostring(err) end
     local stop, done = channel.new(1), channel.new(1)
     local visible, completed, failure = false, false, false
-    -- Per event type, the connections besides the target's own that show the
-    -- session when the step's first event of that type goes out, each with the
-    -- declaration it shows the session by. One that comes later would show a
-    -- text without its beginning, so it waits for the next text. One that left
-    -- and came back shows it by another declaration: it gets no more of the
-    -- running text, only the end of its thinking.
-    local watching: {[string]: {[string]: number}} = {}
-    local function send_watching(public)
-        local showing: {[string]: number} = target.showing and target.showing() or {}
-        local receivers = watching[public.type]
-        if not receivers then
-            receivers = {}
-            for conn_pid, declared in pairs(showing) do
-                if conn_pid ~= target.reply_to then receivers[conn_pid] = declared end
-            end
-            watching[public.type] = receivers
-        end
-        for conn_pid, declared in pairs(receivers) do
-            local current = showing[conn_pid]
-            if current and (current == declared or public.state == "finished") then
-                process.send(conn_pid, target.topic or "llm_response", public)
-            end
-        end
-    end
     local function send(public)
         if not target then return end
         -- A completion marker without content reveals a hidden model step.
@@ -160,8 +136,7 @@ function stream.open(target: any, id: string, before_visible: any?, options: any
             if before_visible and before_visible() == false then return end
             visible = true
         end
-        if target.reply_to then process.send(target.reply_to, target.topic or "llm_response", public) end
-        send_watching(public)
+        process.send(target.reply_to, target.topic or "llm_response", public)
     end
     -- options.relay sends to the connection by the path of the invalidation
     -- and the turn's end. A direct send and a relayed one can overtake each
