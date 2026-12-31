@@ -26,8 +26,8 @@ entries:
 ## How it works
 
 - **Session process**: one process per open session runs its turns.
-- **Live output**: text and thinking are streamed to the connection that sent the message. The complete answer is stored in the history.
-- **Messages during a turn**: a message sent while the agent answers is accepted and answered next.
+- **Live output**: the answer is streamed to one connection, the one that sent the latest message. The complete answer is stored in the history. Thinking is hidden unless `session_show_thinking` allows it.
+- **Messages during a turn**: a message sent while the agent answers is accepted. By default it is answered next; with `while_running: steer` it joins the running turn.
 - **Stop**: ends the running turn. Closing the chat does not; the accepted turn finishes first.
 - **Checkpoints**: long conversations are summarized once they pass a token threshold.
 
@@ -42,7 +42,7 @@ entries:
 | `title_function_id` | `wippy.session.funcs:title` | Function that writes session titles |
 | `max_turn_iterations` | `1000` | Agent steps one message may trigger; `0` disables the limit |
 | `max_repeated_tool_calls` | `50` | Identical tool rounds in a row before the turn stops |
-| `max_repeated_failed_tool_calls` | `5` | Identical failed tool calls in a row before the turn stops |
+| `max_repeated_failed_tool_calls` | `5` | Rounds in which the same tool call may fail before the turn stops; a success of that call resets the count |
 | `session_show_tool_details` | `none` | Tool details in the chat: `none`, `summary` or `full` |
 | `session_show_thinking` | `none` | Thinking in the chat: `none`, `summary` or `full` |
 | `session_thinking_stream` | `live` | Thinking delivery: `live` or `after_step` |
@@ -62,11 +62,14 @@ The endpoints are registered on `api_router`.
 | `GET` | `/sessions/capabilities` | Read what the session supports |
 | `POST` | `/sessions/rename` | Rename a session |
 | `DELETE` | `/sessions/delete` | Delete a session |
-| `GET`, `POST`, `DELETE` | `/sessions/context` | Read and change the session context |
+| `GET` | `/sessions/context` | Read what context attachments are supported |
+| `POST` | `/sessions/context` | Stage a context attachment for a message |
+| `DELETE` | `/sessions/context` | Cancel a staged attachment |
 | `GET` | `/artifacts` | List artifacts |
 | `GET` | `/artifact/{id}` | Read an artifact |
 | `GET` | `/artifact/{id}/content` | Read the content of an artifact |
-| `GET`, `POST` | `/artifact/{id}/state` | Read and store the state of an artifact |
+| `GET` | `/artifact/{id}/state` | Read the state of a form |
+| `POST` | `/artifact/{id}/state` | Submit the answers of a form |
 
 ## Agent traits
 
@@ -82,7 +85,7 @@ traits:
       timeout_seconds: 900
 ```
 
-With `require: marked`, only tools with `approval: required` in their registry meta ask.
+With `require: marked`, a tool asks when its registry meta sets `approval: required` or `approval: { required: true }`. The second form can limit approval to certain actions of the tool. `require: all` asks for every public tool call.
 
 ### Forms
 
