@@ -128,6 +128,30 @@ function stream.open(target: any, id: string, before_visible: any?, options: any
     if not input then return nil, nil, tostring(err) end
     local stop, done = channel.new(1), channel.new(1)
     local visible, completed, failure = false, false, false
+    -- Per event type, the connections besides the target's own that show the
+    -- session when the step's first event of that type goes out. One that comes
+    -- later would show a text without its beginning, so it waits for the next
+    -- text. One that leaves gets no more of the running text (false), only the
+    -- end of its thinking if it is back by then.
+    local watching: {[string]: {[string]: boolean}} = {}
+    local function send_watching(public)
+        local showing = target.showing and target.showing() or {}
+        local receivers = watching[public.type]
+        if not receivers then
+            receivers = {}
+            for conn_pid in pairs(showing) do
+                if conn_pid ~= target.reply_to then receivers[conn_pid] = true end
+            end
+            watching[public.type] = receivers
+        end
+        for conn_pid, unbroken in pairs(receivers) do
+            if not showing[conn_pid] then
+                receivers[conn_pid] = false
+            elseif unbroken or public.state == "finished" then
+                process.send(conn_pid, target.topic or "llm_response", public)
+            end
+        end
+    end
     local function send(public)
         if not target then return end
         -- A completion marker without content reveals a hidden model step.
@@ -136,7 +160,8 @@ function stream.open(target: any, id: string, before_visible: any?, options: any
             if before_visible and before_visible() == false then return end
             visible = true
         end
-        process.send(target.reply_to, target.topic or "llm_response", public)
+        if target.reply_to then process.send(target.reply_to, target.topic or "llm_response", public) end
+        send_watching(public)
     end
     -- options.relay sends to the connection by the path of the invalidation
     -- and the turn's end. A direct send and a relayed one can overtake each
