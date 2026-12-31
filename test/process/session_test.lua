@@ -238,6 +238,25 @@ local function define_tests()
                 send(ctx, bus, "waiting", "conn-b")
                 test.eq(ctx.upstream.conn_pid, "conn-b")
             end)
+
+            for _, case in ipairs({ "at the end of the turn", "while the session is idle" }) do
+                it("stays when an earlier message is sent again in the turn of a form answer admitted " .. case, function()
+                    local ctx, bus, saved = running("block")
+                    local answer = { message_id = "answer-1", type = consts.MSG_TYPE.USER,
+                        metadata = { session_form = { form_id = "form-1", pending = true } } }
+                    with_waiting(ctx, { answer }, function()
+                        if case == "at the end of the turn" then
+                            test.eq(session.flush_held(ctx, true, "turn_end"), "answer-1")
+                        else
+                            ctx.turn_state.active = false
+                            test.eq(message_handlers.admit_answer(ctx).message_id, "answer-1")
+                        end
+                    end)
+                    store(ctx, { first = { message_id = saved[1].message_id, metadata = saved[1].metadata } })
+                    send(ctx, bus, "first", "conn-a2")
+                    test.eq(ctx.upstream.conn_pid, "conn-a")
+                end)
+            end
         end)
 
         for _, state in ipairs({ "closed", "draining_finish" }) do
